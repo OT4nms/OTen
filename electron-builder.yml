@@ -1,0 +1,101 @@
+appId: com.otenai.desktop
+productName: OTen
+copyright: Copyright © 2026 OTen
+
+directories:
+  output: release
+  buildResources: public
+
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+  - "!**/node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme}"
+  - "!**/*.map"
+
+extraResources:
+  - from: public/pwa-512x512.png
+    to: assets/pwa-512x512.png
+  - from: public/pwa-192x192.png
+    to: assets/pwa-192x192.png
+
+asar: true
+
+protocols:
+  - name: OTen Authentication
+    schemes:
+      - oten
+
+win:
+  icon: public/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: msi
+      arch:
+        - x64
+  artifactName: "OTen-Setup-${version}-${arch}.${ext}"
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: OTen
+  uninstallDisplayName: OTen AI Workspace
+  deleteAppDataOnUninstall: false
+
+msi:
+  oneClick: false
+  perMachine: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: OTen
+
+mac:
+  icon: public/icon.icns
+  category: public.app-category.productivity
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  identity: null
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+  artifactName: "OTen-${version}-${arch}.${ext}"
+
+dmg:
+  title: OTen ${version}
+  contents:
+    - x: 130
+      y: 220
+    - x: 410
+      y: 220
+      type: link
+      path: /Applications
+
+linux:
+  icon: public/pwa-512x512.png
+  category: Utility
+  maintainer: OTen <support.otenai@gmail.com>
+  desktop:
+    entry:
+      Name: OTen
+      Comment: OTen AI Workspace
+      Categories: Utility;Development;
+  target:
+    - target: AppImage
+      arch:
+        - x64
+    - target: deb
+      arch:
+        - x64
+  artifactName: "OTen-${version}-${arch}.${ext}"
+
+# GitHub Actions supplies -c.publish.owner and -c.publish.repo dynamically from the repository context.
+publish:
+  provider: github
+  releaseType: release

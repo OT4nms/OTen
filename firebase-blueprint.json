@@ -1,0 +1,430 @@
+{
+  "entities": {
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Explicit administrator privilege marker keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "AdminPortalAuth": {
+      "title": "AdminPortalAuth",
+      "description": "Persisted administrator dashboard login name and salted scrypt password hash.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "adminName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "passwordHash": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 512
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "adminName", "passwordHash", "createdAt", "updatedAt"]
+    },
+    "RegisteredAccount": {
+      "title": "RegisteredAccount",
+      "description": "Administrator-backed persistent registry of all Email, Google, GitHub, and Discord user accounts.",
+      "type": "object",
+      "properties": {
+        "accountKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "authProvider": {
+          "type": "string",
+          "enum": ["email", "google", "github", "discord"]
+        },
+        "authProviderId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "passwordHash": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 512
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "admin"]
+        },
+        "plan": {
+          "type": "string",
+          "enum": ["free", "pro"]
+        },
+        "gameStudioUnlocked": {
+          "type": "boolean"
+        },
+        "emailVerified": {
+          "type": "boolean"
+        },
+        "isBanned": {
+          "type": "boolean"
+        },
+        "bannedReason": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "accountKey",
+        "name",
+        "email",
+        "authProvider",
+        "authProviderId",
+        "passwordHash",
+        "role",
+        "plan",
+        "gameStudioUnlocked",
+        "emailVerified",
+        "isBanned",
+        "bannedReason",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Persistent cloud user account, plan tier, and Game Studio entitlement.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "admin"]
+        },
+        "plan": {
+          "type": "string",
+          "enum": ["free", "pro"]
+        },
+        "game_studio_unlocked": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "name", "email", "role", "plan", "game_studio_unlocked", "createdAt", "updatedAt"]
+    },
+    "CloudConversation": {
+      "title": "CloudConversation",
+      "description": "User-owned AI conversation thread stored persistently in Firestore.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "title", "createdAt", "updatedAt"]
+    },
+    "CloudMessage": {
+      "title": "CloudMessage",
+      "description": "Chat message belonging to a user conversation.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "conversationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant", "system"]
+        },
+        "content": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120000
+        },
+        "language": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "timestamp": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "conversationId", "role", "content", "language", "timestamp", "createdAt"]
+    },
+    "CloudGame": {
+      "title": "CloudGame",
+      "description": "User-owned playable 2D/3D game created in Game Studio.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "genre": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "controls": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "htmlCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 350000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "title", "genre", "description", "controls", "htmlCode", "createdAt", "updatedAt"]
+    },
+    "CloudSettings": {
+      "title": "CloudSettings",
+      "description": "User workspace preferences persisted across sessions.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "aiModel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "defaultLanguage": {
+          "type": "string",
+          "enum": ["auto", "en", "fr", "ar"]
+        },
+        "ttsEnabled": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "aiModel", "defaultLanguage", "ttsEnabled", "updatedAt"]
+    },
+    "CloudUpgradeRequest": {
+      "title": "CloudUpgradeRequest",
+      "description": "User purchase/upgrade request for OTen Pro or Game Studio.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userEmail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "userName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "product": {
+          "type": "string",
+          "enum": ["pro", "game_studio"]
+        },
+        "billingCycle": {
+          "type": "string",
+          "enum": ["monthly", "yearly"]
+        },
+        "note": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "adminNote": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "userEmail",
+        "userName",
+        "product",
+        "billingCycle",
+        "note",
+        "status",
+        "adminNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Administrator privilege markers."
+    },
+    "/admin_portal_auth/{docId}": {
+      "schema": { "$ref": "#/entities/AdminPortalAuth" },
+      "description": "Persisted Admin Dashboard name and salted scrypt password hash."
+    },
+    "/registered_accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/RegisteredAccount" },
+      "description": "Administrator-only persistent registry of all registered OTen accounts across Email, Google, GitHub, and Discord."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User account profiles, PII, plan tiers, and Game Studio entitlements."
+    },
+    "/users/{uid}/conversations/{convId}": {
+      "schema": { "$ref": "#/entities/CloudConversation" },
+      "description": "User-isolated AI chat conversations."
+    },
+    "/users/{uid}/conversations/{convId}/messages/{msgId}": {
+      "schema": { "$ref": "#/entities/CloudMessage" },
+      "description": "Messages inside a user conversation."
+    },
+    "/users/{uid}/games/{gameId}": {
+      "schema": { "$ref": "#/entities/CloudGame" },
+      "description": "User-isolated playable games."
+    },
+    "/users/{uid}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/CloudSettings" },
+      "description": "User-isolated workspace preferences."
+    },
+    "/upgrade_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/CloudUpgradeRequest" },
+      "description": "Upgrade and Game Studio unlock requests."
+    }
+  }
+}

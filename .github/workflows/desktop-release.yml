@@ -1,0 +1,109 @@
+name: Build & Release Desktop Installers
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      target_scope:
+        description: "Installers to build on manual dispatch"
+        required: true
+        default: "windows-rc"
+        type: choice
+        options:
+          - windows-rc
+          - all-platforms
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: Windows (.exe NSIS)
+            flag: --win nsis
+            tag_flag: --win
+            scope: windows
+          - os: macos-latest
+            label: macOS (.dmg)
+            flag: --mac
+            tag_flag: --mac
+            scope: non-windows
+          - os: ubuntu-latest
+            label: Linux (.AppImage & .deb)
+            flag: --linux
+            tag_flag: --linux
+            scope: non-windows
+
+    # Manual dispatch defaults to Windows NSIS .exe only for fast Release Candidate testing.
+    # Full cross-platform builds run on release tags (v*.*.*) or when target_scope is all-platforms.
+    if: >
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      github.event.inputs.target_scope == 'all-platforms' ||
+      matrix.scope == 'windows'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies (from bun.lock)
+        run: bun install --frozen-lockfile
+
+      - name: Type-check web and Electron code
+        run: |
+          bun run lint
+          bun run lint:electron
+
+      - name: Build desktop renderer (PWA SW disabled) and Electron main/preload
+        env:
+          VITE_DESKTOP: "true"
+          OTEN_BACKEND_URL: ${{ vars.OTEN_BACKEND_URL || 'https://ais-pre-3lj62ahtz2d7rhpwbg5djr-318798534915.europe-west1.run.app' }}
+          OTEN_GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          bun run build:desktop-web
+          bun run build:electron
+
+      - name: Package & upload desktop installers
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          REPO_NAME: ${{ github.event.repository.name }}
+        run: |
+          PUBLISH_ARGS=(-c.publish.provider=github -c.publish.owner="$REPO_OWNER" -c.publish.repo="$REPO_NAME")
+          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref_type }}" == "tag" ]]; then
+            npx electron-builder ${{ matrix.tag_flag }} "${PUBLISH_ARGS[@]}" --publish always
+          else
+            npx electron-builder ${{ matrix.flag }} "${PUBLISH_ARGS[@]}" --publish never
+          fi
+
+      - name: Upload built installers as workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: oten-desktop-${{ matrix.os }}
+          if-no-files-found: error
+          path: |
+            release/*.exe
+            release/*.msi
+            release/*.dmg
+            release/*.AppImage
+            release/*.deb
+            release/*.blockmap
+            release/*.yml

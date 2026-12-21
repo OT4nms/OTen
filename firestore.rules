@@ -1,0 +1,354 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'popstare22@gmail.com';
+    }
+
+    function isValidAdminMarker(data, targetUid) {
+      return data.keys().hasAll(['uid', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.uid == targetUid &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAdminPortalAuth(data) {
+      return data.keys().hasAll(['ownerUid', 'adminName', 'passwordHash', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'adminName', 'passwordHash', 'createdAt', 'updatedAt']) &&
+        isValidId(data.ownerUid) &&
+        data.adminName is string && data.adminName.size() >= 2 && data.adminName.size() <= 60 &&
+        data.passwordHash is string && data.passwordHash.size() >= 16 && data.passwordHash.size() <= 512 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRegisteredAccount(data, targetId) {
+      return data.keys().hasAll([
+          'accountKey', 'name', 'email', 'authProvider', 'authProviderId',
+          'passwordHash', 'role', 'plan', 'gameStudioUnlocked',
+          'emailVerified', 'isBanned', 'bannedReason', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'accountKey', 'name', 'email', 'authProvider', 'authProviderId',
+          'passwordHash', 'role', 'plan', 'gameStudioUnlocked',
+          'emailVerified', 'isBanned', 'bannedReason', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.accountKey) &&
+        data.accountKey == targetId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.authProvider in ['email', 'google', 'github', 'discord'] &&
+        data.authProviderId is string && data.authProviderId.size() <= 160 &&
+        data.passwordHash is string && data.passwordHash.size() >= 16 && data.passwordHash.size() <= 512 &&
+        data.role in ['user', 'admin'] &&
+        data.plan in ['free', 'pro'] &&
+        data.gameStudioUnlocked is bool &&
+        data.emailVerified is bool &&
+        data.isBanned is bool &&
+        data.bannedReason is string && data.bannedReason.size() <= 300 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data, targetUid) {
+      return data.keys().hasAll(['uid', 'name', 'email', 'role', 'plan', 'game_studio_unlocked', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'name', 'email', 'role', 'plan', 'game_studio_unlocked', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == targetUid &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.role in ['user', 'admin'] &&
+        data.plan in ['free', 'pro'] &&
+        data.game_studio_unlocked is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidConversation(data, targetUid) {
+      return data.keys().hasAll(['ownerId', 'title', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'title', 'createdAt', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == targetUid &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMessage(data, targetUid, targetConvId) {
+      return data.keys().hasAll(['ownerId', 'conversationId', 'role', 'content', 'language', 'timestamp', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'conversationId', 'role', 'content', 'language', 'timestamp', 'createdAt']) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == targetUid &&
+        isValidId(data.conversationId) &&
+        data.conversationId == targetConvId &&
+        data.role in ['user', 'assistant', 'system'] &&
+        data.content is string && data.content.size() <= 120000 &&
+        data.language is string && data.language.size() >= 1 && data.language.size() <= 32 &&
+        data.timestamp is string && data.timestamp.size() >= 1 && data.timestamp.size() <= 64 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidGame(data, targetUid) {
+      return data.keys().hasAll(['ownerId', 'title', 'genre', 'description', 'controls', 'htmlCode', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'title', 'genre', 'description', 'controls', 'htmlCode', 'createdAt', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == targetUid &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+        data.genre is string && data.genre.size() >= 1 && data.genre.size() <= 60 &&
+        data.description is string && data.description.size() <= 500 &&
+        data.controls is string && data.controls.size() <= 300 &&
+        data.htmlCode is string && data.htmlCode.size() >= 1 && data.htmlCode.size() <= 350000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSettings(data, targetUid) {
+      return data.keys().hasAll(['ownerId', 'aiModel', 'defaultLanguage', 'ttsEnabled', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'aiModel', 'defaultLanguage', 'ttsEnabled', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == targetUid &&
+        data.aiModel is string && data.aiModel.size() >= 1 && data.aiModel.size() <= 80 &&
+        data.defaultLanguage in ['auto', 'darija', 'arabic', 'english', 'spanish', 'russian', 'en', 'fr', 'ar'] &&
+        data.ttsEnabled is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUpgradeRequest(data) {
+      return data.keys().hasAll(['userId', 'userEmail', 'userName', 'product', 'billingCycle', 'note', 'status', 'adminNote', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'userEmail', 'userName', 'product', 'billingCycle', 'note', 'status', 'adminNote', 'createdAt', 'updatedAt']) &&
+        isValidId(data.userId) &&
+        data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 160 &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80 &&
+        data.product in ['pro', 'game_studio'] &&
+        data.billingCycle in ['monthly', 'yearly'] &&
+        data.note is string && data.note.size() <= 300 &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        data.adminNote is string && data.adminNote.size() <= 240 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isAdmin() && isValidAdminMarker(incoming(), uid) && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    match /admin_portal_auth/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(docId) &&
+        isAdmin() &&
+        isValidAdminPortalAuth(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(docId) &&
+        isAdmin() &&
+        isValidAdminPortalAuth(incoming()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['adminName', 'passwordHash', 'updatedAt']);
+      allow delete: if isValidId(docId) && isAdmin();
+    }
+
+    match /registered_accounts/{accountId} {
+      allow get: if isValidId(accountId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(accountId) &&
+        isAdmin() &&
+        isValidRegisteredAccount(incoming(), accountId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(accountId) &&
+        isAdmin() &&
+        isValidRegisteredAccount(incoming(), accountId) &&
+        incoming().accountKey == existing().accountKey &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'email', 'authProvider', 'authProviderId',
+          'passwordHash', 'role', 'plan', 'gameStudioUnlocked',
+          'emailVerified', 'isBanned', 'bannedReason', 'updatedAt'
+        ]);
+      allow delete: if isValidId(accountId) && isAdmin();
+    }
+
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin() || (isVerifiedUser() && existing().uid == request.auth.uid);
+
+      allow create: if isValidId(uid) &&
+        isValidUserProfile(incoming(), uid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isOwner(uid) &&
+            incoming().role == 'user' &&
+            incoming().plan == 'free' &&
+            incoming().game_studio_unlocked == false
+          )
+        );
+
+      allow update: if isValidId(uid) &&
+        isValidUserProfile(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'plan', 'game_studio_unlocked', 'updatedAt'])
+          ) ||
+          (
+            isOwner(uid) &&
+            incoming().role == existing().role &&
+            incoming().plan == existing().plan &&
+            incoming().game_studio_unlocked == existing().game_studio_unlocked &&
+            incoming().email == existing().email &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(uid) && isAdmin();
+
+      match /conversations/{convId} {
+        allow get: if isValidId(uid) && isValidId(convId) && (isOwner(uid) || isAdmin());
+        allow list: if isValidId(uid) && (isAdmin() || (isOwner(uid) && existing().ownerId == request.auth.uid));
+        allow create: if isValidId(uid) && isValidId(convId) &&
+          isOwner(uid) &&
+          isValidConversation(incoming(), uid) &&
+          exists(/databases/$(database)/documents/users/$(uid)) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(uid) && isValidId(convId) &&
+          isOwner(uid) &&
+          isValidConversation(incoming(), uid) &&
+          exists(/databases/$(database)/documents/users/$(uid)) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt']);
+        allow delete: if isValidId(uid) && isValidId(convId) && (isOwner(uid) || isAdmin());
+
+        match /messages/{msgId} {
+          allow get: if isValidId(uid) && isValidId(convId) && isValidId(msgId) && (isOwner(uid) || isAdmin());
+          allow list: if isValidId(uid) && isValidId(convId) && (isAdmin() || (isOwner(uid) && existing().ownerId == request.auth.uid));
+          allow create: if isValidId(uid) && isValidId(convId) && isValidId(msgId) &&
+            isOwner(uid) &&
+            isValidMessage(incoming(), uid, convId) &&
+            exists(/databases/$(database)/documents/users/$(uid)/conversations/$(convId)) &&
+            incoming().createdAt == request.time;
+          allow update: if false;
+          allow delete: if isValidId(uid) && isValidId(convId) && isValidId(msgId) && (isOwner(uid) || isAdmin());
+        }
+      }
+
+      match /games/{gameId} {
+        allow get: if isValidId(uid) && isValidId(gameId) && (isOwner(uid) || isAdmin());
+        allow list: if isValidId(uid) && (isAdmin() || (isOwner(uid) && existing().ownerId == request.auth.uid));
+        allow create: if isValidId(uid) && isValidId(gameId) &&
+          isOwner(uid) &&
+          isValidGame(incoming(), uid) &&
+          exists(/databases/$(database)/documents/users/$(uid)) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(uid) && isValidId(gameId) &&
+          isOwner(uid) &&
+          isValidGame(incoming(), uid) &&
+          exists(/databases/$(database)/documents/users/$(uid)) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'genre', 'description', 'controls', 'htmlCode', 'updatedAt']);
+        allow delete: if isValidId(uid) && isValidId(gameId) && (isOwner(uid) || isAdmin());
+      }
+
+      match /settings/{settingId} {
+        allow get: if isValidId(uid) && isValidId(settingId) && (isOwner(uid) || isAdmin());
+        allow list: if isValidId(uid) && (isAdmin() || (isOwner(uid) && existing().ownerId == request.auth.uid));
+        allow create: if isValidId(uid) && isValidId(settingId) &&
+          isOwner(uid) &&
+          isValidSettings(incoming(), uid) &&
+          exists(/databases/$(database)/documents/users/$(uid)) &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(uid) && isValidId(settingId) &&
+          isOwner(uid) &&
+          isValidSettings(incoming(), uid) &&
+          exists(/databases/$(database)/documents/users/$(uid)) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['aiModel', 'defaultLanguage', 'ttsEnabled', 'updatedAt']);
+        allow delete: if isValidId(uid) && isValidId(settingId) && (isOwner(uid) || isAdmin());
+      }
+    }
+
+    match /upgrade_requests/{requestId} {
+      allow get: if isValidId(requestId) && (isAdmin() || (isVerifiedUser() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && existing().userId == request.auth.uid);
+
+      allow create: if isValidId(requestId) &&
+        isVerifiedUser() &&
+        isValidUpgradeRequest(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().adminNote == '' &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(requestId) &&
+        isValidUpgradeRequest(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isVerifiedUser() &&
+            existing().userId == request.auth.uid &&
+            existing().status == 'pending' &&
+            incoming().status == 'pending' &&
+            incoming().adminNote == existing().adminNote &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['billingCycle', 'note', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(requestId) && isAdmin();
+    }
+  }
+}

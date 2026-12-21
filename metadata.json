@@ -1,0 +1,10 @@
+{
+  "name": "JARVIS Web AI Agent",
+  "description": "Installable multi-user JARVIS AI web application for PC and mobile with multilingual chat, 3D Game Studio, and automation workflows.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

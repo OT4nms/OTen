@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="otenBg" cx="50%" cy="40%" r="70%">
+      <stop offset="0%" stop-color="#171b26"/>
+      <stop offset="100%" stop-color="#08090c"/>
+    </radialGradient>
+    <linearGradient id="otenChrome" x1="15%" y1="10%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="45%" stop-color="#cbd5e1"/>
+      <stop offset="75%" stop-color="#475569"/>
+      <stop offset="100%" stop-color="#f8fafc"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#otenBg)"/>
+  <circle cx="256" cy="264" r="136" fill="none" stroke="url(#otenChrome)" stroke-width="34" stroke-linecap="round" stroke-dasharray="680 180"/>
+  <circle cx="152" cy="156" r="24" fill="url(#otenChrome)"/>
+  <circle cx="192" cy="108" r="14" fill="url(#otenChrome)"/>
+  <circle cx="122" cy="212" r="10" fill="url(#otenChrome)"/>
+</svg>

@@ -1,0 +1,305 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="charcoal"] {
+  --j-bg: #000000;
+  --j-bg-sub: #080808;
+  --j-surface: #111111;
+  --j-surface-hover: #191919;
+  --j-surface-active: #242424;
+  --j-border: rgba(255, 255, 255, 0.13);
+  --j-border-strong: rgba(255, 255, 255, 0.28);
+  --j-text: #ffffff;
+  --j-text-dim: #a3a3a3;
+  --j-text-faint: #737373;
+  --j-accent: #ffffff;
+  --j-accent-hover: #e5e5e5;
+  --j-accent-soft: rgba(255, 255, 255, 0.1);
+  --j-accent-text: #ffffff;
+  --j-accent-fg: #000000;
+  --oten-chrome-sheen: linear-gradient(135deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.02) 100%);
+}
+
+[data-theme="light"] {
+  --j-bg: #f6f7f9;
+  --j-bg-sub: #ffffff;
+  --j-surface: #ffffff;
+  --j-surface-hover: #f1f2f5;
+  --j-surface-active: #e7e9ee;
+  --j-border: rgba(17, 24, 39, 0.11);
+  --j-border-strong: rgba(17, 24, 39, 0.22);
+  --j-text: #111827;
+  --j-text-dim: #4b5563;
+  --j-text-faint: #6b7280;
+  --j-accent: #111827;
+  --j-accent-hover: #1f2937;
+  --j-accent-soft: rgba(17, 24, 39, 0.08);
+  --j-accent-text: #111827;
+  --j-accent-fg: #ffffff;
+  --oten-chrome-sheen: linear-gradient(135deg, rgba(17, 24, 39, 0.06) 0%, rgba(17, 24, 39, 0.01) 100%);
+  color-scheme: light;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--j-bg);
+    color: var(--j-text);
+    font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    color-scheme: dark;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: "Outfit", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+    letter-spacing: -0.02em;
+  }
+
+  ::selection {
+    background-color: rgba(255, 255, 255, 0.28);
+    color: #ffffff;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  select option {
+    background-color: #111111;
+    color: #ffffff;
+  }
+
+  button {
+    transition:
+      transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 160ms ease,
+      border-color 160ms ease,
+      color 160ms ease,
+      opacity 160ms ease;
+    will-change: transform;
+  }
+
+  button:not(:disabled):hover {
+    transform: translateY(-1px);
+  }
+
+  button:not(:disabled):active {
+    transform: translateY(0) scale(0.97);
+    transition-duration: 90ms;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible:not(.oten-composer-input),
+  select:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--j-bg), 0 0 0 4px rgba(255, 255, 255, 0.45);
+  }
+
+  .oten-composer-input:focus,
+  .oten-composer-input:focus-visible {
+    outline: none;
+    box-shadow: none;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: rgba(255, 255, 255, 0.22);
+    border-radius: 9999px;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(255, 255, 255, 0.42);
+  }
+}
+
+.oten-ambient {
+  background-image:
+    radial-gradient(64% 48% at 50% 0%, rgba(255, 255, 255, 0.055) 0%, transparent 72%),
+    radial-gradient(42% 36% at 88% 12%, rgba(255, 255, 255, 0.03) 0%, transparent 70%);
+}
+
+.oten-panel {
+  background: linear-gradient(180deg, rgba(22, 22, 22, 0.86) 0%, rgba(10, 10, 10, 0.98) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 20px 50px -24px rgba(0, 0, 0, 0.95);
+}
+
+[data-theme="light"] .oten-ambient {
+  background-image:
+    radial-gradient(64% 48% at 50% 0%, rgba(17, 24, 39, 0.035) 0%, transparent 72%),
+    radial-gradient(42% 36% at 88% 12%, rgba(17, 24, 39, 0.02) 0%, transparent 70%);
+}
+
+[data-theme="light"] .oten-panel {
+  background: #ffffff;
+  box-shadow: 0 10px 30px -22px rgba(17, 24, 39, 0.25);
+}
+
+[data-theme="light"] select option {
+  background-color: #ffffff;
+  color: #111827;
+}
+
+[data-theme="light"] * {
+  scrollbar-color: rgba(17, 24, 39, 0.22) transparent;
+}
+
+[data-theme="light"] *::-webkit-scrollbar-thumb {
+  background-color: rgba(17, 24, 39, 0.22);
+}
+
+[data-theme="light"] *::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(17, 24, 39, 0.38);
+}
+
+.oten-drag {
+  -webkit-app-region: drag;
+}
+
+.oten-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+.j-cta {
+  position: relative;
+  overflow: hidden;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    0 4px 16px rgba(0, 0, 0, 0.55);
+}
+
+.j-cta::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 22%, rgba(255, 255, 255, 0.45) 50%, transparent 78%);
+  transform: translateX(-125%);
+  transition: transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+.j-cta:not(:disabled):hover {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.65),
+    0 8px 24px rgba(255, 255, 255, 0.16);
+}
+
+.j-cta:not(:disabled):hover::after {
+  transform: translateX(125%);
+}
+
+.j-cta:not(:disabled):active {
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
+}
+
+@keyframes otenOrbitSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes otenLogoGlow {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 0.9;
+    transform: scale(1.06);
+  }
+}
+
+.oten-logo-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.oten-logo-wrap::before {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 9999px;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    rgba(255, 255, 255, 0.55) 55deg,
+    transparent 130deg,
+    rgba(255, 255, 255, 0.25) 220deg,
+    transparent 310deg
+  );
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 1.5px), #000 calc(100% - 1px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 1.5px), #000 calc(100% - 1px));
+  animation: otenOrbitSpin 6s linear infinite;
+  opacity: 0.8;
+  pointer-events: none;
+}
+
+.oten-logo-wrap::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 9999px;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.22) 0%, transparent 72%);
+  animation: otenLogoGlow 3.6s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.oten-logo-img {
+  position: relative;
+  z-index: 1;
+  filter: drop-shadow(0 0 8px rgba(255, 255, 255, 0.3));
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), filter 280ms ease;
+}
+
+.oten-logo-wrap:hover .oten-logo-img {
+  transform: scale(1.1) rotate(12deg);
+  filter: drop-shadow(0 0 12px rgba(255, 255, 255, 0.55));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button,
+  .j-cta::after,
+  .oten-logo-img {
+    transition: none !important;
+  }
+  .oten-logo-wrap::before,
+  .oten-logo-wrap::after {
+    animation: none !important;
+  }
+  button:not(:disabled):hover,
+  button:not(:disabled):active,
+  .oten-logo-wrap:hover .oten-logo-img {
+    transform: none !important;
+  }
+}
