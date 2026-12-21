@@ -1,4 +1,4 @@
-<img width="1402" height="1122" alt="ChatGPT Image Dec 21, 2026, 01_30_40 AM" src="https://github.com/user-attachments/assets/909de56b-be3e-48fa-ba78-29b8ef86368d" /><div align="center">
+<img width="1100" height="700" alt="ChatGPT Image Dec 21, 2026, 01_30_40 AM" src="https://github.com/user-attachments/assets/909de56b-be3e-48fa-ba78-29b8ef86368d" /><div align="center">
 
 
   <h1>ZYver.exe</h2>
