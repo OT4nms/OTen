@@ -88,10 +88,13 @@ function registerIpcHandlers(getWindow) {
     });
     electron_1.ipcMain.handle(channels_1.IPC_CHANNELS.AUTH_SAVE_TOKEN, (event, rawToken) => {
         assertTrusted(event);
-        if (typeof rawToken !== "string" || rawToken.trim().length < 8 || rawToken.length > 2048) {
+        if (typeof rawToken !== "string")
+            return false;
+        const trimmed = rawToken.trim();
+        if (trimmed.length < 8 || trimmed.length > 2048 || /\s/.test(trimmed)) {
             return false;
         }
-        (0, store_1.saveSecureAuthToken)(rawToken);
+        (0, store_1.saveSecureAuthToken)(trimmed);
         return true;
     });
     electron_1.ipcMain.handle(channels_1.IPC_CHANNELS.AUTH_LOAD_TOKEN, (event) => {
@@ -105,7 +108,14 @@ function registerIpcHandlers(getWindow) {
     });
     electron_1.ipcMain.handle(channels_1.IPC_CHANNELS.AUTH_START_OAUTH, async (event, rawProvider) => {
         assertTrusted(event);
+        if (rawProvider !== "google" && rawProvider !== "github" && rawProvider !== "discord") {
+            return { started: false, error: "Unsupported sign-in provider." };
+        }
         return (0, oauth_1.startDesktopOAuth)(rawProvider, getWindow);
+    });
+    electron_1.ipcMain.handle(channels_1.IPC_CHANNELS.AUTH_CANCEL_OAUTH, (event) => {
+        assertTrusted(event);
+        return (0, oauth_1.cancelDesktopOAuth)(getWindow);
     });
     electron_1.ipcMain.handle(channels_1.IPC_CHANNELS.NOTIFICATION_SHOW, (event, raw) => {
         assertTrusted(event);

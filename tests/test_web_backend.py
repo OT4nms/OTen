@@ -1,4 +1,4 @@
-"""Automated unit and security tests for JARVIS Web FastAPI backend modules."""
+"""Automated unit and security tests for OTen Web FastAPI backend modules."""
 
 from __future__ import annotations
 
@@ -51,15 +51,15 @@ class WebBackendTests(unittest.TestCase):
         self.assertTrue(scan_res["success"])
         self.assertEqual(len(scan_res["findings"]), 2)
 
-    def test_jarvis_branding_models_and_removed_local_agent_tool(self) -> None:
-        self.assertEqual(DEFAULT_MODEL, "jarvis-pro")
+    def test_oten_branding_models_and_removed_local_agent_tool(self) -> None:
+        self.assertEqual(DEFAULT_MODEL, "oten-pro")
         for m in SUPPORTED_MODELS:
             self.assertNotIn("gemini", m["id"].lower())
             self.assertNotIn("gemini", m["label"].lower())
             self.assertNotIn("hydrogen", m["id"].lower())
             self.assertNotIn("hydrogen", m["label"].lower())
-        self.assertEqual(normalize_public_model_id("jarvis-pro"), "jarvis-pro")
-        self.assertEqual(normalize_public_model_id("jarvis-fast"), "jarvis-fast")
+        self.assertEqual(normalize_public_model_id("oten-pro"), "oten-pro")
+        self.assertEqual(normalize_public_model_id("oten-fast"), "oten-fast")
 
         res = self.tools.execute(
             "queue_local_pc_action",
@@ -114,7 +114,7 @@ class WebBackendTests(unittest.TestCase):
         self.assertEqual(len(exported["games"]), 1)
         self.assertEqual(exported["settings"]["theme"], "midnight")
         self.assertEqual(exported["settings"]["default_language"], "spanish")
-        self.assertEqual(exported["settings"]["ai_model"], "jarvis-pro")
+        self.assertEqual(exported["settings"]["ai_model"], "oten-pro")
 
         with tempfile.TemporaryDirectory() as fresh_dir:
             fresh_db = DatabaseManager(Path(fresh_dir) / "fresh.db")

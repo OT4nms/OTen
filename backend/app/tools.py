@@ -13,7 +13,7 @@ from backend.app.security import SecurityError, confine_path
 TOOL_SCHEMAS: List[Dict[str, Any]] = [
     {
         "name": "list_uploaded_documents",
-        "description": "List all documents uploaded by the user to JARVIS for reading or analysis.",
+        "description": "List all documents uploaded by the user to OTen for reading or analysis.",
         "parameters": {"type": "OBJECT", "properties": {}},
     },
     {
@@ -56,7 +56,7 @@ TOOL_SCHEMAS: List[Dict[str, Any]] = [
     },
     {
         "name": "create_playable_game",
-        "description": "Create and save a complete, self-contained HTML5 playable game (3D Three.js or 2D Canvas) into JARVIS Game Studio so the user can play it immediately in the browser and download it as HTML.",
+        "description": "Create and save a complete, self-contained HTML5 playable game (3D Three.js or 2D Canvas) into OTen Game Studio so the user can play it immediately in the browser and download it as HTML.",
         "parameters": {
             "type": "OBJECT",
             "properties": {
@@ -74,12 +74,12 @@ TOOL_SCHEMAS: List[Dict[str, Any]] = [
     },
     {
         "name": "list_playable_games",
-        "description": "List games currently saved in JARVIS Game Studio.",
+        "description": "List games currently saved in OTen Game Studio.",
         "parameters": {"type": "OBJECT", "properties": {}},
     },
     {
         "name": "upgrade_playable_game",
-        "description": "Update/expand an existing saved game in JARVIS Game Studio with new 3D levels, bosses, mechanics, or fixes.",
+        "description": "Update/expand an existing saved game in OTen Game Studio with new 3D levels, bosses, mechanics, or fixes.",
         "parameters": {
             "type": "OBJECT",
             "properties": {
@@ -154,7 +154,7 @@ class WebTools:
                 return {"success": True, "goal": goal, "steps": steps}
 
             if name == "create_playable_game":
-                title = str(args.get("title") or "JARVIS Game").strip()
+                title = str(args.get("title") or "OTen Game").strip()
                 genre = str(args.get("genre") or "3D Action").strip()
                 description = str(args.get("description") or "").strip()
                 controls = str(args.get("controls") or "WASD / Mouse / Space").strip()
@@ -174,7 +174,7 @@ class WebTools:
                     "game_id": saved["id"],
                     "title": saved["title"],
                     "genre": saved["genre"],
-                    "message": "Playable game saved to JARVIS Game Studio.",
+                    "message": "Playable game saved to OTen Game Studio.",
                 }
 
             if name == "list_playable_games":
@@ -207,7 +207,7 @@ class WebTools:
                     "game_id": game_id,
                     "title": updated["title"] if updated else title,
                     "genre": updated["genre"] if updated else genre,
-                    "message": "Upgraded game saved to JARVIS Game Studio.",
+                    "message": "Upgraded game saved to OTen Game Studio.",
                 }
 
             return {"success": False, "error": f"Unknown tool '{name}'."}

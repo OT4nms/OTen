@@ -126,12 +126,16 @@ function createMainWindow() {
     win.once("ready-to-show", () => {
         win.show();
     });
-    win.on("maximize", () => {
-        win.webContents.send(channels_1.IPC_CHANNELS.WINDOW_MAXIMIZED_CHANGED, true);
-    });
-    win.on("unmaximize", () => {
-        win.webContents.send(channels_1.IPC_CHANNELS.WINDOW_MAXIMIZED_CHANGED, false);
-    });
+    const syncMaximizedState = () => {
+        if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+            win.webContents.send(channels_1.IPC_CHANNELS.WINDOW_MAXIMIZED_CHANGED, win.isMaximized());
+        }
+    };
+    win.on("maximize", syncMaximizedState);
+    win.on("unmaximize", syncMaximizedState);
+    win.on("restore", syncMaximizedState);
+    win.on("enter-full-screen", syncMaximizedState);
+    win.on("leave-full-screen", syncMaximizedState);
     win.on("close", (event) => {
         const currentSettings = (0, store_1.getDesktopSettings)();
         if (!isQuitting && currentSettings.minimizeToTray) {
@@ -168,7 +172,7 @@ else {
     if (electron_1.app.isPackaged) {
         electron_1.app.setAsDefaultProtocolClient(oauth_1.OAUTH_PROTOCOL);
     }
-    else if (process.argv.length >= 2) {
+    else if (process.defaultApp && process.argv.length >= 2) {
         electron_1.app.setAsDefaultProtocolClient(oauth_1.OAUTH_PROTOCOL, process.execPath, [path_1.default.resolve(process.argv[1])]);
     }
     electron_1.app.on("open-url", (event, url) => {
@@ -178,7 +182,7 @@ else {
         }
     });
     electron_1.app.on("second-instance", (_event, commandLine) => {
-        const callbackArg = commandLine.find((arg) => (0, oauth_1.isDesktopOAuthCallbackUrl)(arg));
+        const callbackArg = (0, oauth_1.extractDesktopOAuthCallbackUrl)(commandLine);
         if (callbackArg) {
             void (0, oauth_1.handleDesktopOAuthCallbackUrl)(callbackArg, () => mainWindow);
         }

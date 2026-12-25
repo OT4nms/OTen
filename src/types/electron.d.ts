@@ -93,6 +93,7 @@ declare global {
         started: boolean;
         error?: string;
       }>;
+      cancelDesktopOAuth: () => Promise<boolean>;
       onOAuthResult: (cb: (result: DesktopOAuthResultType) => void) => () => void;
       showNotification: (payload: { title: string; body: string }) => Promise<boolean>;
       openExternal: (url: string) => Promise<boolean>;

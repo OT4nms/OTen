@@ -536,6 +536,25 @@ export function AdminTerminalModal({
     }
   };
 
+  const handleToggleOtexCode = async (user: AdminUserRecord) => {
+    const currentlyUnlocked = Boolean(user.otex_code_unlocked) || user.plan === "pro" || user.role === "admin";
+    const nextUnlocked = !currentlyUnlocked;
+    setBusy(true);
+    try {
+      await api.adminConsole.setUserOtexCode(user.id, nextUnlocked);
+      await loadOverviewData();
+      if (inspectedUser && inspectedUser.user.id === user.id) {
+        const refreshed = await api.adminConsole.getUserDetails(user.id);
+        setInspectedUser(refreshed);
+      }
+      flash(`OTEX Code ${nextUnlocked ? "unlocked" : "locked"} for ${user.email}.`, "ok");
+    } catch (err) {
+      flash(err instanceof Error ? err.message : "OTEX Code update failed.", "err");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleKickSessions = async (userId: number, email: string) => {
     setBusy(true);
     try {
@@ -1239,6 +1258,14 @@ export function AdminTerminalModal({
                                   className="h-8 px-2.5 rounded-lg border border-[var(--j-border)] bg-[var(--j-bg)] text-xs font-medium text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] cursor-pointer"
                                 >
                                   {u.plan === "pro" ? "Set Free" : "Set Pro"}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy || isOwnerRow}
+                                  onClick={() => void handleToggleOtexCode(u)}
+                                  className="h-8 px-2.5 rounded-lg border border-[var(--j-border)] bg-[var(--j-bg)] text-xs font-medium text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] disabled:opacity-50 cursor-pointer"
+                                >
+                                  {Boolean(u.otex_code_unlocked) || isOwnerRow ? "Lock OTEX" : "Unlock OTEX"}
                                 </button>
                                 <button
                                   type="button"

@@ -140,5 +140,6 @@ export function useDesktop() {
     minimizeWindow: () => window.otenDesktop?.minimizeWindow(),
     toggleMaximizeWindow: () => window.otenDesktop?.toggleMaximizeWindow(),
     closeWindow: () => window.otenDesktop?.closeWindow(),
+    cancelDesktopOAuth: () => window.otenDesktop?.cancelDesktopOAuth(),
   };
 }

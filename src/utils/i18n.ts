@@ -86,6 +86,7 @@ export interface UiCopy {
 const EN_COPY: UiCopy = {
   nav: {
     chat: "Chat",
+    otex: "OTEX Code",
     plans: "Pricing",
     settings: "Settings",
   },
@@ -161,6 +162,7 @@ const EN_COPY: UiCopy = {
 const ARABIC_COPY: UiCopy = {
   nav: {
     chat: "المحادثة",
+    otex: "OTEX Code",
     plans: "الأسعار و Pro",
     settings: "الإعدادات",
   },
@@ -234,6 +236,7 @@ const ARABIC_COPY: UiCopy = {
 const SPANISH_COPY: UiCopy = {
   nav: {
     chat: "Chat",
+    otex: "OTEX Code",
     plans: "Precios",
     settings: "Ajustes",
   },
@@ -308,6 +311,7 @@ const SPANISH_COPY: UiCopy = {
 const RUSSIAN_COPY: UiCopy = {
   nav: {
     chat: "Чат",
+    otex: "OTEX Code",
     plans: "Тарифы",
     settings: "Настройки",
   },

@@ -5,7 +5,7 @@ import {
   type DesktopNotificationPayload,
   type DesktopSettings,
 } from "./channels";
-import { startDesktopOAuth } from "../oauth";
+import { cancelDesktopOAuth, startDesktopOAuth } from "../oauth";
 import { isTrustedIpcEvent, isValidBackendUrl, openSafeExternalUrl } from "../security";
 import {
   DEFAULT_BACKEND_URL,
@@ -114,10 +114,12 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
 
   ipcMain.handle(IPC_CHANNELS.AUTH_SAVE_TOKEN, (event, rawToken: unknown) => {
     assertTrusted(event);
-    if (typeof rawToken !== "string" || rawToken.trim().length < 8 || rawToken.length > 2048) {
+    if (typeof rawToken !== "string") return false;
+    const trimmed = rawToken.trim();
+    if (trimmed.length < 8 || trimmed.length > 2048 || /\s/.test(trimmed)) {
       return false;
     }
-    saveSecureAuthToken(rawToken);
+    saveSecureAuthToken(trimmed);
     return true;
   });
 
@@ -134,7 +136,15 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
 
   ipcMain.handle(IPC_CHANNELS.AUTH_START_OAUTH, async (event, rawProvider: unknown) => {
     assertTrusted(event);
+    if (rawProvider !== "google" && rawProvider !== "github" && rawProvider !== "discord") {
+      return { started: false, error: "Unsupported sign-in provider." };
+    }
     return startDesktopOAuth(rawProvider, getWindow);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.AUTH_CANCEL_OAUTH, (event) => {
+    assertTrusted(event);
+    return cancelDesktopOAuth(getWindow);
   });
 
   ipcMain.handle(IPC_CHANNELS.NOTIFICATION_SHOW, (event, raw: unknown) => {

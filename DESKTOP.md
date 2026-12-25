@@ -1,6 +1,6 @@
 # OTen Desktop Application Guide
 
-OTen Desktop packages the React + TypeScript UI into a real cross-platform Electron application connecting to your **Remote HTTPS Backend**, keeping all API keys (`GEMINI_API_KEY`, `ADMIN_PASSWORD`, SMTP credentials) strictly on the server.
+OTen Desktop packages the React + TypeScript UI into a real cross-platform Electron application connecting to your **Remote HTTPS Backend**, keeping all API keys (`OTEN_API_KEY`, `ADMIN_PASSWORD`, SMTP credentials) strictly on the server.
 
 ## Supported Platforms & Installers
 - **Windows:** `.exe` (NSIS installer with custom folder choice, Desktop & Start Menu shortcuts, uninstaller) and `.msi`
@@ -64,7 +64,7 @@ npm run desktop:pack
 ## Configuring Backend Origin & Firebase Auth
 - Inside the Desktop app under **Settings → OTen Desktop**, users or admins can set the **Remote HTTPS Backend URL**.
 - If you host your backend on a custom domain, set `OTEN_ALLOWED_ORIGINS` (comma-separated) only if additional web origins are needed; `app://oten` is allowed automatically.
-- All API keys (`GEMINI_API_KEY`, `ADMIN_NAME`, `ADMIN_PASSWORD`, SMTP) stay strictly on your backend server and are **never** bundled into desktop installers.
+- All API keys (`OTEN_API_KEY`, `ADMIN_NAME`, `ADMIN_PASSWORD`, SMTP) stay strictly on your backend server and are **never** bundled into desktop installers.
 
 ## Auto-Updates
 Packaged desktop builds check GitHub Releases automatically on launch via `electron-updater` and download new versions in the background. Users see a **Restart & Update** button in the title bar and Settings once ready.

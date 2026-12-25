@@ -9,10 +9,10 @@ import path from "path";
 dotenv.config();
 
 const PROJECT_ROOT = path.resolve(process.cwd());
-const DATA_DIR = path.resolve(PROJECT_ROOT, process.env.JARVIS_DATA_DIR || ".jarvis_data");
+const DATA_DIR = path.resolve(PROJECT_ROOT, process.env.OTEN_DATA_DIR || ".oten_data");
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
-const DB_PATH = path.resolve(DATA_DIR, "jarvis_web.db");
+const DB_PATH = path.resolve(DATA_DIR, "oten_web.db");
 const sqlite = new DatabaseSync(DB_PATH);
 sqlite.exec("PRAGMA foreign_keys = ON;");
 sqlite.exec("PRAGMA journal_mode = WAL;");
@@ -120,7 +120,7 @@ if (!usageCols.some((c) => c.name === "images_used")) {
   sqlite.exec("ALTER TABLE usage_daily ADD COLUMN images_used INTEGER NOT NULL DEFAULT 0;");
 }
 
-const DAILY_FREE_LIMIT = Math.max(1, Number(process.env.JARVIS_FREE_MSG_LIMIT || process.env.JARVIS_DAILY_LIMIT || 200) || 200);
+const DAILY_FREE_LIMIT = Math.max(1, Number(process.env.OTEN_FREE_MSG_LIMIT || process.env.OTEN_DAILY_LIMIT || 200) || 200);
 const ADMIN_HOST = (process.env.ADMIN_HOST || "127.0.0.1").trim() || "127.0.0.1";
 const ADMIN_PORT = Math.max(1024, Math.min(65535, Number(process.env.ADMIN_PORT || 4100) || 4100));
 

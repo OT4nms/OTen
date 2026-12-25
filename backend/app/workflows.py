@@ -1,11 +1,11 @@
-"""Automation workflow engine for JARVIS Web Backend."""
+"""Automation workflow engine for OTen Web Backend."""
 
 from __future__ import annotations
 
 import time
 from typing import Any, Dict, List, Optional
 
-from backend.app.ai_brain import JarvisBrain
+from backend.app.ai_brain import OTenBrain
 from backend.app.database import DatabaseManager
 from backend.app.tools import WebTools
 
@@ -13,7 +13,7 @@ from backend.app.tools import WebTools
 class WorkflowRunner:
     """Executes multi-step workflows combining AI prompts, document scans, and delays."""
 
-    def __init__(self, db: DatabaseManager, brain: JarvisBrain, tools: WebTools) -> None:
+    def __init__(self, db: DatabaseManager, brain: OTenBrain, tools: WebTools) -> None:
         self.db = db
         self.brain = brain
         self.tools = tools

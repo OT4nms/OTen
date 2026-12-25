@@ -11,6 +11,7 @@ export const IPC_CHANNELS = {
   AUTH_LOAD_TOKEN: "oten:auth:load-token",
   AUTH_CLEAR_TOKEN: "oten:auth:clear-token",
   AUTH_START_OAUTH: "oten:auth:start-oauth",
+  AUTH_CANCEL_OAUTH: "oten:auth:cancel-oauth",
   AUTH_OAUTH_RESULT: "oten:auth:oauth-result",
   NOTIFICATION_SHOW: "oten:notification:show",
   EXTERNAL_OPEN: "oten:external:open",

@@ -1,4 +1,4 @@
-export type NavTab = "chat" | "plans" | "settings";
+export type NavTab = "chat" | "otex" | "plans" | "settings";
 
 export type LanguageMode = "auto" | "arabic" | "english" | "spanish" | "russian";
 
@@ -133,6 +133,7 @@ export type UserPlan = "free" | "pro";
 export interface QuotaState {
   plan: UserPlan;
   game_studio_unlocked?: boolean;
+  otex_code_unlocked?: boolean;
   daily_limit: number;
   daily_used: number;
   tokens_used: number;
@@ -148,12 +149,13 @@ export interface AuthUser {
   role: string;
   plan?: UserPlan;
   game_studio_unlocked?: boolean;
+  otex_code_unlocked?: boolean;
   created_at: string;
 }
 
 export type PricingCurrency = "USD" | "EUR" | "MAD";
 export type BillingCycle = "monthly" | "yearly";
-export type BillingProduct = "pro" | "game_studio";
+export type BillingProduct = "pro" | "game_studio" | "otex_code";
 
 export interface PlanSpec {
   label: string;
@@ -264,6 +266,7 @@ export interface AdminUserRecord {
   auth_provider_id?: string;
   plan: UserPlan;
   game_studio_unlocked?: number | boolean;
+  otex_code_unlocked?: number | boolean;
   email_verified: number;
   is_banned: number;
   banned_reason: string;
@@ -321,6 +324,7 @@ export interface AdminUserDetails {
     auth_provider_id?: string;
     plan?: UserPlan;
     game_studio_unlocked?: number | boolean;
+    otex_code_unlocked?: number | boolean;
     email_verified: number;
     is_banned: number;
     banned_reason: string;
@@ -331,4 +335,101 @@ export interface AdminUserDetails {
   conversations: AdminConversationSummary[];
   activity_logs: AdminActivityEntry[];
   daily_usage: Array<{ day: string; count: number; tokens_used?: number; images_used?: number }>;
+}
+
+export type OtexStack = "web" | "fullstack" | "api" | "python" | "security" | "cli" | "custom";
+export type OtexAssistAction = "custom" | "refactor" | "fix" | "tests" | "explain";
+export type OtexSeverity = "critical" | "high" | "medium" | "low" | "info";
+
+export interface OtexStatus {
+  unlocked: boolean;
+  is_admin: boolean;
+  plan: UserPlan;
+  ai_online: boolean;
+  project_count: number;
+}
+
+export interface OtexProject {
+  id: number;
+  name: string;
+  description: string;
+  stack: OtexStack | string;
+  created_at: string;
+  updated_at: string;
+  file_count?: number;
+  total_bytes?: number;
+}
+
+export interface OtexProjectFile {
+  id: number;
+  project_id: number;
+  path: string;
+  language: string;
+  content: string;
+  size_bytes: number;
+  updated_at: string;
+}
+
+export interface OtexFilePatch {
+  path: string;
+  language: string;
+  reason: string;
+  content: string;
+}
+
+export interface OtexAssistResult {
+  summary: string;
+  explanation: string;
+  updated_files: OtexFilePatch[];
+  analyzed_files: string[];
+}
+
+export interface OtexAuditFinding {
+  id: string;
+  severity: OtexSeverity;
+  title: string;
+  cwe: string;
+  owasp: string;
+  file_path: string;
+  line_hint: string;
+  description: string;
+  exploit_scenario: string;
+  remediation: string;
+  patched_code: string;
+}
+
+export interface OtexAuditReport {
+  risk_score: number;
+  overall_rating: string;
+  summary: string;
+  scanned_files: string[];
+  findings: OtexAuditFinding[];
+  scanned_at: string;
+}
+
+export interface OtexChatMessageMeta {
+  action_type?: "chat" | "create_project" | "update_files" | "audit";
+  project_name?: string;
+  targeted_files?: string[];
+  analyzed_files?: string[];
+  created_project?: OtexProject;
+  updated_files?: OtexFilePatch[];
+  audit?: OtexAuditReport;
+  error?: boolean;
+}
+
+export interface OtexChatMessage {
+  id: number;
+  project_id: number | null;
+  role: "user" | "assistant";
+  content: string;
+  meta: OtexChatMessageMeta;
+  created_at: string;
+}
+
+export interface OtexChatResponse {
+  user_message: OtexChatMessage;
+  assistant_message: OtexChatMessage;
+  created_project?: OtexProject | null;
+  created_files?: OtexProjectFile[];
 }

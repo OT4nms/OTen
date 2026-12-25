@@ -1,4 +1,4 @@
-"""JARVIS AI brain for JARVIS Web Agent with retry backoff and fallback resilience."""
+"""OTen AI brain for OTen Web Agent with retry backoff and fallback resilience."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from backend.app.config import DEFAULT_MODEL, SecretProvider, normalize_public_m
 from backend.app.database import DatabaseManager
 from backend.app.tools import TOOL_SCHEMAS, WebTools
 
-SYSTEM_INSTRUCTION = """You are JARVIS, a classic, disciplined, reliable Web AI Agent.
+SYSTEM_INSTRUCTION = """You are OTen, a classic, disciplined, reliable Web AI Agent.
 
 CAPABILITIES & LANGUAGES:
 - You fluently understand and reply in Moroccan Darija (both Latin/Arabizi script such as "salam", "3afak", "kidayr" and Arabic script), Modern Standard Arabic, English, Spanish (Español), and Russian (Русский).
@@ -26,7 +26,7 @@ TOOLS & GAME BUILDING:
 - Use `list_uploaded_documents`, `read_uploaded_document`, and `security_static_scan` to analyze files uploaded by the user.
 - Use `create_task_plan` to organize multi-step tasks.
 - When the user asks you to build a game — especially a 3D or big game (racing, FPS shooter, open world, space combat, 3D adventure/parkour, boss arena, survival) — build a complete, rich, immediately visible 3D game saved via `create_playable_game`:
-  * For 3D games: ALWAYS use the built-in Game Studio 3D engine (`jarvis-engine`) + Three.js (`three`) via `<script type="importmap">` mapping `"three"`, `"three/addons/"`, and `"jarvis-engine"`. Call `J3D.createGameEngine(...)` and ALWAYS start rendering immediately in `eng.start((dt, elapsed) => ...)` so the live 3D world and animated characters/vehicles are visible behind a transparent clickable Start overlay (NEVER show a black screen!). Use animated multi-part models from `J3D.models` (`createHeroCharacter`, `createEnemyTrooper`, `createBossTitan`, `createSupercar`, `createStarfighter`, `createMothership`, `createCombatDrone`, `createBeastBoss`, `createWeaponViewmodel`, `createBuilding`, `createTree`, `createRock`, `createRamp`, `createCollectible`) plus custom `THREE.AnimationMixer` keyframes and procedural particle/audio FX.
+  * For 3D games: ALWAYS use the built-in Game Studio 3D engine (`oten-engine`) + Three.js (`three`) via `<script type="importmap">` mapping `"three"`, `"three/addons/"`, and `"oten-engine"`. Call `J3D.createGameEngine(...)` and ALWAYS start rendering immediately in `eng.start((dt, elapsed) => ...)` so the live 3D world and animated characters/vehicles are visible behind a transparent clickable Start overlay (NEVER show a black screen!). Use animated multi-part models from `J3D.models` (`createHeroCharacter`, `createEnemyTrooper`, `createBossTitan`, `createSupercar`, `createStarfighter`, `createMothership`, `createCombatDrone`, `createBeastBoss`, `createWeaponViewmodel`, `createBuilding`, `createTree`, `createRock`, `createRamp`, `createCollectible`) plus custom `THREE.AnimationMixer` keyframes and procedural particle/audio FX.
   * For 2D arcade requests: write a polished HTML5 Canvas + CSS + JS game with zero external network assets.
 - Use `list_playable_games` and `upgrade_playable_game` if the user asks to expand, add levels/bosses/vehicles, or fix an existing game in Game Studio.
 - Never fabricate tool results or ignore errors.
@@ -34,7 +34,7 @@ TOOLS & GAME BUILDING:
 
 
 THREE_3D_ARCHITECT_INSTRUCTION = (
-    "You are the Lead 3D Game Engine Architect for JARVIS Game Studio. Design a complete, ambitious, visually alive large-scale 3D game built on 'jarvis-engine' + Three.js before coding. "
+    "You are the Lead 3D Game Engine Architect for OTen Game Studio. Design a complete, ambitious, visually alive large-scale 3D game built on 'oten-engine' + Three.js before coding. "
     "Specify:\n"
     "(1) World & Biome Architecture: choose exact J3D.world builders (createTerrain, createCityDistrict, createRacetrackLoop, createAsteroidField, createStarfield) plus landmarks, ramps, natural boundaries, sky dome, and horizon fog.\n"
     "(2) Animated 3D Cast & Models: pick from J3D.models (createHeroCharacter with AnimationMixer idle+run+jump+shoot, createEnemyTrooper, createBossTitan with spinning gatlings, createSupercar with steering/nitro, createStarfighter, createMothership with tracking turrets, createCombatDrone, createBeastBoss with flapping wings, createWeaponViewmodel with recoil) plus extra bespoke animated models.\n"
@@ -43,10 +43,10 @@ THREE_3D_ARCHITECT_INSTRUCTION = (
 )
 
 THREE_3D_BUILDER_INSTRUCTION = (
-    "You are a Senior 3D WebGL Game Engineer inside JARVIS Game Studio. Build a LARGE, polished, richly animated, immediately playable 3D game in ONE complete standalone HTML5 document (<!DOCTYPE html>...).\n"
-    "1. Import Three.js & 'jarvis-engine' ONLY via this exact importmap in <head> BEFORE <script type=\"module\">:\n"
-    "   <script type=\"importmap\">{\"imports\":{\"three\":\"https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js\",\"three/addons/\":\"https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/\",\"jarvis-engine\":\"https://jarvis.local/jarvis-game-engine.js\"}}</script>\n"
-    "   Inside <script type=\"module\">: import * as THREE from 'three'; import * as J3D from 'jarvis-engine';\n"
+    "You are a Senior 3D WebGL Game Engineer inside OTen Game Studio. Build a LARGE, polished, richly animated, immediately playable 3D game in ONE complete standalone HTML5 document (<!DOCTYPE html>...).\n"
+    "1. Import Three.js & 'oten-engine' ONLY via this exact importmap in <head> BEFORE <script type=\"module\">:\n"
+    "   <script type=\"importmap\">{\"imports\":{\"three\":\"https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js\",\"three/addons/\":\"https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/\",\"oten-engine\":\"https://oten.local/oten-game-engine.js\"}}</script>\n"
+    "   Inside <script type=\"module\">: import * as THREE from 'three'; import * as J3D from 'oten-engine';\n"
     "2. ZERO BLACK SCREEN RULE: Boot const eng = J3D.createGameEngine({ container: document.body, fogColor: 0x0b1628 }) and call eng.start((dt, elapsed) => { ... }) IMMEDIATELY on script load so the live 3D world renders behind a transparent Start card before Play is clicked. Never use CSS backdrop-filter over WebGL, keep camera outside colliders, and set pointer-events:none on passive HUD overlays.\n"
     "3. Use J3D.models (createHeroCharacter, createEnemyTrooper, createBossTitan, createBeastBoss, createCombatDrone, createWeaponViewmodel, createSupercar, createStarfighter, createMothership, createBuilding, createTree, createRock, createRamp, createCollectible) calling .animate(dt, state) every frame, plus J3D.world, eng.fx, eng.audio, eng.input, eng.cameraRig, and J3D.createMinimap.\n"
     "4. ZERO external .png/.jpg/.glb/.json/.mp3 URLs! Complete valid </body></html> with zero TODOs."
@@ -87,7 +87,7 @@ def _is_transient_error(exc: Exception) -> bool:
 
 def _resolve_upstream_model(public_model: str) -> str:
     clean = normalize_public_model_id(public_model)
-    if clean == "jarvis-fast":
+    if clean == "oten-fast":
         return "gemini-3.1-flash-lite"
     return "gemini-4-hydrogen"
 
@@ -96,14 +96,14 @@ def _format_friendly_error(exc: Exception) -> str:
     raw = str(exc)
     lower = raw.lower()
     if any(k in lower for k in ("503", "unavailable", "high demand", "overloaded")):
-        return "JARVIS AI is temporarily busy (503). Please wait a few seconds and retry, or switch to JARVIS Fast in Settings."
+        return "OTen AI is temporarily busy (503). Please wait a few seconds and retry, or switch to OTen Fast in Settings."
     if any(k in lower for k in ("429", "resource_exhausted", "quota")):
         return "API rate limit reached (429). Please wait a moment before sending another message."
     if any(k in lower for k in ("401", "403", "api_key_invalid", "permission_denied")):
         return "Server AI authentication failed. Please verify the server AI key configuration."
     if "404" in lower or "not_found" in lower:
-        return "Selected JARVIS AI model was not found (404). Choose JARVIS Pro in Settings."
-    return f"Unable to reach JARVIS AI right now: {raw}"
+        return "Selected OTen AI model was not found (404). Choose OTen Pro in Settings."
+    return f"Unable to reach OTen AI right now: {raw}"
 
 
 def _call_ollama_chat(model_id: str, messages: List[Dict[str, str]], format_json: bool = False) -> str:
@@ -131,12 +131,12 @@ def _call_ollama_chat(model_id: str, messages: List[Dict[str, str]], format_json
         raise RuntimeError(f"Local AI returned status {exc.code}: {err_body or 'make sure model is pulled'}") from exc
     except Exception as exc:
         raise RuntimeError(
-            f"Local AI server is not reachable at {base_url}. Install Ollama (ollama.com), run 'ollama pull {model_tag}', or switch back to JARVIS Pro in Settings."
+            f"Local AI server is not reachable at {base_url}. Install Ollama (ollama.com), run 'ollama pull {model_tag}', or switch back to OTen Pro in Settings."
         ) from exc
 
 
-class JarvisBrain:
-    """Handles JARVIS Cloud AI & free local AI communication, retry/fallback, document context injection, game generation, and tool calling."""
+class OTenBrain:
+    """Handles OTen Cloud AI & free local AI communication, retry/fallback, document context injection, game generation, and tool calling."""
 
     def __init__(self, db: DatabaseManager, tools: WebTools) -> None:
         self.db = db
@@ -180,7 +180,7 @@ class JarvisBrain:
                 sys_msg = (
                     THREE_3D_BUILDER_INSTRUCTION
                     if is_big_3d
-                    else "You are an expert HTML5 game developer inside JARVIS Game Studio. Build a complete standalone HTML5 Canvas game."
+                    else "You are an expert HTML5 game developer inside OTen Game Studio. Build a complete standalone HTML5 Canvas game."
                 ) + '\n\nRespond ONLY with valid JSON containing keys: "title", "genre", "description", "controls", "html_code".'
                 raw_text = _call_ollama_chat(
                     model,
@@ -255,14 +255,14 @@ class JarvisBrain:
                 THREE_3D_BUILDER_INSTRUCTION
                 if is_big_3d
                 else (
-                    "You are an expert HTML5 game developer inside JARVIS Game Studio. "
+                    "You are an expert HTML5 game developer inside OTen Game Studio. "
                     "Build a complete, self-contained, immediately playable HTML5 Canvas + CSS + JavaScript game in a single HTML document. "
                     "Include clean dark minimalist styling (#171717 background, crisp geometry, clear HUD with Score, Game Over screen, and Restart button), "
                     "smooth requestAnimationFrame gameplay, zero external network assets or CDNs, and responsive keyboard/mouse controls."
                 )
             )
             user_msg = (
-                f"Build the complete, large-scale playable 3D game using Three.js and 'jarvis-engine'. Ensure live rendering on boot (never black screen) with animated models.\n\nUSER REQUEST:\n{prompt}\n\nLANGUAGE HINT: {language_hint}\n\nARCHITECTURE BLUEPRINT:\n{blueprint_text}"
+                f"Build the complete, large-scale playable 3D game using Three.js and 'oten-engine'. Ensure live rendering on boot (never black screen) with animated models.\n\nUSER REQUEST:\n{prompt}\n\nLANGUAGE HINT: {language_hint}\n\nARCHITECTURE BLUEPRINT:\n{blueprint_text}"
                 if is_big_3d
                 else f"Create a complete playable 2D game for this request (language preference: {language_hint}):\n\n{prompt}"
             )
@@ -469,9 +469,9 @@ class JarvisBrain:
             txt = (msg.get("content") or "").strip()
             if (
                 not txt
-                or txt.startswith("JARVIS AI error:")
-                or txt.startswith("JARVIS AI is temporarily busy")
-                or txt.startswith("Unable to reach JARVIS AI right now:")
+                or txt.startswith("OTen AI error:")
+                or txt.startswith("OTen AI is temporarily busy")
+                or txt.startswith("Unable to reach OTen AI right now:")
                 or txt.startswith("Local AI server is not reachable")
                 or txt.startswith("Gemini API error:")
                 or txt.startswith("The Gemini model is temporarily busy")

@@ -14,8 +14,11 @@ interface AuthScreenProps {
   emailVerificationConfigured: boolean;
   hasUsers?: boolean;
   dailyLimit: number;
+  initialMode?: "login" | "register";
   snowEnabled?: boolean;
+  embeddedDesktop?: boolean;
   onToggleSnow?: () => void;
+  onBackToSite?: () => void;
   onAuthenticated: (payload: {
     token: string;
     user: AuthUser;
@@ -25,11 +28,14 @@ interface AuthScreenProps {
 
 export function AuthScreen({
   hasUsers = true,
+  initialMode = "register",
   snowEnabled = false,
+  embeddedDesktop = false,
   onToggleSnow,
+  onBackToSite,
   onAuthenticated,
 }: AuthScreenProps) {
-  const [mode, setMode] = useState<"login" | "register">("register");
+  const [mode, setMode] = useState<"login" | "register">(initialMode);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -49,6 +55,10 @@ export function AuthScreen({
 
   const oauthPopupRef = useRef<Window | null>(null);
   const oauthPollTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setMode(initialMode);
+  }, [initialMode]);
 
   const stopOAuthPolling = useCallback(() => {
     if (oauthPollTimerRef.current !== null) {
@@ -105,13 +115,15 @@ export function AuthScreen({
 
     window.addEventListener("message", handleMessage);
     const unsubDesktopOAuth = window.otenDesktop?.onOAuthResult((result) => {
+      setInfo(null);
       if (result.provider === "google") {
         setGoogleSubmitting(false);
       } else {
         setOauthProviderLoading(null);
       }
       if (!result.ok || !result.token || !result.user) {
-        setError(result.error || "Sign-in failed. Please try again.");
+        const rawErr = result.error || "Sign-in failed. Please try again.";
+        setError(/^(access_denied|cancelled|canceled)$/i.test(rawErr) ? "Sign-in was cancelled." : rawErr);
         return;
       }
       onAuthenticated({
@@ -214,6 +226,15 @@ export function AuthScreen({
     }
   };
 
+  const handleCancelDesktopOAuth = () => {
+    setInfo(null);
+    setGoogleSubmitting(false);
+    setOauthProviderLoading(null);
+    if (window.otenDesktop) {
+      void window.otenDesktop.cancelDesktopOAuth().catch(() => {});
+    }
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -281,11 +302,26 @@ export function AuthScreen({
   };
 
   const anySocialLoading = googleSubmitting || oauthProviderLoading !== null;
+  const isDesktopWaitingOAuth = anySocialLoading && (embeddedDesktop || Boolean(window.otenDesktop));
 
   return (
-    <div className="min-h-screen bg-[var(--j-bg)] oten-ambient text-[var(--j-text)] flex flex-col">
+    <div
+      className={`${
+        embeddedDesktop ? "flex-1 min-h-0 overflow-y-auto" : "min-h-screen"
+      } bg-[var(--j-bg)] oten-ambient text-[var(--j-text)] flex flex-col`}
+    >
       <header className="h-14 shrink-0 border-b border-[var(--j-border)] px-4 lg:px-6 flex items-center justify-between gap-4 bg-[var(--j-bg-sub)]/90 backdrop-blur-md">
         <div className="flex items-center gap-3">
+          {onBackToSite && (
+            <button
+              type="button"
+              onClick={onBackToSite}
+              className="h-9 px-3 rounded-lg bg-[var(--j-surface)] border border-[var(--j-border)] text-xs font-medium text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:border-[var(--j-border-strong)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">OTen Website</span>
+            </button>
+          )}
           <img
             src="/assets/oten-logo-transparent.png"
             alt="OTen"
@@ -331,7 +367,7 @@ export function AuthScreen({
             <Crown className="w-3.5 h-3.5 text-white" />
             <span>Pricing</span>
           </button>
-          <PWAInstallButton />
+          {!embeddedDesktop && <PWAInstallButton />}
         </div>
       </header>
 
@@ -546,6 +582,21 @@ export function AuthScreen({
                   >
                     Create Account
                   </button>
+                </div>
+              )}
+
+              {info && !pendingEmail && (
+                <div className="rounded-xl border border-[var(--j-border-strong)] bg-[var(--j-surface-active)] px-3.5 py-2.5 text-xs text-[var(--j-text)] flex items-center justify-between gap-2.5">
+                  <span className="leading-relaxed">{info}</span>
+                  {isDesktopWaitingOAuth && (
+                    <button
+                      type="button"
+                      onClick={handleCancelDesktopOAuth}
+                      className="shrink-0 px-2.5 py-1 rounded-lg border border-[var(--j-border-strong)] bg-[var(--j-bg)] text-[11px] font-semibold text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  )}
                 </div>
               )}
 

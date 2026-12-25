@@ -1,4 +1,4 @@
-"""Parameterized SQLite database layer for JARVIS Web AI Agent."""
+"""Parameterized SQLite database layer for OTen Web AI Agent."""
 
 from __future__ import annotations
 
@@ -123,8 +123,8 @@ class DatabaseManager:
                 """
                 UPDATE settings SET key = 'ai_model' WHERE key = 'gemini_model' AND NOT EXISTS (SELECT 1 FROM settings WHERE key = 'ai_model');
                 DELETE FROM settings WHERE key IN ('gemini_model', 'local_agent_url');
-                UPDATE settings SET value = 'jarvis-pro' WHERE key = 'ai_model' AND value = 'gemini-4-hydrogen';
-                UPDATE settings SET value = 'jarvis-fast' WHERE key = 'ai_model' AND value = 'gemini-3.1-flash-lite';
+                UPDATE settings SET value = 'oten-pro' WHERE key = 'ai_model' AND value = 'gemini-4-hydrogen';
+                UPDATE settings SET value = 'oten-fast' WHERE key = 'ai_model' AND value = 'gemini-3.1-flash-lite';
                 DELETE FROM workflows WHERE name = 'Local Windows Workstation Check';
                 """
             )

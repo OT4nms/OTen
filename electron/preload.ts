@@ -23,6 +23,7 @@ const CHANNELS = {
   AUTH_LOAD_TOKEN: "oten:auth:load-token",
   AUTH_CLEAR_TOKEN: "oten:auth:clear-token",
   AUTH_START_OAUTH: "oten:auth:start-oauth",
+  AUTH_CANCEL_OAUTH: "oten:auth:cancel-oauth",
   AUTH_OAUTH_RESULT: "oten:auth:oauth-result",
   NOTIFICATION_SHOW: "oten:notification:show",
   EXTERNAL_OPEN: "oten:external:open",
@@ -56,6 +57,8 @@ const api = {
   clearAuthToken: (): Promise<boolean> => ipcRenderer.invoke(CHANNELS.AUTH_CLEAR_TOKEN),
   startDesktopOAuth: (provider: DesktopOAuthProvider): Promise<{ started: boolean; error?: string }> =>
     ipcRenderer.invoke(CHANNELS.AUTH_START_OAUTH, provider),
+  cancelDesktopOAuth: (): Promise<boolean> =>
+    ipcRenderer.invoke(CHANNELS.AUTH_CANCEL_OAUTH),
   onOAuthResult: (cb: (result: DesktopOAuthResult) => void) =>
     subscribe<DesktopOAuthResult>(CHANNELS.AUTH_OAUTH_RESULT, cb),
   showNotification: (payload: DesktopNotificationPayload): Promise<boolean> =>

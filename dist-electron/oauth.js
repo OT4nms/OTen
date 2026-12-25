@@ -5,6 +5,8 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.OAUTH_PROTOCOL = void 0;
 exports.isDesktopOAuthCallbackUrl = isDesktopOAuthCallbackUrl;
+exports.extractDesktopOAuthCallbackUrl = extractDesktopOAuthCallbackUrl;
+exports.cancelDesktopOAuth = cancelDesktopOAuth;
 exports.startDesktopOAuth = startDesktopOAuth;
 exports.handleDesktopOAuthCallbackUrl = handleDesktopOAuthCallbackUrl;
 const crypto_1 = __importDefault(require("crypto"));
@@ -42,14 +44,45 @@ function emitResult(getWindow, result) {
 }
 function isDesktopOAuthCallbackUrl(rawUrl) {
     try {
-        const parsed = new URL(rawUrl);
+        const cleaned = rawUrl.trim().replace(/^["']+|["']+$/g, "");
+        const parsed = new URL(cleaned);
         return (parsed.protocol === `${exports.OAUTH_PROTOCOL}:` &&
             parsed.hostname === "auth" &&
-            parsed.pathname === "/callback");
+            (parsed.pathname === "/callback" || parsed.pathname === "/callback/"));
     }
     catch {
         return false;
     }
+}
+function extractDesktopOAuthCallbackUrl(args) {
+    for (const rawArg of args) {
+        if (typeof rawArg !== "string")
+            continue;
+        const cleaned = rawArg.trim().replace(/^["']+|["']+$/g, "");
+        if (isDesktopOAuthCallbackUrl(cleaned)) {
+            return cleaned;
+        }
+    }
+    return null;
+}
+function formatOAuthErrorMessage(rawError) {
+    const trimmed = rawError.trim().slice(0, 240);
+    if (/^(access_denied|cancelled|canceled|user_cancelled|user_canceled)$/i.test(trimmed)) {
+        return "Sign-in was cancelled.";
+    }
+    return trimmed || "Sign-in failed. Please try again.";
+}
+function cancelDesktopOAuth(getWindow) {
+    if (!pendingFlow)
+        return false;
+    const provider = pendingFlow.provider;
+    clearPendingFlow();
+    emitResult(getWindow, {
+        ok: false,
+        provider,
+        error: "Sign-in was cancelled.",
+    });
+    return true;
 }
 async function startDesktopOAuth(rawProvider, getWindow) {
     if (rawProvider !== "google" && rawProvider !== "github" && rawProvider !== "discord") {
@@ -87,15 +120,22 @@ async function startDesktopOAuth(rawProvider, getWindow) {
         expiresAt: Date.now() + PENDING_TIMEOUT_MS,
         timer,
     };
-    const opened = await (0, security_1.openSafeExternalUrl)(startUrl.toString());
-    if (!opened) {
-        clearPendingFlow();
-        return { started: false, error: "Could not open your default browser to sign in." };
+    try {
+        const opened = await (0, security_1.openSafeExternalUrl)(startUrl.toString());
+        if (!opened) {
+            clearPendingFlow();
+            return { started: false, error: "Could not open your default browser to sign in." };
+        }
+        return { started: true };
     }
-    return { started: true };
+    catch {
+        clearPendingFlow();
+        return { started: false, error: "Could not launch your default browser to sign in." };
+    }
 }
 async function handleDesktopOAuthCallbackUrl(rawUrl, getWindow) {
-    if (!isDesktopOAuthCallbackUrl(rawUrl))
+    const cleaned = rawUrl.trim().replace(/^["']+|["']+$/g, "");
+    if (!isDesktopOAuthCallbackUrl(cleaned))
         return false;
     const active = pendingFlow;
     if (!active || active.expiresAt <= Date.now()) {
@@ -104,7 +144,7 @@ async function handleDesktopOAuthCallbackUrl(rawUrl, getWindow) {
     }
     let parsed;
     try {
-        parsed = new URL(rawUrl);
+        parsed = new URL(cleaned);
     }
     catch {
         return true;
@@ -121,7 +161,7 @@ async function handleDesktopOAuthCallbackUrl(rawUrl, getWindow) {
         emitResult(getWindow, {
             ok: false,
             provider: active.provider,
-            error: errorMsg.slice(0, 240),
+            error: formatOAuthErrorMessage(errorMsg),
         });
         return true;
     }

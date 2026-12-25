@@ -20,7 +20,13 @@ export function isTrustedRendererUrl(rawUrl: string): boolean {
 }
 
 export function isTrustedIpcEvent(event: IpcMainInvokeEvent): boolean {
-  const frameUrl = event.senderFrame?.url || event.sender?.getURL?.() || "";
+  const sender = event.sender;
+  if (!sender || sender.isDestroyed()) return false;
+  const mainFrame = sender.mainFrame;
+  if (event.senderFrame && mainFrame && event.senderFrame !== mainFrame) {
+    return false;
+  }
+  const frameUrl = event.senderFrame?.url || mainFrame?.url || sender.getURL?.() || "";
   return isTrustedRendererUrl(frameUrl);
 }
 

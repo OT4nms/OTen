@@ -1,4 +1,4 @@
-"""FastAPI entry point for JARVIS Web AI Agent."""
+"""FastAPI entry point for OTen Web AI Agent."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend.app.ai_brain import JarvisBrain
+from backend.app.ai_brain import OTenBrain
 from backend.app.config import (
     BackendPaths,
     SUPPORTED_MODELS,
@@ -28,14 +28,14 @@ from backend.app.workflows import WorkflowRunner
 paths = BackendPaths.resolve()
 db = DatabaseManager(paths.db_path)
 tools = WebTools(db, paths)
-brain = JarvisBrain(db, tools)
+brain = OTenBrain(db, tools)
 workflow_runner = WorkflowRunner(db, brain, tools)
 
-app = FastAPI(title="JARVIS Web AI Agent", version="2.0.0")
+app = FastAPI(title="OTen Web AI Agent", version="2.0.0")
 
 allowed_origins = [
     o.strip()
-    for o in os.environ.get("JARVIS_ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",")
+    for o in os.environ.get("OTEN_ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",")
     if o.strip()
 ]
 
@@ -106,7 +106,7 @@ def health() -> Dict[str, Any]:
     return {
         "status": "ok",
         "ai_online": is_ollama or bool(key),
-        "key_source": "JARVIS Local (No API Key)" if is_ollama else source,
+        "key_source": "OTen Local (No API Key)" if is_ollama else source,
         "model": active_model,
     }
 
@@ -368,7 +368,7 @@ def get_settings() -> Dict[str, Any]:
         },
         "models": SUPPORTED_MODELS,
         "key_configured": is_ollama or bool(key),
-        "key_source": "JARVIS Local (No API Key)" if is_ollama else source,
+        "key_source": "OTen Local (No API Key)" if is_ollama else source,
     }
 
 

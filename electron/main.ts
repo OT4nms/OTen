@@ -13,6 +13,7 @@ import { registerIpcHandlers } from "./ipc/handlers";
 import { buildApplicationMenu } from "./menu";
 import {
   OAUTH_PROTOCOL,
+  extractDesktopOAuthCallbackUrl,
   handleDesktopOAuthCallbackUrl,
   isDesktopOAuthCallbackUrl,
 } from "./oauth";
@@ -152,13 +153,17 @@ function createMainWindow(): BrowserWindow {
     win.show();
   });
 
-  win.on("maximize", () => {
-    win.webContents.send(IPC_CHANNELS.WINDOW_MAXIMIZED_CHANGED, true);
-  });
+  const syncMaximizedState = () => {
+    if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+      win.webContents.send(IPC_CHANNELS.WINDOW_MAXIMIZED_CHANGED, win.isMaximized());
+    }
+  };
 
-  win.on("unmaximize", () => {
-    win.webContents.send(IPC_CHANNELS.WINDOW_MAXIMIZED_CHANGED, false);
-  });
+  win.on("maximize", syncMaximizedState);
+  win.on("unmaximize", syncMaximizedState);
+  win.on("restore", syncMaximizedState);
+  win.on("enter-full-screen", syncMaximizedState);
+  win.on("leave-full-screen", syncMaximizedState);
 
   win.on("close", (event) => {
     const currentSettings = getDesktopSettings();
@@ -199,7 +204,7 @@ if (!singleInstance) {
   // Register custom oten:// deep link for desktop OAuth callbacks (Google, GitHub, Discord).
   if (app.isPackaged) {
     app.setAsDefaultProtocolClient(OAUTH_PROTOCOL);
-  } else if (process.argv.length >= 2) {
+  } else if (process.defaultApp && process.argv.length >= 2) {
     app.setAsDefaultProtocolClient(OAUTH_PROTOCOL, process.execPath, [path.resolve(process.argv[1])]);
   }
 
@@ -211,7 +216,7 @@ if (!singleInstance) {
   });
 
   app.on("second-instance", (_event, commandLine) => {
-    const callbackArg = commandLine.find((arg) => isDesktopOAuthCallbackUrl(arg));
+    const callbackArg = extractDesktopOAuthCallbackUrl(commandLine);
     if (callbackArg) {
       void handleDesktopOAuthCallbackUrl(callbackArg, () => mainWindow);
     }

@@ -1,8 +1,8 @@
 import type { LanguageMode, NavTab, ThemeId, WorkspaceSnapshot } from "../types";
 
-const UI_STATE_KEY = "jarvis_ui_state_v1";
-const SNAPSHOT_FALLBACK_KEY = "jarvis_workspace_snapshot_fallback_v1";
-const IDB_NAME = "jarvis_workspace_db";
+const UI_STATE_KEY = "oten_ui_state_v1";
+const SNAPSHOT_FALLBACK_KEY = "oten_workspace_snapshot_fallback_v1";
+const IDB_NAME = "oten_workspace_db";
 const IDB_STORE = "snapshots";
 const IDB_KEY = "latest";
 

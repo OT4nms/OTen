@@ -5,6 +5,7 @@ import {
   Clock,
   CreditCard,
   FileX2,
+  Globe,
   History,
   LayoutDashboard,
   Lock,
@@ -15,10 +16,13 @@ import {
   ScrollText,
   Shield,
   ShieldCheck,
+  Snowflake,
   Sun,
   Trash2,
   UserX,
   Users,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import { api } from "../api/client";
 import { auth } from "../firebase";
@@ -36,7 +40,7 @@ import type {
   DesktopSettingsState,
   DesktopUpdateStateView,
 } from "../hooks/useDesktop";
-import { getUiCopy } from "../utils/i18n";
+import { getUiCopy, LANGUAGE_OPTIONS } from "../utils/i18n";
 
 interface SettingsPanelProps {
   currentUserId: number;
@@ -55,6 +59,8 @@ interface SettingsPanelProps {
   adminRefreshKey?: number;
   theme?: ThemeId;
   onSelectTheme?: (theme: "charcoal" | "light") => void;
+  snowEnabled?: boolean;
+  onToggleSnow?: () => void;
   isDesktop?: boolean;
   desktopInfo?: DesktopAppInfoState | null;
   desktopSettings?: DesktopSettingsState | null;
@@ -84,12 +90,15 @@ const RETENTION_OPTIONS = [
 export function SettingsPanel({
   isAdmin,
   settings,
+  onSettingsUpdated,
   onDataCleared,
   onAccountDeleted,
   onOpenAdminTerminal,
   adminRefreshKey = 0,
   theme = "charcoal",
   onSelectTheme,
+  snowEnabled = false,
+  onToggleSnow,
   isDesktop = false,
   desktopInfo = null,
   desktopSettings = null,
@@ -116,6 +125,8 @@ export function SettingsPanel({
   const [adminError, setAdminError] = useState("");
   const [backendDraft, setBackendDraft] = useState(desktopSettings?.backendUrl || "");
   const [backendSavedMsg, setBackendSavedMsg] = useState("");
+  const [quickBusy, setQuickBusy] = useState<"lang" | "tts" | null>(null);
+  const [quickNotice, setQuickNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (desktopSettings?.backendUrl) {
@@ -596,39 +607,155 @@ export function SettingsPanel({
           </div>
         </div>
 
-        {/* Appearance Card (Dark / Light Theme) */}
-        <div className="rounded-xl oten-panel border border-[var(--j-border)] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-0.5">
-            <div className="text-xs font-semibold text-[var(--j-text)]">Appearance</div>
-            <div className="text-[11px] text-[var(--j-text-dim)]">
-              Choose Charcoal Dark (default) or Light mode. Shortcut: Ctrl/Cmd + Shift + D.
+        {/* OTen Quick Settings (Language, Appearance, Ambient Snow, Voice Readout) */}
+        <div className="rounded-2xl oten-panel border border-[var(--j-border)] p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="space-y-0.5">
+              <div className="text-sm font-semibold text-[var(--j-text)]">OTen Quick Settings</div>
+              <div className="text-xs text-[var(--j-text-dim)]">
+                Adjust interface language, appearance, ambient snow, and spoken voice readout.
+              </div>
+            </div>
+            {quickNotice && (
+              <span className="text-[11px] font-medium text-emerald-400">{quickNotice}</span>
+            )}
+          </div>
+
+          <div className="grid sm:grid-cols-2 gap-3">
+            {/* Interface Language */}
+            <div className="rounded-xl border border-[var(--j-border)] bg-[var(--j-bg)] p-3.5 space-y-2">
+              <div className="text-xs font-semibold text-[var(--j-text)] flex items-center gap-1.5">
+                <Globe className="w-3.5 h-3.5 text-[var(--j-accent-text)]" />
+                <span>Interface Language</span>
+              </div>
+              <select
+                aria-label="Interface Language"
+                disabled={quickBusy === "lang"}
+                value={settings.default_language}
+                onChange={async (e) => {
+                  const nextLang = e.target.value as typeof settings.default_language;
+                  setQuickBusy("lang");
+                  setQuickNotice(null);
+                  try {
+                    await api.updateSettings({ default_language: nextLang });
+                    await onSettingsUpdated();
+                    setQuickNotice("Language updated");
+                  } catch {
+                    setQuickNotice("Could not update language");
+                  } finally {
+                    setQuickBusy(null);
+                  }
+                }}
+                className="w-full h-9 rounded-lg border border-[var(--j-border)] bg-[var(--j-surface)] px-2.5 text-xs font-medium text-[var(--j-text)] outline-none focus:border-[var(--j-border-strong)] disabled:opacity-60 cursor-pointer"
+              >
+                {LANGUAGE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Appearance */}
+            <div className="rounded-xl border border-[var(--j-border)] bg-[var(--j-bg)] p-3.5 space-y-2">
+              <div className="text-xs font-semibold text-[var(--j-text)] flex items-center gap-1.5">
+                {theme === "light" ? (
+                  <Sun className="w-3.5 h-3.5 text-[var(--j-accent-text)]" />
+                ) : (
+                  <Moon className="w-3.5 h-3.5 text-[var(--j-accent-text)]" />
+                )}
+                <span>Appearance</span>
+              </div>
+              <div className="grid grid-cols-2 gap-1 rounded-lg border border-[var(--j-border)] bg-[var(--j-surface)] p-1">
+                <button
+                  type="button"
+                  onClick={() => onSelectTheme?.("charcoal")}
+                  className={`h-7 inline-flex items-center justify-center gap-1.5 px-2.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors ${
+                    theme !== "light"
+                      ? "bg-[var(--j-accent)] text-[var(--j-accent-fg)]"
+                      : "text-[var(--j-text-dim)] hover:text-[var(--j-text)]"
+                  }`}
+                >
+                  <Moon className="w-3 h-3" />
+                  <span>Dark Studio</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectTheme?.("light")}
+                  className={`h-7 inline-flex items-center justify-center gap-1.5 px-2.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors ${
+                    theme === "light"
+                      ? "bg-[var(--j-accent)] text-[var(--j-accent-fg)]"
+                      : "text-[var(--j-text-dim)] hover:text-[var(--j-text)]"
+                  }`}
+                >
+                  <Sun className="w-3 h-3" />
+                  <span>Light</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Ambient Snow */}
+            <div className="rounded-xl border border-[var(--j-border)] bg-[var(--j-bg)] p-3.5 space-y-2">
+              <div className="text-xs font-semibold text-[var(--j-text)] flex items-center gap-1.5">
+                <Snowflake className="w-3.5 h-3.5 text-[var(--j-accent-text)]" />
+                <span>Ambient Snow</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onToggleSnow?.()}
+                aria-pressed={snowEnabled}
+                className={`w-full h-9 px-3 rounded-lg border text-xs font-medium flex items-center justify-between cursor-pointer transition-colors ${
+                  snowEnabled
+                    ? "bg-[var(--j-accent)] text-[var(--j-accent-fg)] border-[var(--j-accent)]"
+                    : "bg-[var(--j-surface)] text-[var(--j-text-dim)] border-[var(--j-border)] hover:text-[var(--j-text)]"
+                }`}
+              >
+                <span>{snowEnabled ? "Enabled" : "Off"}</span>
+                <span className="font-mono text-[11px]">Toggle</span>
+              </button>
+            </div>
+
+            {/* Voice Readout */}
+            <div className="rounded-xl border border-[var(--j-border)] bg-[var(--j-bg)] p-3.5 space-y-2">
+              <div className="text-xs font-semibold text-[var(--j-text)] flex items-center gap-1.5">
+                {settings.tts_enabled ? (
+                  <Volume2 className="w-3.5 h-3.5 text-[var(--j-accent-text)]" />
+                ) : (
+                  <VolumeX className="w-3.5 h-3.5 text-[var(--j-accent-text)]" />
+                )}
+                <span>Voice Readout</span>
+              </div>
+              <button
+                type="button"
+                disabled={quickBusy === "tts"}
+                aria-pressed={settings.tts_enabled}
+                onClick={async () => {
+                  const nextTts = !settings.tts_enabled;
+                  setQuickBusy("tts");
+                  setQuickNotice(null);
+                  try {
+                    await api.updateSettings({ tts_enabled: nextTts });
+                    await onSettingsUpdated();
+                    setQuickNotice(nextTts ? "Voice readout enabled" : "Voice readout off");
+                  } catch {
+                    setQuickNotice("Could not update voice setting");
+                  } finally {
+                    setQuickBusy(null);
+                  }
+                }}
+                className={`w-full h-9 px-3 rounded-lg border text-xs font-medium flex items-center justify-between cursor-pointer transition-colors disabled:opacity-60 ${
+                  settings.tts_enabled
+                    ? "bg-[var(--j-accent)] text-[var(--j-accent-fg)] border-[var(--j-accent)]"
+                    : "bg-[var(--j-surface)] text-[var(--j-text-dim)] border-[var(--j-border)] hover:text-[var(--j-text)]"
+                }`}
+              >
+                <span>{settings.tts_enabled ? "Voice Readout On" : "Voice Readout Off"}</span>
+                <span className="font-mono text-[11px]">Toggle</span>
+              </button>
             </div>
           </div>
-          <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--j-border)] bg-[var(--j-bg)] p-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => onSelectTheme?.("charcoal")}
-              className={`h-7 inline-flex items-center gap-1.5 px-2.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors ${
-                theme !== "light"
-                  ? "bg-[var(--j-accent)] text-[var(--j-accent-fg)]"
-                  : "text-[var(--j-text-dim)] hover:text-[var(--j-text)]"
-              }`}
-            >
-              <Moon className="w-3 h-3" />
-              <span>Dark</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onSelectTheme?.("light")}
-              className={`h-7 inline-flex items-center gap-1.5 px-2.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors ${
-                theme === "light"
-                  ? "bg-[var(--j-accent)] text-[var(--j-accent-fg)]"
-                  : "text-[var(--j-text-dim)] hover:text-[var(--j-text)]"
-              }`}
-            >
-              <Sun className="w-3 h-3" />
-              <span>Light</span>
-            </button>
+          <div className="text-[11px] text-[var(--j-text-faint)]">
+            Theme shortcut: Ctrl/Cmd + Shift + D. Language &amp; voice preferences sync with your account.
           </div>
         </div>
 

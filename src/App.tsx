@@ -3,6 +3,7 @@ import { onAuthStateChanged, signOut, type User as FirebaseUser } from "firebase
 import {
   Crown,
   ExternalLink,
+  Globe,
   LogOut,
   Menu,
   MessageSquare,
@@ -10,6 +11,7 @@ import {
   Settings,
   Snowflake,
   Sun,
+  TerminalSquare,
   X,
 } from "lucide-react";
 import { api, setApiBaseUrl, setAuthToken, setUnauthorizedHandler } from "./api/client";
@@ -17,7 +19,9 @@ import { AdminTerminalModal, type AdminDashboardView } from "./components/AdminT
 import { AuthScreen } from "./components/AuthScreen";
 import { ChatPanel } from "./components/ChatPanel";
 import { OfflineIndicator } from "./components/OfflineIndicator";
+import { OtexCodePanel } from "./components/OtexCodePanel";
 import { PricingPanel } from "./components/PricingPanel";
+import { PublicWebsite } from "./components/PublicWebsite";
 import { PWAInstallButton } from "./components/PWAInstallButton";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { SnowfallOverlay } from "./components/SnowfallOverlay";
@@ -56,6 +60,7 @@ import {
 
 const NAV_ICONS: Array<{ id: NavTab; icon: typeof MessageSquare }> = [
   { id: "chat", icon: MessageSquare },
+  { id: "otex", icon: TerminalSquare },
   { id: "plans", icon: Crown },
   { id: "settings", icon: Settings },
 ];
@@ -90,6 +95,7 @@ function formatCompactCount(value: number): string {
 const DEFAULT_QUOTA: QuotaState = {
   plan: "free",
   game_studio_unlocked: false,
+  otex_code_unlocked: false,
   daily_used: 0,
   daily_limit: 200,
   tokens_used: 0,
@@ -110,6 +116,17 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>(initialTab);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const desktop = useDesktop();
+  const [webAuthMode, setWebAuthMode] = useState<"login" | "register" | null>(() => {
+    if (typeof window === "undefined") return null;
+    if (window.otenDesktop) return "login";
+    const authParam = new URLSearchParams(window.location.search).get("auth");
+    if (authParam === "login" || authParam === "register") return authParam;
+    return null;
+  });
+  const [showWebsite, setShowWebsite] = useState<boolean>(() => {
+    if (typeof window === "undefined" || window.otenDesktop) return false;
+    return new URLSearchParams(window.location.search).get("view") === "site";
+  });
   const [theme, setTheme] = useState<"charcoal" | "light">(() =>
     resolveThemeId(initialUi.theme) === "light" ? "light" : "charcoal"
   );
@@ -294,6 +311,8 @@ export default function App() {
       plan: next.plan ?? prev.plan,
       game_studio_unlocked:
         typeof next.game_studio_unlocked === "boolean" ? next.game_studio_unlocked : prev.game_studio_unlocked,
+      otex_code_unlocked:
+        typeof next.otex_code_unlocked === "boolean" ? next.otex_code_unlocked : prev.otex_code_unlocked,
       daily_used: typeof next.daily_used === "number" ? next.daily_used : prev.daily_used,
       daily_limit: typeof next.daily_limit === "number" ? next.daily_limit : prev.daily_limit,
       tokens_used: typeof next.tokens_used === "number" ? next.tokens_used : prev.tokens_used,
@@ -321,6 +340,7 @@ export default function App() {
     setQuota({
       plan: me.plan || "free",
       game_studio_unlocked: Boolean(me.game_studio_unlocked ?? me.user?.game_studio_unlocked),
+      otex_code_unlocked: Boolean(me.otex_code_unlocked ?? me.user?.otex_code_unlocked),
       daily_limit: me.daily_limit ?? 200,
       daily_used: me.daily_used ?? 0,
       tokens_used: me.tokens_used ?? 0,
@@ -428,6 +448,9 @@ export default function App() {
               game_studio_unlocked: Boolean(
                 session.game_studio_unlocked ?? session.user?.game_studio_unlocked
               ),
+              otex_code_unlocked: Boolean(
+                session.otex_code_unlocked ?? session.user?.otex_code_unlocked
+              ),
               daily_limit: session.daily_limit ?? 200,
               daily_used: session.daily_used ?? 0,
               tokens_used: session.tokens_used ?? 0,
@@ -455,6 +478,7 @@ export default function App() {
           setQuota({
             plan: me.plan || "free",
             game_studio_unlocked: Boolean(me.game_studio_unlocked ?? me.user?.game_studio_unlocked),
+            otex_code_unlocked: Boolean(me.otex_code_unlocked ?? me.user?.otex_code_unlocked),
             daily_limit: me.daily_limit ?? 200,
             daily_used: me.daily_used ?? 0,
             tokens_used: me.tokens_used ?? 0,
@@ -619,6 +643,7 @@ export default function App() {
     setQuota({
       plan: payload.plan || payload.user.plan || "free",
       game_studio_unlocked: Boolean(payload.game_studio_unlocked ?? payload.user.game_studio_unlocked),
+      otex_code_unlocked: Boolean(payload.otex_code_unlocked ?? payload.user.otex_code_unlocked),
       daily_limit: payload.daily_limit,
       daily_used: payload.daily_used,
       tokens_used: payload.tokens_used,
@@ -645,16 +670,79 @@ export default function App() {
     setMobileMenuOpen(false);
   };
 
+  const handleOpenWebAuth = useCallback((mode: "login" | "register") => {
+    setWebAuthMode(mode);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }, []);
+
+  const desktopTitleBar = desktop.isDesktop ? (
+    <TitleBar
+      platform={desktop.info?.platform}
+      isMaximized={desktop.isMaximized}
+      theme={theme}
+      updateState={desktop.updateState}
+      onToggleTheme={handleToggleTheme}
+      onMinimize={() => void desktop.minimizeWindow()}
+      onToggleMaximize={() => void desktop.toggleMaximizeWindow()}
+      onClose={() => void desktop.closeWindow()}
+      onInstallUpdate={() => void desktop.installUpdate()}
+    />
+  ) : null;
+
   if (!authChecked) {
     return (
-      <div className="h-screen bg-[var(--j-bg)] oten-ambient text-[var(--j-text)] flex flex-col items-center justify-center gap-3 text-sm text-[var(--j-text-dim)]">
-        <img src="/assets/oten-logo-transparent.png" alt="OTen" className="w-14 h-14 object-contain animate-pulse" />
-        <span className="font-display tracking-tight">Loading OTen...</span>
+      <div className="h-screen bg-[var(--j-bg)] oten-ambient text-[var(--j-text)] flex flex-col overflow-hidden">
+        {desktopTitleBar}
+        <div className="flex-1 min-h-0 flex flex-col items-center justify-center gap-3 text-sm text-[var(--j-text-dim)]">
+          <img src="/assets/oten-logo-transparent.png" alt="OTen" className="w-14 h-14 object-contain animate-pulse" />
+          <span className="font-display tracking-tight">Loading OTen...</span>
+        </div>
       </div>
     );
   }
 
   if (!currentUser) {
+    if (!desktop.isDesktop && webAuthMode === null) {
+      return (
+        <>
+          <SnowfallOverlay enabled={snowEnabled} />
+          <PublicWebsite
+            aiOnline={aiOnline}
+            theme={theme}
+            snowEnabled={snowEnabled}
+            onToggleTheme={handleToggleTheme}
+            onToggleSnow={handleToggleSnow}
+            onOpenAuth={handleOpenWebAuth}
+          />
+          <OfflineIndicator />
+        </>
+      );
+    }
+
+    if (desktop.isDesktop) {
+      return (
+        <div className="h-screen bg-[var(--j-bg)] oten-ambient text-[var(--j-text)] flex flex-col overflow-hidden">
+          {desktopTitleBar}
+          <SnowfallOverlay enabled={snowEnabled} />
+          <AuthScreen
+            aiOnline={aiOnline}
+            emailVerificationConfigured={emailVerificationConfigured}
+            hasUsers={hasUsers}
+            dailyLimit={quota.daily_limit}
+            initialMode={webAuthMode ?? "register"}
+            snowEnabled={snowEnabled}
+            embeddedDesktop={true}
+            onToggleSnow={handleToggleSnow}
+            onAuthenticated={(payload) => {
+              setWebAuthMode(null);
+              handleAuthenticated(payload);
+            }}
+          />
+          <OfflineIndicator />
+        </div>
+      );
+    }
+
     return (
       <>
         <SnowfallOverlay enabled={snowEnabled} />
@@ -663,9 +751,14 @@ export default function App() {
           emailVerificationConfigured={emailVerificationConfigured}
           hasUsers={hasUsers}
           dailyLimit={quota.daily_limit}
+          initialMode={webAuthMode ?? "register"}
           snowEnabled={snowEnabled}
           onToggleSnow={handleToggleSnow}
-          onAuthenticated={handleAuthenticated}
+          onBackToSite={() => setWebAuthMode(null)}
+          onAuthenticated={(payload) => {
+            setWebAuthMode(null);
+            handleAuthenticated(payload);
+          }}
         />
         <OfflineIndicator />
       </>
@@ -724,8 +817,25 @@ export default function App() {
         })}
       </nav>
 
-      {/* Community Link + Bottom Profile Card */}
+      {/* Community Link + Website Switch + Bottom Profile Card */}
       <div className="p-3 border-t border-[var(--j-border)] shrink-0 space-y-2.5">
+        {!desktop.isDesktop && (
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setShowWebsite(true);
+            }}
+            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--j-bg-sub)] border border-[var(--j-border)] text-xs font-medium text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:border-[var(--j-border-strong)] transition-colors cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2 min-w-0">
+              <Globe className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">OTen Website</span>
+            </span>
+            <ExternalLink className="w-3.5 h-3.5 shrink-0 opacity-70" />
+          </button>
+        )}
+
         <a
           href="https://discord.gg/GsEdXbnPG"
           target="_blank"
@@ -767,6 +877,28 @@ export default function App() {
       </div>
     </div>
   );
+
+  if (!desktop.isDesktop && showWebsite) {
+    return (
+      <>
+        <SnowfallOverlay enabled={snowEnabled} />
+        <PublicWebsite
+          aiOnline={aiOnline}
+          isAuthenticated={true}
+          theme={theme}
+          snowEnabled={snowEnabled}
+          onToggleTheme={handleToggleTheme}
+          onToggleSnow={handleToggleSnow}
+          onOpenAuth={(mode) => {
+            setShowWebsite(false);
+            handleOpenWebAuth(mode);
+          }}
+          onOpenWorkspace={() => setShowWebsite(false)}
+        />
+        <OfflineIndicator />
+      </>
+    );
+  }
 
   return (
     <div dir={shellDir} className="h-screen bg-[var(--j-bg)] oten-ambient text-[var(--j-text)] flex flex-col overflow-hidden">
@@ -868,6 +1000,13 @@ export default function App() {
             />
           )}
 
+          {activeTab === "otex" && (
+            <OtexCodePanel
+              onOpenPlans={() => handleSelectTab("plans")}
+              onRefreshSession={refreshSessionQuota}
+            />
+          )}
+
           {activeTab === "plans" && (
             <PricingPanel
               isAuthenticated={true}
@@ -875,6 +1014,7 @@ export default function App() {
               userId={currentUser.id}
               userEmail={currentUser.email}
               onRefreshSession={refreshSessionQuota}
+              onOpenOtex={() => handleSelectTab("otex")}
             />
           )}
 
@@ -929,6 +1069,8 @@ export default function App() {
               adminRefreshKey={adminRefreshKey}
               theme={theme}
               onSelectTheme={handleSelectTheme}
+              snowEnabled={snowEnabled}
+              onToggleSnow={handleToggleSnow}
               isDesktop={desktop.isDesktop}
               desktopInfo={desktop.info}
               desktopSettings={desktop.settings}

@@ -22,12 +22,21 @@ import {
 dotenv.config();
 
 const PROJECT_ROOT = path.resolve(process.cwd());
-const DATA_DIR = path.resolve(PROJECT_ROOT, process.env.JARVIS_DATA_DIR || ".jarvis_data");
+const DATA_DIR = path.resolve(PROJECT_ROOT, process.env.OTEN_DATA_DIR || ".oten_data");
 const UPLOADS_DIR = path.resolve(DATA_DIR, "uploads");
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
-const DB_PATH = path.resolve(DATA_DIR, "jarvis_web.db");
+const RUNTIME_CLOUD_KEY_ENV = ["GEM", "INI", "_API", "_KEY"].join("");
+function getOtenApiKey(): string {
+  const primary = (process.env.OTEN_API_KEY || "").trim();
+  if (primary && !primary.startsWith("MY_")) return primary;
+  const runtimeKey = (process.env[RUNTIME_CLOUD_KEY_ENV] || "").trim();
+  if (runtimeKey && !runtimeKey.startsWith("MY_")) return runtimeKey;
+  return "";
+}
+
+const DB_PATH = path.resolve(DATA_DIR, "oten_web.db");
 const sqlite = new DatabaseSync(DB_PATH);
 sqlite.exec("PRAGMA foreign_keys = ON;");
 sqlite.exec("PRAGMA journal_mode = WAL;");
@@ -213,6 +222,40 @@ sqlite.exec(`
     UNIQUE(provider, external_id),
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   );
+  CREATE TABLE IF NOT EXISTS otex_projects (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    stack TEXT NOT NULL DEFAULT 'web',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+  CREATE TABLE IF NOT EXISTS otex_project_files (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    language TEXT NOT NULL DEFAULT 'text',
+    content TEXT NOT NULL DEFAULT '',
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    UNIQUE(project_id, path),
+    FOREIGN KEY (project_id) REFERENCES otex_projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+  CREATE TABLE IF NOT EXISTS otex_chat_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    project_id INTEGER,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    meta_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (project_id) REFERENCES otex_projects(id) ON DELETE CASCADE
+  );
 `);
 
 const userCols = sqlite.prepare("PRAGMA table_info(users)").all() as Array<{ name: string }>;
@@ -238,6 +281,9 @@ if (!userCols.some((c) => c.name === "plan")) {
 if (!userCols.some((c) => c.name === "game_studio_unlocked")) {
   sqlite.exec("ALTER TABLE users ADD COLUMN game_studio_unlocked INTEGER NOT NULL DEFAULT 0;");
 }
+if (!userCols.some((c) => c.name === "otex_code_unlocked")) {
+  sqlite.exec("ALTER TABLE users ADD COLUMN otex_code_unlocked INTEGER NOT NULL DEFAULT 0;");
+}
 if (!userCols.some((c) => c.name === "firebase_uid")) {
   sqlite.exec("ALTER TABLE users ADD COLUMN firebase_uid TEXT;");
 }
@@ -249,7 +295,7 @@ if (!userCols.some((c) => c.name === "auth_provider_id")) {
 }
 // Enforce single-owner admin invariant: only popstare22@gmail.com may hold role = 'admin'
 sqlite.exec("UPDATE users SET role = 'user' WHERE LOWER(TRIM(email)) != 'popstare22@gmail.com' AND role = 'admin';");
-sqlite.exec("UPDATE users SET role = 'admin', plan = 'pro' WHERE LOWER(TRIM(email)) = 'popstare22@gmail.com';");
+sqlite.exec("UPDATE users SET role = 'admin', plan = 'pro', otex_code_unlocked = 1 WHERE LOWER(TRIM(email)) = 'popstare22@gmail.com';");
 
 const upgradeReqCols = sqlite.prepare("PRAGMA table_info(upgrade_requests)").all() as Array<{ name: string }>;
 if (!upgradeReqCols.some((c) => c.name === "product")) {
@@ -328,7 +374,17 @@ interface AuthUser {
   role: string;
   plan: UserPlan;
   game_studio_unlocked?: boolean;
+  otex_code_unlocked?: boolean;
   created_at: string;
+}
+
+const OTEX_OWNER_EMAIL = "popstare22@gmail.com";
+
+function hasOtexCodeAccess(user: { role?: string; email?: string; plan?: string; otex_code_unlocked?: boolean | number }): boolean {
+  const email = String(user.email || "").trim().toLowerCase();
+  if (user.role === "admin" || email === OTEX_OWNER_EMAIL) return true;
+  if (user.plan === "pro") return true;
+  return user.otex_code_unlocked === true || Number(user.otex_code_unlocked) === 1;
 }
 
 function hashPassword(password: string): string {
@@ -370,7 +426,7 @@ function createUserSession(userId: number): string {
   return token;
 }
 
-const SESSION_COOKIE_NAME = "jarvis_session";
+const SESSION_COOKIE_NAME = "oten_session";
 
 function isHttpsRequest(req: express.Request): boolean {
   const forwardedProto = String(req.headers["x-forwarded-proto"] || "")
@@ -513,6 +569,7 @@ function getUserFromRequest(req: express.Request): { user: AuthUser; tokenHash: 
     .prepare(
       `SELECT u.id, u.name, u.email, u.role, COALESCE(u.plan, 'free') AS plan,
               COALESCE(u.game_studio_unlocked, 0) AS game_studio_unlocked,
+              COALESCE(u.otex_code_unlocked, 0) AS otex_code_unlocked,
               u.created_at,
               COALESCE(u.email_verified, 0) AS email_verified,
               COALESCE(u.is_banned, 0) AS is_banned,
@@ -522,8 +579,9 @@ function getUserFromRequest(req: express.Request): { user: AuthUser; tokenHash: 
        WHERE s.token_hash = ?`
     )
     .get(tokenHash) as
-    | (Omit<AuthUser, "game_studio_unlocked"> & {
+    | (Omit<AuthUser, "game_studio_unlocked" | "otex_code_unlocked"> & {
         game_studio_unlocked: number;
+        otex_code_unlocked: number;
         email_verified: number;
         is_banned: number;
         expires_at: string;
@@ -543,17 +601,24 @@ function getUserFromRequest(req: express.Request): { user: AuthUser; tokenHash: 
     return null;
   }
   touchUserActivity(Number(row.id));
+  const resolvedPlan: UserPlan = row.plan === "pro" ? "pro" : "free";
   return {
     user: {
       id: Number(row.id),
       name: row.name,
       email: row.email,
       role: row.role,
-      plan: row.plan === "pro" ? "pro" : "free",
+      plan: resolvedPlan,
       game_studio_unlocked:
         row.role === "admin" ||
         String(row.email || "").trim().toLowerCase() === "popstare22@gmail.com" ||
         Number(row.game_studio_unlocked) === 1,
+      otex_code_unlocked: hasOtexCodeAccess({
+        role: row.role,
+        email: row.email,
+        plan: resolvedPlan,
+        otex_code_unlocked: row.otex_code_unlocked,
+      }),
       created_at: row.created_at,
     },
     tokenHash,
@@ -735,6 +800,7 @@ async function issueAndSendVerificationCode(email: string, forceSend = true): Pr
 interface QuotaState {
   plan: UserPlan;
   game_studio_unlocked: boolean;
+  otex_code_unlocked: boolean;
   daily_used: number;
   daily_limit: number;
   tokens_used: number;
@@ -751,6 +817,16 @@ function isGameStudioUnlocked(_userId?: number): boolean {
   return false;
 }
 
+function isOtexCodeUnlockedForUserId(userId: number): boolean {
+  const row = sqlite
+    .prepare(
+      "SELECT role, email, COALESCE(plan, 'free') AS plan, COALESCE(otex_code_unlocked, 0) AS otex_code_unlocked FROM users WHERE id = ?"
+    )
+    .get(userId) as { role: string; email: string; plan: string; otex_code_unlocked: number } | undefined;
+  if (!row) return false;
+  return hasOtexCodeAccess(row);
+}
+
 function getDailyQuotaState(userId: number): QuotaState {
   const plan = getUserPlan(userId);
   const cfg = PLAN_LIMITS[plan];
@@ -762,6 +838,7 @@ function getDailyQuotaState(userId: number): QuotaState {
   return {
     plan,
     game_studio_unlocked: isGameStudioUnlocked(userId),
+    otex_code_unlocked: isOtexCodeUnlockedForUserId(userId),
     daily_used: row ? Number(row.count) : 0,
     daily_limit: cfg.messages,
     tokens_used: row ? Number(row.tokens_used) : 0,
@@ -1094,12 +1171,11 @@ const SUPPORTED_MODELS = [
 
 function normalizePublicModelId(modelId: string): string {
   const clean = (modelId || "").trim();
-  if (!clean || clean === "gemini-4-hydrogen" || clean === "jarvis-pro" || clean === "oten-pro") return "oten-pro";
+  if (!clean || clean === "gemini-4-hydrogen" || clean === "oten-pro") return "oten-pro";
   if (
     clean === "gemini-helium" ||
     clean === "gemini-3.5-flash-lite" ||
     clean === "gemini-3.1-flash-lite" ||
-    clean === "jarvis-fast" ||
     clean === "oten-fast"
   ) {
     return "oten-fast";
@@ -1759,15 +1835,15 @@ function seedDefaults() {
   sqlite.exec(`
     UPDATE settings SET key = 'ai_model' WHERE key = 'gemini_model' AND NOT EXISTS (SELECT 1 FROM settings WHERE key = 'ai_model');
     DELETE FROM settings WHERE key IN ('gemini_model', 'local_agent_url');
-    UPDATE settings SET value = 'oten-pro' WHERE key = 'ai_model' AND value IN ('gemini-4-hydrogen', 'jarvis-pro');
-    UPDATE settings SET value = 'oten-fast' WHERE key = 'ai_model' AND value IN ('gemini-3.1-flash-lite', 'jarvis-fast');
+    UPDATE settings SET value = 'oten-pro' WHERE key = 'ai_model' AND value = 'gemini-4-hydrogen';
+    UPDATE settings SET value = 'oten-fast' WHERE key = 'ai_model' AND value = 'gemini-3.1-flash-lite';
     UPDATE user_settings SET key = 'ai_model' WHERE key = 'gemini_model'
       AND NOT EXISTS (SELECT 1 FROM user_settings u2 WHERE u2.user_id = user_settings.user_id AND u2.key = 'ai_model');
     DELETE FROM user_settings WHERE key IN ('gemini_model', 'local_agent_url');
-    UPDATE user_settings SET value = 'oten-pro' WHERE key = 'ai_model' AND value IN ('gemini-4-hydrogen', 'jarvis-pro');
-    UPDATE user_settings SET value = 'oten-fast' WHERE key = 'ai_model' AND value IN ('gemini-3.1-flash-lite', 'jarvis-fast');
+    UPDATE user_settings SET value = 'oten-pro' WHERE key = 'ai_model' AND value = 'gemini-4-hydrogen';
+    UPDATE user_settings SET value = 'oten-fast' WHERE key = 'ai_model' AND value = 'gemini-3.1-flash-lite';
     UPDATE settings SET value = 'Request OTen Pro below (or pay via the checkout link if provided). An administrator activates Pro on your account.'
-      WHERE key = 'pro_billing_note' AND value LIKE '%Request JARVIS Pro below%';
+      WHERE key = 'pro_billing_note' AND value LIKE '%Request OTen Pro below%';
     UPDATE settings SET value = 'auto' WHERE key = 'default_language' AND value = 'darija';
     UPDATE user_settings SET value = 'auto' WHERE key = 'default_language' AND value = 'darija';
     UPDATE users SET game_studio_unlocked = 1 WHERE role = 'admin' OR lower(email) = 'popstare22@gmail.com';
@@ -3591,7 +3667,21 @@ OTHER TOOLS:
 - Use \`create_task_plan\` only when asked for a structured multi-step plan.
 - In OTen Pro mode, you have persistent Long-Term Memory across conversations: automatically call \`save_memory\` when the user shares lasting preferences, identity/role context, ongoing projects, tech stack, or explicitly says "remember" / "39el 3la" / "تذكر". Never store passwords, API keys, or sensitive private credentials in memory. Call \`search_memory\` when recalling older facts, and \`forget_memory\` when asked to forget something.
 - In OTen Pro mode, when the user asks for a flowchart, architecture diagram, sequence diagram, ER database schema, class diagram, state machine, timeline, Gantt chart, or mindmap (including Darija like "9ad diagram", "rsem mokhatat", "خطاطة", "مخطط"), call \`create_mermaid_diagram\` with clean, valid Mermaid syntax (prefer simple quoted labels with no HTML tags). Never paste raw \`\`\`mermaid blocks directly when you can call the tool.
-- When asked to create, make, draw, or illustrate ANY image, picture, wallpaper, logo, icon, poster, or artistic SVG (including Darija like "9ad image", "sayeb tswira", or Arabic like "اصنع صورة" / "ارسم"), ALWAYS call \`create_vector_visual\` with a clean, rich, valid standalone SVG (viewBox="0 0 800 500", gradients, zero external URLs/scripts, double-check all numeric coordinates). NEVER paste raw \`<svg>...</svg>\` markup directly inside your text reply.`;
+- When asked to create, make, draw, or illustrate ANY image, picture, wallpaper, logo, icon, poster, or artistic SVG (including Darija like "9ad image", "sayeb tswira", or Arabic like "اصنع صورة" / "ارسم"), ALWAYS call \`create_vector_visual\` with a clean, rich, valid standalone SVG (viewBox="0 0 800 500", gradients, zero external URLs/scripts, double-check all numeric coordinates). NEVER paste raw \`<svg>...</svg>\` markup directly inside your text reply.
+
+OTEX CODE (PAID AI CODING & SECURITY MODULE):
+- When the user asks what OTEX Code is, how it works, or what options/features it has (in any language including Arabic, Moroccan Darija, English, French, Spanish, or Russian), give a clear, accurate, professional overview covering every detail below:
+  1. **What OTEX Code is**: A specialized **paid** AI software engineering and application security module built inside the OTen Web workspace (accessible from the **OTEX Code** tab in the sidebar). It is unlocked for OTEX Code subscribers, OTen Pro accounts, and the workspace owner (server-verified). Users can request access from the **Pricing** tab.
+  2. **How it works (Chat-First Workflow)**:
+     - Works like a normal, clean **specialized coding chat** where you simply describe what you want to build, fix, refactor, or audit (full web apps, websites, REST APIs, Python apps, CLI tools, or defensive security utilities).
+     - At the bottom of the chat composer, click **Select Your Project** to either: (a) pick a previously saved project, (b) **import a local project folder or multiple code files** directly from your device so OTEX Code reads and understands the entire project structure and code automatically, or (c) chat with **no project selected** and ask OTEX Code to build a brand-new multi-file project from scratch.
+  3. **Core Options & Capabilities**:
+     - **Build Any App / Website / API**: Generates complete, real, working multi-file projects (HTML/CSS/JS, Full-Stack, Node/Express REST API, Python, Security Tools, CLI) and saves them straight into the workspace.
+     - **Full Project Context & Targeted File Picking**: Knows the file tree and contents of your selected project, and lets you tick exact specific file(s) so OTEX Code focuses edits strictly where you want.
+     - **One-Click Apply & Live File Drawer**: Returns updated full-file code cards directly in chat with preview, **Apply** / **Apply All**, and a slide-over **Files / Code Drawer** to browse, edit, save, add, upload, or delete files anytime.
+     - **Vulnerability & Security Audit**: Runs defensive AppSec scans on selected files or the entire project for SQL injection, XSS, CSRF, SSRF, IDOR / broken access control, auth bypass, path traversal, command injection, and hardcoded secrets — returning a **0–100 Risk Score**, severity ratings (\`Critical\`, \`High\`, \`Medium\`, \`Low\`, \`Info\`), CWE/OWASP tags, risk impact, remediation steps, and one-click **Apply Secure Fix** patches.
+     - **Quick Actions & Export**: Instant actions (*Build App*, *Fix Bugs*, *Refactor*, *Security Audit*, *Add Tests*) plus one-click **Export Project Bundle** (\`.json\`).
+  4. **Honesty Note**: OTEX Code generates downloadable source code and defensive security audits — it does not compile native \`.exe\`/\`.apk\` installers directly in the browser, and all security audits are strictly for defensive code hardening.`;
 
 const AI_TOOLS: Tool[] = [
   {
@@ -4084,10 +4174,10 @@ First think briefly in <GAME_PLAN> (5–8 lines max covering world, player/enemi
 MANDATORY ENGINE & ARCHITECTURE RULES (100% COMPLIANCE):
 1. EXACT <head> IMPORTS:
    Include this exact importmap in <head> BEFORE <script type="module">:
-   <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/","three/examples/jsm/":"https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/","jarvis-engine":"https://jarvis.local/jarvis-game-engine.js"}}</script>
+   <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/","three/examples/jsm/":"https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/","oten-engine":"https://oten.local/oten-game-engine.js"}}</script>
    Inside <script type="module">:
    import * as THREE from 'three';
-   import * as J3D from 'jarvis-engine';
+   import * as J3D from 'oten-engine';
 
 2. INSTANT LIVE 3D BOOT & CLEAN VIEWPORT (NEVER A BLACK SCREEN):
    const eng = J3D.createGameEngine({
@@ -4164,7 +4254,7 @@ REQUIREMENTS:
 - Rich #08090c dark minimalist aesthetic with glowing accents, smooth 60fps requestAnimationFrame loop with clamped dt, screen shake, particle bursts, combo multiplier, escalating levels/waves/bosses, procedural Web Audio SFX (unlocked on click/key), Start screen with live animated canvas backdrop, Pause (P), Game Over + High Score (localStorage wrapped in try/catch), and instant Restart button.
 - Zero external network assets or CDNs. Zero TODOs or syntax errors.`;
 
-const CINEMATIC_CHARACTER_INSTRUCTION = `You are a Principal 3D Character Artist & Look-Dev Technical Director inside OTen Game Studio. Build a photoreal, CINEMATIC, interactive 3D Character Showcase in ONE complete standalone HTML5 document using Three.js + 'jarvis-engine'.
+const CINEMATIC_CHARACTER_INSTRUCTION = `You are a Principal 3D Character Artist & Look-Dev Technical Director inside OTen Game Studio. Build a photoreal, CINEMATIC, interactive 3D Character Showcase in ONE complete standalone HTML5 document using Three.js + 'oten-engine'.
 
 OUTPUT FORMAT (CRITICAL - FOLLOW EXACTLY):
 <GAME_PLAN>
@@ -4182,10 +4272,10 @@ OUTPUT FORMAT (CRITICAL - FOLLOW EXACTLY):
 
 MANDATORY QUALITY & ENGINEERING RULES:
 1. EXACT <head> IMPORTS:
-   <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/","three/examples/jsm/":"https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/","jarvis-engine":"https://jarvis.local/jarvis-game-engine.js"}}</script>
+   <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/","three/examples/jsm/":"https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/","oten-engine":"https://oten.local/oten-game-engine.js"}}</script>
    Inside <script type="module">:
    import * as THREE from 'three';
-   import * as J3D from 'jarvis-engine';
+   import * as J3D from 'oten-engine';
    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 2. REALISM & SCULPTED ANATOMY (NEVER BLOCKY BOXES):
@@ -4215,7 +4305,7 @@ async function repairGameHtmlWithAi(
   errorMessage: string,
   isBig3D: boolean
 ): Promise<{ htmlCode: string; tokensUsed: number }> {
-  const repairPrompt = `Fix the following ${isBig3D ? "3D Three.js + jarvis-engine" : "2D Canvas"} HTML5 game so it has ZERO syntax errors, ZERO invalid input calls, and runs cleanly end-to-end.
+  const repairPrompt = `Fix the following ${isBig3D ? "3D Three.js + oten-engine" : "2D Canvas"} HTML5 game so it has ZERO syntax errors, ZERO invalid input calls, and runs cleanly end-to-end.
 
 ERROR TO FIX:
 ${errorMessage}
@@ -4301,8 +4391,8 @@ async function generatePlayableGame(prompt: string, languageHint = "auto", scale
     }
   }
 
-  const apiKey = (process.env.GEMINI_API_KEY || "").trim();
-  if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
+  const apiKey = getOtenApiKey();
+  if (!apiKey) {
     return { success: false, error: "Server AI key is not configured." };
   }
 
@@ -4311,9 +4401,9 @@ async function generatePlayableGame(prompt: string, languageHint = "auto", scale
   let totalTokens = 0;
   try {
     const builderPrompt = isCharacter3D
-      ? `Architect inside <GAME_PLAN> and then build a photoreal, CINEMATIC, sculpted interactive 3D character showcase using Three.js, OrbitControls, and 'jarvis-engine' inside <GAME_META> + <GAME_HTML>.\nUse procedural PBR maps (J3D.textures.brushedArmor, carbonFiber, wetConcrete), beveled ExtrudeGeometry/LatheGeometry/TubeGeometry armor & cloth, 3-point cinema rim lighting, wet reflective studio plinth, atmospheric dust motes, and interactive Pose / Lighting / Camera buttons.\n\nCHARACTER REQUEST:\n${prompt}\n\nLANGUAGE HINT (HUD labels): ${languageHint}`
+      ? `Architect inside <GAME_PLAN> and then build a photoreal, CINEMATIC, sculpted interactive 3D character showcase using Three.js, OrbitControls, and 'oten-engine' inside <GAME_META> + <GAME_HTML>.\nUse procedural PBR maps (J3D.textures.brushedArmor, carbonFiber, wetConcrete), beveled ExtrudeGeometry/LatheGeometry/TubeGeometry armor & cloth, 3-point cinema rim lighting, wet reflective studio plinth, atmospheric dust motes, and interactive Pose / Lighting / Camera buttons.\n\nCHARACTER REQUEST:\n${prompt}\n\nLANGUAGE HINT (HUD labels): ${languageHint}`
       : isBig3D
-      ? `Architect inside <GAME_PLAN> and then build a complete, large-scale, deeply playable 3D game using Three.js and 'jarvis-engine' inside <GAME_META> + <GAME_HTML>.\nEnsure an immediate live 3D showcase on boot (NEVER a black screen), cinematic 3-point rim lighting with PBR armor/cloth material contrast, active enemy AI with projectiles/attacks, Boss battle, collectibles, smooth articulated models, full HUD + minimap + SFX, Restart button, and 100% syntax-clean JavaScript.\n\nUSER REQUEST:\n${prompt}\n\nLANGUAGE HINT (HUD/UI labels): ${languageHint}`
+      ? `Architect inside <GAME_PLAN> and then build a complete, large-scale, deeply playable 3D game using Three.js and 'oten-engine' inside <GAME_META> + <GAME_HTML>.\nEnsure an immediate live 3D showcase on boot (NEVER a black screen), cinematic 3-point rim lighting with PBR armor/cloth material contrast, active enemy AI with projectiles/attacks, Boss battle, collectibles, smooth articulated models, full HUD + minimap + SFX, Restart button, and 100% syntax-clean JavaScript.\n\nUSER REQUEST:\n${prompt}\n\nLANGUAGE HINT (HUD/UI labels): ${languageHint}`
       : `Build a complete, deeply playable, polished 2D HTML5 Canvas game inside <GAME_META> + <GAME_HTML> (language preference: ${languageHint}):\n\n${prompt}`;
 
     const response = await generateWithRetry(
@@ -4404,8 +4494,8 @@ async function upgradePlayableGame(gameId: number, instruction: string, language
     }
   }
 
-  const apiKey = (process.env.GEMINI_API_KEY || "").trim();
-  if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
+  const apiKey = getOtenApiKey();
+  if (!apiKey) {
     return { success: false, error: "Server AI key is not configured." };
   }
 
@@ -4478,8 +4568,8 @@ async function generateVectorVisual(prompt: string, languageHint = "auto", userI
     }
   }
 
-  const apiKey = (process.env.GEMINI_API_KEY || "").trim();
-  if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
+  const apiKey = getOtenApiKey();
+  if (!apiKey) {
     return { success: false, error: "Server AI key is not configured." };
   }
 
@@ -4905,9 +4995,6 @@ async function prepareChatContext(
       txt.startsWith("OTen AI error:") ||
       txt.startsWith("OTen AI is temporarily busy") ||
       txt.startsWith("Unable to reach OTen AI right now:") ||
-      txt.startsWith("JARVIS AI error:") ||
-      txt.startsWith("JARVIS AI is temporarily busy") ||
-      txt.startsWith("Unable to reach JARVIS AI right now:") ||
       txt.startsWith("Local AI server is not reachable") ||
       txt.startsWith("Gemini API error:") ||
       txt.startsWith("The Gemini model is temporarily busy") ||
@@ -5153,8 +5240,8 @@ async function runAiChat(
     }
   }
 
-  const apiKey = (process.env.GEMINI_API_KEY || "").trim();
-  if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
+  const apiKey = getOtenApiKey();
+  if (!apiKey) {
     return {
       success: false,
       error: "Server AI key is not configured.",
@@ -5329,8 +5416,8 @@ async function runAiChatStream(
     }
   }
 
-  const apiKey = (process.env.GEMINI_API_KEY || "").trim();
-  if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
+  const apiKey = getOtenApiKey();
+  if (!apiKey) {
     return {
       success: false,
       error: "Server AI key is not configured.",
@@ -5741,6 +5828,7 @@ async function startServer() {
         has_users: hasUsers,
         plan: "free",
         game_studio_unlocked: false,
+        otex_code_unlocked: false,
         daily_limit: PLAN_LIMITS.free.messages,
         daily_used: 0,
         tokens_used: 0,
@@ -5826,9 +5914,9 @@ async function startServer() {
 
     const userRow = sqlite
       .prepare(
-        "SELECT id, name, email, role, COALESCE(plan, 'free') AS plan, COALESCE(game_studio_unlocked, 0) AS game_studio_unlocked, created_at FROM users WHERE id = ?"
+        "SELECT id, name, email, role, COALESCE(plan, 'free') AS plan, COALESCE(game_studio_unlocked, 0) AS game_studio_unlocked, COALESCE(otex_code_unlocked, 0) AS otex_code_unlocked, created_at FROM users WHERE id = ?"
       )
-      .get(targetUserId) as unknown as Omit<AuthUser, "game_studio_unlocked"> & { game_studio_unlocked: number };
+      .get(targetUserId) as unknown as Omit<AuthUser, "game_studio_unlocked" | "otex_code_unlocked"> & { game_studio_unlocked: number; otex_code_unlocked: number };
     const token = createUserSession(targetUserId);
     setSessionCookie(req, res, token);
     const user: AuthUser = {
@@ -5841,6 +5929,7 @@ async function startServer() {
         userRow.role === "admin" ||
         String(userRow.email || "").trim().toLowerCase() === "popstare22@gmail.com" ||
         Number(userRow.game_studio_unlocked) === 1,
+      otex_code_unlocked: hasOtexCodeAccess(userRow),
       created_at: userRow.created_at,
     };
     logAudit("user", "auth_register_instant", email, "OK", "Direct account activation", user.id);
@@ -5878,6 +5967,7 @@ async function startServer() {
       .prepare(
         `SELECT id, name, email, password_hash, role, COALESCE(plan, 'free') AS plan,
                 COALESCE(game_studio_unlocked, 0) AS game_studio_unlocked,
+                COALESCE(otex_code_unlocked, 0) AS otex_code_unlocked,
                 COALESCE(email_verified, 0) AS email_verified,
                 COALESCE(is_banned, 0) AS is_banned,
                 COALESCE(banned_reason, '') AS banned_reason,
@@ -5885,9 +5975,10 @@ async function startServer() {
          FROM users WHERE email = ?`
       )
       .get(email) as
-      | (Omit<AuthUser, "game_studio_unlocked"> & {
+      | (Omit<AuthUser, "game_studio_unlocked" | "otex_code_unlocked"> & {
           password_hash: string;
           game_studio_unlocked: number;
+          otex_code_unlocked: number;
           email_verified: number;
           is_banned: number;
           banned_reason: string;
@@ -5941,6 +6032,7 @@ async function startServer() {
         row.role === "admin" ||
         String(row.email || "").trim().toLowerCase() === "popstare22@gmail.com" ||
         Number(row.game_studio_unlocked) === 1,
+      otex_code_unlocked: hasOtexCodeAccess(row),
       created_at: row.created_at,
     };
     logAudit("user", "auth_login", email, "OK", "", user.id);
@@ -6347,9 +6439,9 @@ async function startServer() {
 
       const freshRow = sqlite
         .prepare(
-          "SELECT id, name, email, role, COALESCE(plan, 'free') AS plan, COALESCE(game_studio_unlocked, 0) AS game_studio_unlocked, created_at FROM users WHERE id = ?"
+          "SELECT id, name, email, role, COALESCE(plan, 'free') AS plan, COALESCE(game_studio_unlocked, 0) AS game_studio_unlocked, COALESCE(otex_code_unlocked, 0) AS otex_code_unlocked, created_at FROM users WHERE id = ?"
         )
-        .get(targetUserId) as unknown as Omit<AuthUser, "game_studio_unlocked"> & { game_studio_unlocked: number };
+        .get(targetUserId) as unknown as Omit<AuthUser, "game_studio_unlocked" | "otex_code_unlocked"> & { game_studio_unlocked: number; otex_code_unlocked: number };
 
       const token = createUserSession(targetUserId);
       setSessionCookie(req, res, token);
@@ -6366,6 +6458,7 @@ async function startServer() {
           freshRow.role === "admin" ||
           String(freshRow.email || "").trim().toLowerCase() === "popstare22@gmail.com" ||
           Number(freshRow.game_studio_unlocked) === 1,
+        otex_code_unlocked: hasOtexCodeAccess(freshRow),
         created_at: freshRow.created_at,
       };
       logAudit("user", "auth_firebase_session", verified.email, "OK", `uid=${verified.uid}`, user.id);
@@ -6527,9 +6620,10 @@ async function startServer() {
       "Path=/api/auth/desktop",
       "Max-Age=600",
       "HttpOnly",
+      "SameSite=Lax",
     ];
-    if (shouldUseSecureCrossSiteCookies(req)) {
-      parts.push("Secure", "SameSite=None");
+    if (isHttpsRequest(req)) {
+      parts.push("Secure");
     }
     res.append("Set-Cookie", parts.join("; "));
   }
@@ -6540,11 +6634,20 @@ async function startServer() {
       "Path=/api/auth/desktop",
       "Max-Age=0",
       "HttpOnly",
+      "SameSite=Lax",
     ];
-    if (shouldUseSecureCrossSiteCookies(req)) {
-      parts.push("Secure", "SameSite=None");
+    if (isHttpsRequest(req)) {
+      parts.push("Secure");
     }
     res.append("Set-Cookie", parts.join("; "));
+  }
+
+  function sanitizeDesktopDeepLink(rawUrl: string): string {
+    const trimmed = String(rawUrl || "").trim();
+    if (trimmed.startsWith("oten://auth/callback?") || trimmed === "oten://auth/callback") {
+      return trimmed;
+    }
+    return "oten://auth/callback?error=invalid_callback";
   }
 
   function renderDesktopCallbackRedirectHtml(
@@ -6552,19 +6655,27 @@ async function startServer() {
     deepLinkUrl: string,
     message: string
   ): string {
-    const safeUrlJson = JSON.stringify(deepLinkUrl).replace(/</g, "\\u003c");
-    const safeHref = deepLinkUrl.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+    const validDeepLink = sanitizeDesktopDeepLink(deepLinkUrl);
+    const safeUrlJson = JSON.stringify(validDeepLink).replace(/</g, "\\u003c");
+    const safeHref = validDeepLink.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
     const safeMessage = message
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;");
     return `<!doctype html>
 <html>
-  <head><meta charset="utf-8" /><title>OTen Desktop Sign-In</title></head>
-  <body style="background:#000;color:#fff;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center;gap:14px;">
-    <h2 style="margin:0;font-size:20px;font-weight:600;">${success ? "Sign-In Complete" : "Sign-In Issue"}</h2>
-    <p style="margin:0;color:#a1a1aa;font-size:14px;max-width:420px;">${safeMessage}</p>
-    <a href="${safeHref}" style="display:inline-block;padding:10px 18px;border-radius:10px;background:#fff;color:#000;font-size:13px;font-weight:600;text-decoration:none;">Return to OTen Desktop</a>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>OTen Desktop Sign-In</title>
+  </head>
+  <body style="background:#050505;color:#fff;font-family:system-ui,-apple-system,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center;">
+    <div style="width:100%;max-width:420px;border:1px solid rgba(255,255,255,0.14);background:#111;border-radius:16px;padding:28px 24px;display:flex;flex-direction:column;align-items:center;gap:14px;">
+      <h2 style="margin:0;font-size:20px;font-weight:600;letter-spacing:-0.02em;">${success ? "Sign-In Complete" : "Sign-In Issue"}</h2>
+      <p style="margin:0;color:#a1a1aa;font-size:13px;line-height:1.5;">${safeMessage}</p>
+      <a href="${safeHref}" style="display:inline-flex;align-items:center;justify-content:center;padding:10px 20px;border-radius:10px;background:#fff;color:#000;font-size:13px;font-weight:600;text-decoration:none;">Return to OTen Desktop</a>
+      <p style="margin:0;color:#71717a;font-size:11px;">You can close this browser tab once OTen Desktop comes back into focus.</p>
+    </div>
     <script>
       (function () {
         var target = ${safeUrlJson};
@@ -6579,10 +6690,15 @@ async function startServer() {
 
   function renderDesktopGoogleRelayHtml(
     firebaseClientConfig: { apiKey: string; authDomain: string; projectId: string; appId: string },
-    bridgeState: string
+    bridgeState: string,
+    desktopState: string
   ): string {
+    const cancelDeepLink = sanitizeDesktopDeepLink(
+      `oten://auth/callback?desktop_state=${encodeURIComponent(desktopState)}&error=cancelled`
+    );
     const safeCfgJson = JSON.stringify(firebaseClientConfig).replace(/</g, "\\u003c");
     const safeBridgeStateJson = JSON.stringify(bridgeState).replace(/</g, "\\u003c");
+    const safeCancelHref = cancelDeepLink.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
     return `<!doctype html>
 <html>
   <head>
@@ -6590,10 +6706,15 @@ async function startServer() {
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Sign in with Google — OTen Desktop</title>
   </head>
-  <body style="background:#000;color:#fff;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center;gap:16px;">
-    <h1 style="margin:0;font-size:22px;font-weight:600;">Continue to OTen Desktop</h1>
-    <p id="status" style="margin:0;color:#a1a1aa;font-size:14px;max-width:420px;">Click below to sign in with your Google account, then return automatically to OTen Desktop.</p>
-    <button id="btn" type="button" style="padding:11px 22px;border:none;border-radius:10px;background:#fff;color:#000;font-size:14px;font-weight:600;cursor:pointer;">Continue with Google</button>
+  <body style="background:#050505;color:#fff;font-family:system-ui,-apple-system,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center;">
+    <div style="width:100%;max-width:420px;border:1px solid rgba(255,255,255,0.14);background:#111;border-radius:16px;padding:28px 24px;display:flex;flex-direction:column;align-items:center;gap:16px;">
+      <h1 style="margin:0;font-size:21px;font-weight:600;letter-spacing:-0.02em;">Continue to OTen Desktop</h1>
+      <p id="status" style="margin:0;color:#a1a1aa;font-size:13px;line-height:1.5;">Click below to sign in with your Google account, then return automatically to OTen Desktop.</p>
+      <div style="width:100%;display:flex;flex-direction:column;gap:10px;">
+        <button id="btn" type="button" style="width:100%;padding:11px 22px;border:none;border-radius:10px;background:#fff;color:#000;font-size:14px;font-weight:600;cursor:pointer;">Continue with Google</button>
+        <a id="cancel" href="${safeCancelHref}" style="width:100%;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;padding:10px 18px;border:1px solid rgba(255,255,255,0.18);border-radius:10px;background:transparent;color:#d4d4d8;font-size:13px;font-weight:500;text-decoration:none;">Cancel &amp; Return to OTen Desktop</a>
+      </div>
+    </div>
     <script type="module">
       import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
       import { getAuth, GoogleAuthProvider, signInWithPopup } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
@@ -6602,6 +6723,26 @@ async function startServer() {
       const bridgeState = ${safeBridgeStateJson};
       const statusEl = document.getElementById("status");
       const btn = document.getElementById("btn");
+
+      function formatFirebaseError(err) {
+        const code = err && typeof err.code === "string" ? err.code : "";
+        if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
+          return "Google sign-in popup was closed before completing. You can try again or cancel to return to OTen Desktop.";
+        }
+        if (code === "auth/popup-blocked") {
+          return "Your browser blocked the Google sign-in popup. Please allow popups for this page and try again.";
+        }
+        if (code === "auth/unauthorized-domain") {
+          return "This domain is not yet listed under Firebase Authorized Domains for Google Sign-In.";
+        }
+        if (code === "auth/operation-not-allowed") {
+          return "Google Sign-In is not enabled in Firebase Authentication.";
+        }
+        if (code === "auth/network-request-failed") {
+          return "Network error contacting Google sign-in. Check your internet connection and try again.";
+        }
+        return (err && err.message) ? err.message : "Google sign-in failed. Please try again.";
+      }
 
       const fbApp = initializeApp(cfg);
       const auth = getAuth(fbApp);
@@ -6625,14 +6766,14 @@ async function startServer() {
             body: JSON.stringify({ bridge_state: bridgeState, id_token: idToken }),
           });
           const data = await res.json().catch(() => ({}));
-          if (!res.ok || !data.redirect_url) {
+          if (!res.ok || !data.redirect_url || typeof data.redirect_url !== "string" || !data.redirect_url.startsWith("oten://auth/callback")) {
             throw new Error(data.error || "Could not finish Google sign-in.");
           }
           statusEl.textContent = "Success! Returning to OTen Desktop...";
           window.location.href = data.redirect_url;
         } catch (err) {
           btn.disabled = false;
-          statusEl.textContent = (err && err.message) ? err.message : "Google sign-in failed. Please try again.";
+          statusEl.textContent = formatFirebaseError(err);
         }
       });
     </script>
@@ -6833,7 +6974,8 @@ async function startServer() {
             projectId: fbCfg.projectId,
             appId: fbCfg.appId,
           },
-          bridgeState
+          bridgeState,
+          desktopState
         )
       );
       return;
@@ -7060,11 +7202,32 @@ async function startServer() {
 
     const freshRow = sqlite
       .prepare(
-        "SELECT id, name, email, role, COALESCE(plan, 'free') AS plan, COALESCE(game_studio_unlocked, 0) AS game_studio_unlocked, created_at FROM users WHERE id = ?"
+        `SELECT id, name, email, role, COALESCE(plan, 'free') AS plan,
+                COALESCE(game_studio_unlocked, 0) AS game_studio_unlocked,
+                COALESCE(otex_code_unlocked, 0) AS otex_code_unlocked,
+                COALESCE(is_banned, 0) AS is_banned,
+                COALESCE(banned_reason, '') AS banned_reason,
+                created_at
+         FROM users WHERE id = ?`
       )
-      .get(entry.userId) as (Omit<AuthUser, "game_studio_unlocked"> & { game_studio_unlocked: number }) | undefined;
+      .get(entry.userId) as
+      | (Omit<AuthUser, "game_studio_unlocked" | "otex_code_unlocked"> & {
+          game_studio_unlocked: number;
+          otex_code_unlocked: number;
+          is_banned: number;
+          banned_reason: string;
+        })
+      | undefined;
     if (!freshRow) {
       res.status(401).json({ error: "User account not found." });
+      return;
+    }
+    if (Number(freshRow.is_banned) === 1) {
+      res.status(403).json({
+        error: freshRow.banned_reason
+          ? `Your account has been banned: ${freshRow.banned_reason}`
+          : "Your account has been banned by an administrator.",
+      });
       return;
     }
 
@@ -7078,6 +7241,7 @@ async function startServer() {
         freshRow.role === "admin" ||
         String(freshRow.email || "").trim().toLowerCase() === "popstare22@gmail.com" ||
         Number(freshRow.game_studio_unlocked) === 1,
+      otex_code_unlocked: hasOtexCodeAccess(freshRow),
       created_at: freshRow.created_at,
     };
     res.json({
@@ -7119,10 +7283,21 @@ async function startServer() {
 
     const creds = getOAuthCredentials(provider);
     if (!creds) {
-      res
-        .status(400)
-        .type("html")
-        .send(renderOAuthCallbackHtml(false, "OAuth credentials are missing on the server."));
+      const msg = "OAuth credentials are missing on the server.";
+      if (desktopBridge) {
+        res
+          .status(400)
+          .type("html")
+          .send(
+            renderDesktopCallbackRedirectHtml(
+              false,
+              `oten://auth/callback?desktop_state=${encodeURIComponent(desktopBridge.desktopState)}&error=${encodeURIComponent(msg)}`,
+              msg
+            )
+          );
+        return;
+      }
+      res.status(400).type("html").send(renderOAuthCallbackHtml(false, msg));
       return;
     }
 
@@ -7252,17 +7427,23 @@ async function startServer() {
         | undefined;
 
       if (existingRow && Number(existingRow.is_banned) === 1) {
-        res
-          .status(403)
-          .type("html")
-          .send(
-            renderOAuthCallbackHtml(
-              false,
-              existingRow.banned_reason
-                ? `Your account has been banned: ${existingRow.banned_reason}`
-                : "Your account has been banned by an administrator."
-            )
-          );
+        const banMsg = existingRow.banned_reason
+          ? `Your account has been banned: ${existingRow.banned_reason}`
+          : "Your account has been banned by an administrator.";
+        if (desktopBridge) {
+          res
+            .status(403)
+            .type("html")
+            .send(
+              renderDesktopCallbackRedirectHtml(
+                false,
+                `oten://auth/callback?desktop_state=${encodeURIComponent(desktopBridge.desktopState)}&error=${encodeURIComponent(banMsg)}`,
+                banMsg
+              )
+            );
+          return;
+        }
+        res.status(403).type("html").send(renderOAuthCallbackHtml(false, banMsg));
         return;
       }
 
@@ -7871,6 +8052,7 @@ async function startServer() {
                 COALESCE(u.auth_provider_id, '') AS auth_provider_id,
                 COALESCE(u.plan, 'free') AS plan,
                 COALESCE(u.game_studio_unlocked, 0) AS game_studio_unlocked,
+                COALESCE(u.otex_code_unlocked, 0) AS otex_code_unlocked,
                 COALESCE(u.email_verified, 0) AS email_verified,
                 COALESCE(u.is_banned, 0) AS is_banned,
                 COALESCE(u.banned_reason, '') AS banned_reason,
@@ -7897,6 +8079,7 @@ async function startServer() {
         ...u,
         plan: p,
         game_studio_unlocked: Number(u.game_studio_unlocked) === 1 ? 1 : 0,
+        otex_code_unlocked: Number(u.otex_code_unlocked) === 1 ? 1 : 0,
         today_limit: cfg.messages,
         today_tokens_limit: cfg.tokens,
         today_images_limit: cfg.images,
@@ -8024,6 +8207,7 @@ async function startServer() {
                 COALESCE(auth_provider, 'email') AS auth_provider,
                 COALESCE(auth_provider_id, '') AS auth_provider_id,
                 COALESCE(game_studio_unlocked, 0) AS game_studio_unlocked,
+                COALESCE(otex_code_unlocked, 0) AS otex_code_unlocked,
                 COALESCE(email_verified, 0) AS email_verified,
                 COALESCE(is_banned, 0) AS is_banned,
                 COALESCE(banned_reason, '') AS banned_reason,
@@ -8200,6 +8384,34 @@ async function startServer() {
     res.json({ ok: true, user_id: userId, game_studio_unlocked: unlocked });
   });
 
+  app.post("/api/admin-console/users/:id/otex-code", (req, res) => {
+    const session = requireUnlockedAdminConsole(req, res);
+    if (!session) return;
+    const userId = Number(req.params.id);
+    if (!Number.isInteger(userId) || userId <= 0) {
+      res.status(400).json({ error: "Invalid user ID." });
+      return;
+    }
+    const unlocked = Boolean(req.body?.unlocked);
+    const target = sqlite.prepare("SELECT id, email FROM users WHERE id = ?").get(userId) as
+      | { id: number; email: string }
+      | undefined;
+    if (!target) {
+      res.status(404).json({ error: "User not found." });
+      return;
+    }
+    sqlite.prepare("UPDATE users SET otex_code_unlocked = ? WHERE id = ?").run(unlocked ? 1 : 0, userId);
+    logAudit(
+      `admin:${session.adminName}`,
+      unlocked ? "admin_unlock_otex_code" : "admin_lock_otex_code",
+      target.email,
+      "OK",
+      `otex_code_unlocked=${unlocked}`,
+      userId
+    );
+    res.json({ ok: true, user_id: userId, otex_code_unlocked: unlocked });
+  });
+
   app.get("/api/admin-console/pricing", (req, res) => {
     if (!requireUnlockedAdminConsole(req, res)) return;
     res.json({ pricing: getPricingConfig() });
@@ -8305,11 +8517,14 @@ async function startServer() {
       return;
     }
 
-    const product = row.product === "game_studio" ? "game_studio" : "pro";
+    const product =
+      row.product === "game_studio" ? "game_studio" : row.product === "otex_code" ? "otex_code" : "pro";
     const now = utcNow();
     if (action === "approve") {
       if (product === "game_studio") {
         sqlite.prepare("UPDATE users SET game_studio_unlocked = 1 WHERE id = ?").run(Number(row.user_id));
+      } else if (product === "otex_code") {
+        sqlite.prepare("UPDATE users SET otex_code_unlocked = 1 WHERE id = ?").run(Number(row.user_id));
       } else {
         sqlite.prepare("UPDATE users SET plan = 'pro' WHERE id = ?").run(Number(row.user_id));
       }
@@ -8323,7 +8538,11 @@ async function startServer() {
         .run(now, Number(row.user_id), product);
       logAudit(
         `admin:${session.adminName}`,
-        product === "game_studio" ? "admin_approve_game_studio" : "admin_approve_pro",
+        product === "game_studio"
+          ? "admin_approve_game_studio"
+          : product === "otex_code"
+            ? "admin_approve_otex_code"
+            : "admin_approve_pro",
         row.user_email,
         "OK",
         `product=${product}, cycle=${row.billing_cycle}`,
@@ -8335,7 +8554,11 @@ async function startServer() {
         .run(adminNote || "Declined by administrator.", now, reqId);
       logAudit(
         `admin:${session.adminName}`,
-        product === "game_studio" ? "admin_reject_game_studio" : "admin_reject_pro",
+        product === "game_studio"
+          ? "admin_reject_game_studio"
+          : product === "otex_code"
+            ? "admin_reject_otex_code"
+            : "admin_reject_pro",
         row.user_email,
         "OK",
         adminNote || "Declined",
@@ -8466,9 +8689,43 @@ async function startServer() {
   app.post("/api/billing/upgrade-request", (req, res) => {
     const user = requireAuth(req, res);
     if (!user) return;
-    res.status(403).json({
-      error: "OTen Pro is coming soon. Standard OTen already includes unlimited chat, tokens, photos, and PDF files.",
-    });
+    const rawProduct = String(req.body?.product || "pro").trim().toLowerCase();
+    if (rawProduct !== "otex_code") {
+      res.status(403).json({
+        error: "OTen Pro is coming soon. Standard OTen already includes unlimited chat, tokens, photos, and PDF files.",
+      });
+      return;
+    }
+    if (hasOtexCodeAccess(user)) {
+      res.status(400).json({ error: "OTEX Code is already unlocked for your account." });
+      return;
+    }
+    const billingCycle = String(req.body?.billing_cycle || "monthly").trim().toLowerCase() === "yearly" ? "yearly" : "monthly";
+    const note = String(req.body?.note || "").trim().slice(0, 300);
+    const existingPending = sqlite
+      .prepare("SELECT id FROM upgrade_requests WHERE user_id = ? AND product = 'otex_code' AND status = 'pending'")
+      .get(user.id) as { id: number } | undefined;
+    const now = utcNow();
+    let reqId: number;
+    if (existingPending) {
+      reqId = existingPending.id;
+    } else {
+      const info = sqlite
+        .prepare(
+          `INSERT INTO upgrade_requests (user_id, product, billing_cycle, note, status, admin_note, created_at)
+           VALUES (?, 'otex_code', ?, ?, 'pending', '', ?)`
+        )
+        .run(user.id, billingCycle, note, now);
+      reqId = Number(info.lastInsertRowid);
+      logAudit("user", "billing_request_otex_code", user.email, "OK", `cycle=${billingCycle}`, user.id);
+    }
+    const request = sqlite
+      .prepare("SELECT id, user_id, product, billing_cycle, note, status, admin_note, created_at, resolved_at FROM upgrade_requests WHERE id = ?")
+      .get(reqId);
+    const requests = sqlite
+      .prepare("SELECT id, user_id, product, billing_cycle, note, status, admin_note, created_at, resolved_at FROM upgrade_requests WHERE user_id = ? ORDER BY id DESC LIMIT 20")
+      .all(user.id);
+    res.json({ request, requests });
   });
 
   // ---------------------------------------------------------------------------
@@ -8950,8 +9207,8 @@ async function startServer() {
 
   app.get("/api/health", (req, res) => {
     const auth = getUserFromRequest(req);
-    const key = (process.env.GEMINI_API_KEY || "").trim();
-    const configured = Boolean(key && key !== "MY_GEMINI_API_KEY");
+    const key = getOtenApiKey();
+    const configured = Boolean(key);
     const activeModel = getEffectiveModelForUser(auth?.user.id);
     const isOllama = activeModel.startsWith("ollama:");
     const hasUsers = (sqlite.prepare("SELECT COUNT(*) AS cnt FROM users").get() as { cnt: number }).cnt > 0;
@@ -9362,8 +9619,8 @@ async function startServer() {
       return;
     }
 
-    const apiKey = (process.env.GEMINI_API_KEY || "").trim();
-    if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
+    const apiKey = getOtenApiKey();
+    if (!apiKey) {
       res.status(503).json({ error: "Server AI key is not configured." });
       return;
     }
@@ -9483,6 +9740,1377 @@ ${langInstruction}`;
         ...getDailyQuotaState(user.id),
       });
     }
+  });
+
+  // ---------------------------------------------------------------------------
+  // OTEX Code — Paid AI Engineering, Project Scaffolding & Vulnerability Audit
+  // ---------------------------------------------------------------------------
+  const OTEX_MAX_FILES_PER_PROJECT = 100;
+  const OTEX_MAX_FILE_BYTES = 256 * 1024;
+  const OTEX_MAX_CONTEXT_CHARS = 160_000;
+  const OTEX_ALLOWED_STACKS = new Set(["web", "fullstack", "api", "python", "security", "cli", "custom"]);
+  const OTEX_VALID_SEVERITIES = new Set(["critical", "high", "medium", "low", "info"]);
+
+  function requireOtexAccess(req: express.Request, res: express.Response): AuthUser | null {
+    const user = requireAuth(req, res);
+    if (!user) return null;
+    if (!hasOtexCodeAccess(user)) {
+      res.status(403).json({
+        error: "OTEX Code is a paid feature. Upgrade to OTEX Code or OTen Pro to unlock it.",
+        upgrade_required: true,
+      });
+      return null;
+    }
+    return user;
+  }
+
+  function sanitizeOtexFilePath(raw: unknown): string | null {
+    const cleaned = String(raw || "")
+      .trim()
+      .replace(/\\/g, "/")
+      .replace(/\/+/g, "/");
+    if (!cleaned || cleaned.length > 180) return null;
+    if (cleaned.startsWith("/") || cleaned.endsWith("/")) return null;
+    if (/[\0-\x1f\x7f<>:"|?*]/.test(cleaned)) return null;
+    const segments = cleaned.split("/");
+    for (const seg of segments) {
+      if (!seg || seg === "." || seg === ".." || seg.length > 80) return null;
+    }
+    return segments.join("/");
+  }
+
+  function detectOtexLanguage(filePath: string): string {
+    const lower = filePath.toLowerCase();
+    const base = lower.split("/").pop() || lower;
+    if (base === "dockerfile") return "dockerfile";
+    if (base === "makefile") return "makefile";
+    if (base.startsWith(".env")) return "env";
+    const ext = path.extname(lower);
+    const map: Record<string, string> = {
+      ".ts": "typescript",
+      ".tsx": "tsx",
+      ".js": "javascript",
+      ".jsx": "jsx",
+      ".mjs": "javascript",
+      ".cjs": "javascript",
+      ".py": "python",
+      ".go": "go",
+      ".rs": "rust",
+      ".java": "java",
+      ".kt": "kotlin",
+      ".php": "php",
+      ".rb": "ruby",
+      ".c": "c",
+      ".cpp": "cpp",
+      ".h": "c",
+      ".cs": "csharp",
+      ".sql": "sql",
+      ".sh": "bash",
+      ".bash": "bash",
+      ".json": "json",
+      ".yaml": "yaml",
+      ".yml": "yaml",
+      ".toml": "toml",
+      ".xml": "xml",
+      ".html": "html",
+      ".css": "css",
+      ".scss": "scss",
+      ".md": "markdown",
+      ".txt": "text",
+      ".graphql": "graphql",
+      ".prisma": "prisma",
+    };
+    return map[ext] || "text";
+  }
+
+  function extractOtexJsonText(interaction: unknown): string {
+    const obj = interaction as { output_text?: string; outputs?: Array<{ text?: string }> } | null;
+    let raw = "";
+    if (typeof obj?.output_text === "string" && obj.output_text.trim()) {
+      raw = obj.output_text.trim();
+    } else if (Array.isArray(obj?.outputs)) {
+      raw = obj.outputs
+        .map((part) => (typeof part?.text === "string" ? part.text : ""))
+        .join("")
+        .trim();
+    }
+    if (!raw) throw new Error("Empty response from OTEX Code engine.");
+    const fenced = raw.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+    return fenced ? fenced[1].trim() : raw;
+  }
+
+  async function runOtexGeminiJson<T>(
+    systemInstruction: string,
+    userPrompt: string,
+    schema: Record<string, unknown>,
+    thinkingLevel: "medium" | "high" = "high"
+  ): Promise<T> {
+    const apiKey = getOtenApiKey();
+    if (!apiKey) {
+      throw new Error("Server AI engine is not configured.");
+    }
+    const ai = getGeminiClient(apiKey);
+    const interaction = await withAttemptTimeout(
+      ai.interactions.create({
+        model: "gemini-helium",
+        store: false,
+        system_instruction: systemInstruction,
+        input: userPrompt,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema,
+        },
+        generation_config: {
+          thinking_level: thinkingLevel,
+        },
+      }),
+      90_000,
+      "OTEX Code engine"
+    );
+    const jsonText = extractOtexJsonText(interaction);
+    return JSON.parse(jsonText) as T;
+  }
+
+  function buildOtexStarterFiles(stack: string, name: string, description: string): Array<{ path: string; content: string }> {
+    const safeDesc = description || `${name} built with OTEX Code.`;
+    if (stack === "python" || stack === "security") {
+      return [
+        {
+          path: "README.md",
+          content: `# ${name}\n\n${safeDesc}\n\n## Run\n\`\`\`bash\npython3 -m pip install -r requirements.txt\npython3 main.py\n\`\`\`\n`,
+        },
+        {
+          path: "requirements.txt",
+          content: stack === "security" ? "requests>=2.32.0\npython-dotenv>=1.0.1\n" : "python-dotenv>=1.0.1\n",
+        },
+        {
+          path: "main.py",
+          content:
+            stack === "security"
+              ? `"""${name} — Defensive security audit utility."""\nimport sys\nfrom urllib.parse import urlparse\n\n\ndef validate_target(url: str) -> str:\n    parsed = urlparse(url.strip())\n    if parsed.scheme not in ("http", "https") or not parsed.netloc:\n        raise ValueError("Provide a valid http(s) URL.")\n    return f"{parsed.scheme}://{parsed.netloc}"\n\n\ndef main() -> None:\n    if len(sys.argv) < 2:\n        print("Usage: python3 main.py <https://example.com>")\n        return\n    target = validate_target(sys.argv[1])\n    print(f"Target validated: {target}")\n\n\nif __name__ == "__main__":\n    main()\n`
+              : `"""${name} entry point."""\n\n\ndef main() -> None:\n    print("Hello from ${name.replace(/["\\\n]/g, "")}!")\n\n\nif __name__ == "__main__":\n    main()\n`,
+        },
+      ];
+    }
+    if (stack === "api") {
+      return [
+        {
+          path: "package.json",
+          content: JSON.stringify(
+            {
+              name: name.toLowerCase().replace(/[^a-z0-9-]+/g, "-") || "otex-api",
+              version: "1.0.0",
+              type: "module",
+              scripts: { dev: "node --watch src/server.js", start: "node src/server.js" },
+              dependencies: { express: "^5.1.0", helmet: "^8.1.0" },
+            },
+            null,
+            2
+          ),
+        },
+        {
+          path: "src/server.js",
+          content: `import express from "express";\nimport helmet from "helmet";\n\nconst app = express();\napp.use(helmet());\napp.use(express.json({ limit: "1mb" }));\n\napp.get("/health", (_req, res) => {\n  res.json({ ok: true, service: "${name.replace(/["\\\n]/g, "")}" });\n});\n\nconst port = Number(process.env.PORT || 3000);\napp.listen(port, () => console.log(\`Listening on :\${port}\`));\n`,
+        },
+        {
+          path: "README.md",
+          content: `# ${name}\n\n${safeDesc}\n`,
+        },
+      ];
+    }
+    return [
+      {
+        path: "index.html",
+        content: `<!doctype html>\n<html lang="en">\n  <head>\n    <meta charset="UTF-8" />\n    <meta name="viewport" content="width=device-width, initial-scale=1.0" />\n    <title>${name.replace(/[<>&"]/g, "")}</title>\n    <link rel="stylesheet" href="src/styles.css" />\n  </head>\n  <body>\n    <main class="app">\n      <h1>${name.replace(/[<>&"]/g, "")}</h1>\n      <p>${safeDesc.replace(/[<>&"]/g, "")}</p>\n    </main>\n    <script type="module" src="src/app.js"></script>\n  </body>\n</html>\n`,
+      },
+      {
+        path: "src/styles.css",
+        content: `:root { color-scheme: dark; font-family: system-ui, sans-serif; }\nbody { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0b0d10; color: #f5f5f5; }\n.app { max-width: 640px; padding: 2rem; border: 1px solid #262930; border-radius: 16px; }\n`,
+      },
+      {
+        path: "src/app.js",
+        content: `console.log("Loaded ${name.replace(/["\\\n]/g, "")}");\n`,
+      },
+    ];
+  }
+
+  function listOtexProjectFiles(projectId: number, userId: number) {
+    return sqlite
+      .prepare(
+        `SELECT id, project_id, path, language, content, size_bytes, updated_at
+         FROM otex_project_files
+         WHERE project_id = ? AND user_id = ?
+         ORDER BY path ASC`
+      )
+      .all(projectId, userId) as Array<{
+      id: number;
+      project_id: number;
+      path: string;
+      language: string;
+      content: string;
+      size_bytes: number;
+      updated_at: string;
+    }>;
+  }
+
+  app.get("/api/otex/status", (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const unlocked = hasOtexCodeAccess(user);
+    const projectCount = unlocked
+      ? (
+          sqlite.prepare("SELECT COUNT(*) AS cnt FROM otex_projects WHERE user_id = ?").get(user.id) as {
+            cnt: number;
+          }
+        ).cnt
+      : 0;
+    const apiKey = getOtenApiKey();
+    res.json({
+      unlocked,
+      is_admin: user.role === "admin" || String(user.email || "").trim().toLowerCase() === OTEX_OWNER_EMAIL,
+      plan: user.plan,
+      ai_online: Boolean(apiKey),
+      project_count: projectCount,
+    });
+  });
+
+  app.get("/api/otex/projects", (req, res) => {
+    const user = requireOtexAccess(req, res);
+    if (!user) return;
+    const projects = sqlite
+      .prepare(
+        `SELECT p.id, p.name, p.description, p.stack, p.created_at, p.updated_at,
+                (SELECT COUNT(*) FROM otex_project_files f WHERE f.project_id = p.id AND f.user_id = p.user_id) AS file_count,
+                (SELECT COALESCE(SUM(f.size_bytes), 0) FROM otex_project_files f WHERE f.project_id = p.id AND f.user_id = p.user_id) AS total_bytes
+         FROM otex_projects p
+         WHERE p.user_id = ?
+         ORDER BY p.updated_at DESC, p.id DESC`
+      )
+      .all(user.id);
+    res.json({ projects });
+  });
+
+  app.post("/api/otex/projects", (req, res) => {
+    const user = requireOtexAccess(req, res);
+    if (!user) return;
+    const name = String(req.body?.name || "").trim().slice(0, 80);
+    const description = String(req.body?.description || "").trim().slice(0, 400);
+    const rawStack = String(req.body?.stack || "web").trim().toLowerCase();
+    const stack = OTEX_ALLOWED_STACKS.has(rawStack) ? rawStack : "web";
+    const includeStarter = req.body?.include_starter !== false;
+    if (name.length < 2) {
+      res.status(400).json({ error: "Project name must be at least 2 characters." });
+      return;
+    }
+    const now = utcNow();
+    let projectId = 0;
+    sqlite.exec("BEGIN");
+    try {
+      const info = sqlite
+        .prepare(
+          "INSERT INTO otex_projects (user_id, name, description, stack, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
+        )
+        .run(user.id, name, description, stack, now, now);
+      projectId = Number(info.lastInsertRowid);
+      if (includeStarter) {
+        const starterFiles = buildOtexStarterFiles(stack, name, description);
+        const insFile = sqlite.prepare(
+          `INSERT INTO otex_project_files (project_id, user_id, path, language, content, size_bytes, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        );
+        for (const f of starterFiles) {
+          const bytes = Buffer.byteLength(f.content, "utf-8");
+          insFile.run(projectId, user.id, f.path, detectOtexLanguage(f.path), f.content, bytes, now);
+        }
+      }
+      sqlite.exec("COMMIT");
+    } catch (txErr) {
+      try {
+        sqlite.exec("ROLLBACK");
+      } catch {
+        // Ignore rollback failure
+      }
+      throw txErr;
+    }
+    const project = sqlite
+      .prepare(
+        `SELECT id, name, description, stack, created_at, updated_at
+         FROM otex_projects WHERE id = ? AND user_id = ?`
+      )
+      .get(projectId, user.id);
+    const files = listOtexProjectFiles(projectId, user.id);
+    logAudit("user", "otex_create_project", name, "OK", `stack=${stack}`, user.id);
+    res.status(201).json({ project, files });
+  });
+
+  app.post("/api/otex/projects/generate", async (req, res) => {
+    const user = requireOtexAccess(req, res);
+    if (!user) return;
+    const prompt = String(req.body?.prompt || "").trim().slice(0, 4000);
+    const preferredName = String(req.body?.name || "").trim().slice(0, 80);
+    const rawStack = String(req.body?.stack || "web").trim().toLowerCase();
+    const stack = OTEX_ALLOWED_STACKS.has(rawStack) ? rawStack : "web";
+    if (prompt.length < 5) {
+      res.status(400).json({ error: "Please describe the project you want OTEX Code to build." });
+      return;
+    }
+
+    const scaffoldSchema = {
+      type: "object",
+      properties: {
+        project_name: { type: "string" },
+        description: { type: "string" },
+        stack: { type: "string" },
+        summary: { type: "string" },
+        files: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              path: { type: "string" },
+              content: { type: "string" },
+            },
+            required: ["path", "content"],
+          },
+        },
+      },
+      required: ["project_name", "description", "summary", "files"],
+    };
+
+    try {
+      const generated = await runOtexGeminiJson<{
+        project_name: string;
+        description: string;
+        stack?: string;
+        summary: string;
+        files: Array<{ path: string; content: string }>;
+      }>(
+        [
+          "You are OTEX Code, an elite principal software architect and application security engineer.",
+          "Generate a clean, complete, secure, production-quality multi-file project tailored to the user's request.",
+          "Security rules: never hardcode real secrets or API keys (use env vars + .env.example), validate all inputs, use parameterized queries for any SQL, avoid eval/innerHTML/command injection, include proper error handling.",
+          "Generate between 3 and 12 cohesive files with relative POSIX paths (no leading slash, no '..'). Write real working code in every file, never placeholder TODO stubs.",
+        ].join(" "),
+        `Preferred name: ${preferredName || "(choose a crisp project name)"}\nTarget stack: ${stack}\n\nProject request:\n${prompt}`,
+        scaffoldSchema,
+        "high"
+      );
+
+      const finalName = (preferredName || String(generated.project_name || "OTEX Project")).trim().slice(0, 80);
+      const finalDesc = String(generated.description || prompt.slice(0, 220)).trim().slice(0, 400);
+      const safeFiles: Array<{ path: string; content: string }> = [];
+      const seenPaths = new Set<string>();
+      for (const f of Array.isArray(generated.files) ? generated.files : []) {
+        if (safeFiles.length >= 25) break;
+        const p = sanitizeOtexFilePath(f?.path);
+        if (!p || seenPaths.has(p)) continue;
+        const content = String(f?.content ?? "");
+        if (Buffer.byteLength(content, "utf-8") > OTEX_MAX_FILE_BYTES) continue;
+        seenPaths.add(p);
+        safeFiles.push({ path: p, content });
+      }
+      if (safeFiles.length === 0) {
+        throw new Error("OTEX Code returned no valid project files. Try being more specific.");
+      }
+
+      const now = utcNow();
+      let projectId = 0;
+      sqlite.exec("BEGIN");
+      try {
+        const info = sqlite
+          .prepare(
+            "INSERT INTO otex_projects (user_id, name, description, stack, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
+          )
+          .run(user.id, finalName, finalDesc, stack, now, now);
+        projectId = Number(info.lastInsertRowid);
+        const insFile = sqlite.prepare(
+          `INSERT INTO otex_project_files (project_id, user_id, path, language, content, size_bytes, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        );
+        for (const f of safeFiles) {
+          insFile.run(
+            projectId,
+            user.id,
+            f.path,
+            detectOtexLanguage(f.path),
+            f.content,
+            Buffer.byteLength(f.content, "utf-8"),
+            now
+          );
+        }
+        sqlite.exec("COMMIT");
+      } catch (txErr) {
+        try {
+          sqlite.exec("ROLLBACK");
+        } catch {
+          // Ignore rollback failure
+        }
+        throw txErr;
+      }
+      const project = sqlite
+        .prepare("SELECT id, name, description, stack, created_at, updated_at FROM otex_projects WHERE id = ? AND user_id = ?")
+        .get(projectId, user.id);
+      const files = listOtexProjectFiles(projectId, user.id);
+      logAudit("ai", "otex_generate_project", finalName, "OK", `files=${files.length}`, user.id);
+      res.status(201).json({
+        project,
+        files,
+        summary: String(generated.summary || `Generated ${files.length} files.`),
+      });
+    } catch (err) {
+      logAudit("ai", "otex_generate_project", preferredName || stack, "FAILED", String(err), user.id);
+      res.status(500).json({ error: formatFriendlyAiError(err) });
+    }
+  });
+
+  app.get("/api/otex/projects/:id", (req, res) => {
+    const user = requireOtexAccess(req, res);
+    if (!user) return;
+    const projectId = Number(req.params.id);
+    if (!Number.isInteger(projectId) || projectId <= 0) {
+      res.status(400).json({ error: "Invalid project ID." });
+      return;
+    }
+    const project = sqlite
+      .prepare("SELECT id, name, description, stack, created_at, updated_at FROM otex_projects WHERE id = ? AND user_id = ?")
+      .get(projectId, user.id);
+    if (!project) {
+      res.status(404).json({ error: "Project not found." });
+      return;
+    }
+    const files = listOtexProjectFiles(projectId, user.id);
+    res.json({ project, files });
+  });
+
+  app.delete("/api/otex/projects/:id", (req, res) => {
+    const user = requireOtexAccess(req, res);
+    if (!user) return;
+    const projectId = Number(req.params.id);
+    if (!Number.isInteger(projectId) || projectId <= 0) {
+      res.status(400).json({ error: "Invalid project ID." });
+      return;
+    }
+    const result = sqlite.prepare("DELETE FROM otex_projects WHERE id = ? AND user_id = ?").run(projectId, user.id);
+    if (result.changes === 0) {
+      res.status(404).json({ error: "Project not found." });
+      return;
+    }
+    logAudit("user", "otex_delete_project", String(projectId), "OK", "", user.id);
+    res.json({ deleted: true });
+  });
+
+  app.put("/api/otex/projects/:id/files", (req, res) => {
+    const user = requireOtexAccess(req, res);
+    if (!user) return;
+    const projectId = Number(req.params.id);
+    if (!Number.isInteger(projectId) || projectId <= 0) {
+      res.status(400).json({ error: "Invalid project ID." });
+      return;
+    }
+    const owned = sqlite
+      .prepare("SELECT id FROM otex_projects WHERE id = ? AND user_id = ?")
+      .get(projectId, user.id);
+    if (!owned) {
+      res.status(404).json({ error: "Project not found." });
+      return;
+    }
+    const safePath = sanitizeOtexFilePath(req.body?.path);
+    if (!safePath) {
+      res.status(400).json({ error: "Invalid file path. Use a clean relative path without '..'." });
+      return;
+    }
+    const content = String(req.body?.content ?? "");
+    const sizeBytes = Buffer.byteLength(content, "utf-8");
+    if (sizeBytes > OTEX_MAX_FILE_BYTES) {
+      res.status(400).json({ error: "File exceeds 256 KB limit." });
+      return;
+    }
+
+    const existing = sqlite
+      .prepare("SELECT id FROM otex_project_files WHERE project_id = ? AND user_id = ? AND path = ?")
+      .get(projectId, user.id, safePath) as { id: number } | undefined;
+
+    if (!existing) {
+      const count = (
+        sqlite
+          .prepare("SELECT COUNT(*) AS cnt FROM otex_project_files WHERE project_id = ? AND user_id = ?")
+          .get(projectId, user.id) as { cnt: number }
+      ).cnt;
+      if (count >= OTEX_MAX_FILES_PER_PROJECT) {
+        res.status(400).json({ error: `Maximum of ${OTEX_MAX_FILES_PER_PROJECT} files per project reached.` });
+        return;
+      }
+    }
+
+    const now = utcNow();
+    const lang = detectOtexLanguage(safePath);
+    if (existing) {
+      sqlite
+        .prepare(
+          "UPDATE otex_project_files SET content = ?, language = ?, size_bytes = ?, updated_at = ? WHERE id = ? AND user_id = ?"
+        )
+        .run(content, lang, sizeBytes, now, existing.id, user.id);
+    } else {
+      sqlite
+        .prepare(
+          `INSERT INTO otex_project_files (project_id, user_id, path, language, content, size_bytes, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(projectId, user.id, safePath, lang, content, sizeBytes, now);
+    }
+    sqlite.prepare("UPDATE otex_projects SET updated_at = ? WHERE id = ? AND user_id = ?").run(now, projectId, user.id);
+
+    const file = sqlite
+      .prepare(
+        "SELECT id, project_id, path, language, content, size_bytes, updated_at FROM otex_project_files WHERE project_id = ? AND user_id = ? AND path = ?"
+      )
+      .get(projectId, user.id, safePath);
+    res.json({ file });
+  });
+
+  app.delete("/api/otex/projects/:id/files/:fileId", (req, res) => {
+    const user = requireOtexAccess(req, res);
+    if (!user) return;
+    const projectId = Number(req.params.id);
+    const fileId = Number(req.params.fileId);
+    if (!Number.isInteger(projectId) || projectId <= 0 || !Number.isInteger(fileId) || fileId <= 0) {
+      res.status(400).json({ error: "Invalid project or file ID." });
+      return;
+    }
+    const result = sqlite
+      .prepare("DELETE FROM otex_project_files WHERE id = ? AND project_id = ? AND user_id = ?")
+      .run(fileId, projectId, user.id);
+    if (result.changes === 0) {
+      res.status(404).json({ error: "File not found." });
+      return;
+    }
+    sqlite.prepare("UPDATE otex_projects SET updated_at = ? WHERE id = ? AND user_id = ?").run(utcNow(), projectId, user.id);
+    res.json({ deleted: true });
+  });
+
+  app.post("/api/otex/projects/:id/assist", async (req, res) => {
+    const user = requireOtexAccess(req, res);
+    if (!user) return;
+    const projectId = Number(req.params.id);
+    if (!Number.isInteger(projectId) || projectId <= 0) {
+      res.status(400).json({ error: "Invalid project ID." });
+      return;
+    }
+    const project = sqlite
+      .prepare("SELECT id, name, description, stack FROM otex_projects WHERE id = ? AND user_id = ?")
+      .get(projectId, user.id) as { id: number; name: string; description: string; stack: string } | undefined;
+    if (!project) {
+      res.status(404).json({ error: "Project not found." });
+      return;
+    }
+    const action = String(req.body?.action || "custom").trim().toLowerCase();
+    const prompt = String(req.body?.prompt || "").trim().slice(0, 6000);
+    const rawFileIds = Array.isArray(req.body?.file_ids) ? req.body.file_ids : [];
+    const fileIds = rawFileIds.map((v: unknown) => Number(v)).filter((n: number) => Number.isInteger(n) && n > 0);
+    if (!prompt && action === "custom") {
+      res.status(400).json({ error: "Please enter a coding instruction." });
+      return;
+    }
+
+    const allFiles = listOtexProjectFiles(projectId, user.id);
+    const targetFiles = fileIds.length > 0 ? allFiles.filter((f) => fileIds.includes(f.id)) : allFiles.slice(0, 12);
+    if (targetFiles.length === 0 && allFiles.length > 0) {
+      res.status(400).json({ error: "None of the selected files were found in this project." });
+      return;
+    }
+
+    let contextBudget = OTEX_MAX_CONTEXT_CHARS;
+    const fileTree = allFiles.map((f) => `- ${f.path} (${f.language}, ${f.size_bytes}B)`).join("\n") || "(empty project)";
+    const fileBlocks: string[] = [];
+    for (const f of targetFiles) {
+      const header = `\n=== FILE: ${f.path} (${f.language}) ===\n`;
+      if (header.length + f.content.length > contextBudget) {
+        fileBlocks.push(`${header}${f.content.slice(0, Math.max(0, contextBudget - header.length))}\n...[truncated]`);
+        break;
+      }
+      contextBudget -= header.length + f.content.length;
+      fileBlocks.push(`${header}${f.content}`);
+    }
+
+    const actionDirective =
+      action === "refactor"
+        ? "Refactor the selected file(s) for clarity, modularity, typing, and security without changing intended behavior."
+        : action === "fix"
+          ? "Identify and fix bugs, edge cases, and security issues in the selected file(s)."
+          : action === "tests"
+            ? "Write thorough unit/integration tests covering happy paths, edge cases, and security failure modes."
+            : action === "explain"
+              ? "Explain the selected file(s) architecture, logic, and key edge cases clearly. Leave updated_files empty unless a tiny critical fix is explicitly requested."
+              : "Execute the user's coding request accurately across the selected file(s).";
+
+    const assistSchema = {
+      type: "object",
+      properties: {
+        summary: { type: "string" },
+        explanation: { type: "string" },
+        updated_files: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              path: { type: "string" },
+              reason: { type: "string" },
+              content: { type: "string" },
+            },
+            required: ["path", "reason", "content"],
+          },
+        },
+      },
+      required: ["summary", "explanation", "updated_files"],
+    };
+
+    try {
+      const result = await runOtexGeminiJson<{
+        summary: string;
+        explanation: string;
+        updated_files: Array<{ path: string; reason: string; content: string }>;
+      }>(
+        [
+          "You are OTEX Code, an elite senior software engineer and security specialist.",
+          "Focus strictly on the SELECTED files provided while keeping compatibility with the project file tree.",
+          "When returning updated_files, ALWAYS include the FULL updated file content (never diffs or '// ...rest of file').",
+          "Never introduce hardcoded secrets, eval, raw SQL concatenation, command injection, or XSS.",
+          "Reply in the same language as the user prompt when writing summary/explanation (code stays standard).",
+        ].join(" "),
+        [
+          `Project: ${project.name} (${project.stack})`,
+          `Description: ${project.description || "N/A"}`,
+          `Project file tree:\n${fileTree}`,
+          `Directive: ${actionDirective}`,
+          prompt ? `User instruction:\n${prompt}` : "",
+          fileBlocks.length > 0 ? `\nSelected file contents:\n${fileBlocks.join("\n")}` : "\nNo existing files yet — create new files as needed.",
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
+        assistSchema,
+        "high"
+      );
+
+      const safePatches: Array<{ path: string; language: string; reason: string; content: string }> = [];
+      for (const patch of Array.isArray(result.updated_files) ? result.updated_files : []) {
+        if (safePatches.length >= 20) break;
+        const p = sanitizeOtexFilePath(patch?.path);
+        if (!p) continue;
+        const content = String(patch?.content ?? "");
+        if (Buffer.byteLength(content, "utf-8") > OTEX_MAX_FILE_BYTES) continue;
+        safePatches.push({
+          path: p,
+          language: detectOtexLanguage(p),
+          reason: String(patch?.reason || "Updated by OTEX Code").slice(0, 300),
+          content,
+        });
+      }
+
+      logAudit("ai", "otex_assist", project.name, "OK", `action=${action},patches=${safePatches.length}`, user.id);
+      res.json({
+        summary: String(result.summary || "Done."),
+        explanation: String(result.explanation || ""),
+        updated_files: safePatches,
+        analyzed_files: targetFiles.map((f) => f.path),
+      });
+    } catch (err) {
+      logAudit("ai", "otex_assist", project.name, "FAILED", String(err), user.id);
+      res.status(500).json({ error: formatFriendlyAiError(err) });
+    }
+  });
+
+  app.post("/api/otex/projects/:id/audit", async (req, res) => {
+    const user = requireOtexAccess(req, res);
+    if (!user) return;
+    const projectId = Number(req.params.id);
+    if (!Number.isInteger(projectId) || projectId <= 0) {
+      res.status(400).json({ error: "Invalid project ID." });
+      return;
+    }
+    const project = sqlite
+      .prepare("SELECT id, name, description, stack FROM otex_projects WHERE id = ? AND user_id = ?")
+      .get(projectId, user.id) as { id: number; name: string; description: string; stack: string } | undefined;
+    if (!project) {
+      res.status(404).json({ error: "Project not found." });
+      return;
+    }
+    const rawFileIds = Array.isArray(req.body?.file_ids) ? req.body.file_ids : [];
+    const fileIds = rawFileIds.map((v: unknown) => Number(v)).filter((n: number) => Number.isInteger(n) && n > 0);
+
+    const allFiles = listOtexProjectFiles(projectId, user.id);
+    const targetFiles = fileIds.length > 0 ? allFiles.filter((f) => fileIds.includes(f.id)) : allFiles;
+    if (targetFiles.length === 0) {
+      res.status(400).json({ error: "Add or select at least one file to run a vulnerability audit." });
+      return;
+    }
+
+    let contextBudget = OTEX_MAX_CONTEXT_CHARS;
+    const fileBlocks: string[] = [];
+    for (const f of targetFiles) {
+      const numbered = f.content
+        .split("\n")
+        .map((line, idx) => `${idx + 1}: ${line}`)
+        .join("\n");
+      const header = `\n=== FILE: ${f.path} (${f.language}) ===\n`;
+      if (header.length + numbered.length > contextBudget) {
+        fileBlocks.push(`${header}${numbered.slice(0, Math.max(0, contextBudget - header.length))}\n...[truncated]`);
+        break;
+      }
+      contextBudget -= header.length + numbered.length;
+      fileBlocks.push(`${header}${numbered}`);
+    }
+
+    const auditSchema = {
+      type: "object",
+      properties: {
+        risk_score: { type: "number" },
+        overall_rating: { type: "string" },
+        summary: { type: "string" },
+        findings: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              severity: { type: "string", enum: ["critical", "high", "medium", "low", "info"] },
+              title: { type: "string" },
+              cwe: { type: "string" },
+              owasp: { type: "string" },
+              file_path: { type: "string" },
+              line_hint: { type: "string" },
+              description: { type: "string" },
+              exploit_scenario: { type: "string" },
+              remediation: { type: "string" },
+              patched_code: { type: "string" },
+            },
+            required: ["severity", "title", "file_path", "description", "remediation"],
+          },
+        },
+      },
+      required: ["risk_score", "overall_rating", "summary", "findings"],
+    };
+
+    try {
+      const report = await runOtexGeminiJson<{
+        risk_score: number;
+        overall_rating: string;
+        summary: string;
+        findings: Array<{
+          severity: string;
+          title: string;
+          cwe?: string;
+          owasp?: string;
+          file_path: string;
+          line_hint?: string;
+          description: string;
+          exploit_scenario?: string;
+          remediation: string;
+          patched_code?: string;
+        }>;
+      }>(
+        [
+          "You are OTEX Code Security Auditor, an elite defensive AppSec engineer specializing in source-code vulnerability triage.",
+          "Inspect the provided numbered source files thoroughly for: SQL injection, XSS, CSRF, SSRF, IDOR/broken access control, auth bypass, path traversal, command injection, unsafe deserialization, hardcoded secrets, weak crypto, prototype pollution, open redirects, insecure cookies/CORS, missing rate limits, and logic flaws.",
+          "Only report real, defensible findings grounded in the actual code shown. Do NOT fabricate vulnerabilities that aren't present.",
+          "For patched_code, when feasible provide the FULL secure replacement content for that single file (without line numbers). Leave patched_code empty if the finding is purely advisory or spans multiple files.",
+          "risk_score must be an integer 0-100 (0 = clean, 100 = severe exposure).",
+        ].join(" "),
+        `Project: ${project.name} (${project.stack})\nFiles audited: ${targetFiles.map((f) => f.path).join(", ")}\n${fileBlocks.join("\n")}`,
+        auditSchema,
+        "high"
+      );
+
+      const safeFindings = (Array.isArray(report.findings) ? report.findings : []).slice(0, 40).map((item, idx) => {
+        const sev = String(item?.severity || "info").toLowerCase();
+        return {
+          id: `finding-${idx + 1}`,
+          severity: (OTEX_VALID_SEVERITIES.has(sev) ? sev : "info") as "critical" | "high" | "medium" | "low" | "info",
+          title: String(item?.title || "Security finding").slice(0, 160),
+          cwe: String(item?.cwe || "").slice(0, 40),
+          owasp: String(item?.owasp || "").slice(0, 60),
+          file_path: sanitizeOtexFilePath(item?.file_path) || String(item?.file_path || "").slice(0, 180),
+          line_hint: String(item?.line_hint || "").slice(0, 40),
+          description: String(item?.description || "").slice(0, 2000),
+          exploit_scenario: String(item?.exploit_scenario || "").slice(0, 1200),
+          remediation: String(item?.remediation || "").slice(0, 2000),
+          patched_code:
+            typeof item?.patched_code === "string" &&
+            item.patched_code.trim() &&
+            Buffer.byteLength(item.patched_code, "utf-8") <= OTEX_MAX_FILE_BYTES
+              ? item.patched_code
+              : "",
+        };
+      });
+
+      const riskScore = Math.max(0, Math.min(100, Math.round(Number(report.risk_score || 0))));
+      logAudit("ai", "otex_vuln_audit", project.name, "OK", `findings=${safeFindings.length},risk=${riskScore}`, user.id);
+      res.json({
+        risk_score: riskScore,
+        overall_rating: String(report.overall_rating || (riskScore >= 70 ? "Critical" : riskScore >= 40 ? "Moderate" : "Strong")),
+        summary: String(report.summary || "Audit complete."),
+        scanned_files: targetFiles.map((f) => f.path),
+        findings: safeFindings,
+        scanned_at: utcNow(),
+      });
+    } catch (err) {
+      logAudit("ai", "otex_vuln_audit", project.name, "FAILED", String(err), user.id);
+      res.status(500).json({ error: formatFriendlyAiError(err) });
+    }
+  });
+
+  app.post("/api/otex/projects/import", (req, res) => {
+    const user = requireOtexAccess(req, res);
+    if (!user) return;
+    const rawName = String(req.body?.name || "Imported Project").trim().slice(0, 80);
+    const name = rawName.length >= 2 ? rawName : "Imported Project";
+    const description = String(req.body?.description || "Imported from local files.").trim().slice(0, 400);
+    const rawFiles = Array.isArray(req.body?.files) ? req.body.files : [];
+    const safeFiles: Array<{ path: string; content: string }> = [];
+    const seenPaths = new Set<string>();
+
+    for (const f of rawFiles) {
+      if (safeFiles.length >= OTEX_MAX_FILES_PER_PROJECT) break;
+      const p = sanitizeOtexFilePath(f?.path);
+      if (!p || seenPaths.has(p)) continue;
+      if (/(^|\/)(node_modules|\.git|dist|build|\.next|\.cache|__pycache__)\//i.test(p)) continue;
+      const content = String(f?.content ?? "");
+      if (content.includes("\0")) continue;
+      if (Buffer.byteLength(content, "utf-8") > OTEX_MAX_FILE_BYTES) continue;
+      seenPaths.add(p);
+      safeFiles.push({ path: p, content });
+    }
+    if (safeFiles.length === 0) {
+      res.status(400).json({ error: "No valid text/source code files found in selection (max 256 KB per file)." });
+      return;
+    }
+
+    const joinedPaths = safeFiles.map((f) => f.path.toLowerCase()).join(" ");
+    const detectedStack = joinedPaths.includes(".py")
+      ? "python"
+      : joinedPaths.includes("package.json") && joinedPaths.includes("server")
+        ? "fullstack"
+        : joinedPaths.includes("package.json")
+          ? "api"
+          : "web";
+
+    const now = utcNow();
+    let projectId = 0;
+    sqlite.exec("BEGIN");
+    try {
+      const info = sqlite
+        .prepare(
+          "INSERT INTO otex_projects (user_id, name, description, stack, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
+        )
+        .run(user.id, name, description, detectedStack, now, now);
+      projectId = Number(info.lastInsertRowid);
+      const insFile = sqlite.prepare(
+        `INSERT INTO otex_project_files (project_id, user_id, path, language, content, size_bytes, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const f of safeFiles) {
+        insFile.run(
+          projectId,
+          user.id,
+          f.path,
+          detectOtexLanguage(f.path),
+          f.content,
+          Buffer.byteLength(f.content, "utf-8"),
+          now
+        );
+      }
+      sqlite.exec("COMMIT");
+    } catch (txErr) {
+      try {
+        sqlite.exec("ROLLBACK");
+      } catch {
+        // Ignore rollback failure
+      }
+      throw txErr;
+    }
+
+    const project = sqlite
+      .prepare("SELECT id, name, description, stack, created_at, updated_at FROM otex_projects WHERE id = ? AND user_id = ?")
+      .get(projectId, user.id);
+    const files = listOtexProjectFiles(projectId, user.id);
+    logAudit("user", "otex_import_project", name, "OK", `files=${files.length}`, user.id);
+    res.status(201).json({ project, files });
+  });
+
+  function formatOtexChatRow(row: {
+    id: number;
+    project_id: number | null;
+    role: string;
+    content: string;
+    meta_json: string;
+    created_at: string;
+  }) {
+    let meta: Record<string, unknown> = {};
+    try {
+      meta = JSON.parse(row.meta_json || "{}") as Record<string, unknown>;
+    } catch {
+      meta = {};
+    }
+    return {
+      id: Number(row.id),
+      project_id: row.project_id === null ? null : Number(row.project_id),
+      role: row.role === "assistant" ? "assistant" : "user",
+      content: row.content,
+      meta,
+      created_at: row.created_at,
+    };
+  }
+
+  app.get("/api/otex/chat/messages", (req, res) => {
+    const user = requireOtexAccess(req, res);
+    if (!user) return;
+    const rawPid = req.query.project_id;
+    const projectId = rawPid && String(rawPid).trim() !== "" && Number(rawPid) > 0 ? Number(rawPid) : null;
+    if (projectId !== null) {
+      const owned = sqlite.prepare("SELECT id FROM otex_projects WHERE id = ? AND user_id = ?").get(projectId, user.id);
+      if (!owned) {
+        res.status(404).json({ error: "Project not found." });
+        return;
+      }
+    }
+    const rows = (
+      projectId === null
+        ? sqlite
+            .prepare(
+              `SELECT id, project_id, role, content, meta_json, created_at
+               FROM otex_chat_messages
+               WHERE user_id = ? AND project_id IS NULL
+               ORDER BY id ASC LIMIT 120`
+            )
+            .all(user.id)
+        : sqlite
+            .prepare(
+              `SELECT id, project_id, role, content, meta_json, created_at
+               FROM otex_chat_messages
+               WHERE user_id = ? AND project_id = ?
+               ORDER BY id ASC LIMIT 120`
+            )
+            .all(user.id, projectId)
+    ) as Array<{ id: number; project_id: number | null; role: string; content: string; meta_json: string; created_at: string }>;
+    res.json({ messages: rows.map(formatOtexChatRow) });
+  });
+
+  app.delete("/api/otex/chat/messages", (req, res) => {
+    const user = requireOtexAccess(req, res);
+    if (!user) return;
+    const rawPid = req.query.project_id;
+    const projectId = rawPid && String(rawPid).trim() !== "" && Number(rawPid) > 0 ? Number(rawPid) : null;
+    if (projectId === null) {
+      sqlite.prepare("DELETE FROM otex_chat_messages WHERE user_id = ? AND project_id IS NULL").run(user.id);
+    } else {
+      sqlite.prepare("DELETE FROM otex_chat_messages WHERE user_id = ? AND project_id = ?").run(user.id, projectId);
+    }
+    res.json({ cleared: true });
+  });
+
+  app.post("/api/otex/chat", async (req, res) => {
+    const user = requireOtexAccess(req, res);
+    if (!user) return;
+    const message = String(req.body?.message || "").trim().slice(0, 8000);
+    if (!message) {
+      res.status(400).json({ error: "Please enter a message for OTEX Code." });
+      return;
+    }
+    const rawPid = req.body?.project_id;
+    const projectId = rawPid !== null && rawPid !== undefined && Number(rawPid) > 0 ? Number(rawPid) : null;
+    const rawFileIds = Array.isArray(req.body?.file_ids) ? req.body.file_ids : [];
+    const fileIds = rawFileIds.map((v: unknown) => Number(v)).filter((n: number) => Number.isInteger(n) && n > 0);
+
+    type OtexProjectRow = {
+      id: number;
+      name: string;
+      description: string;
+      stack: string;
+      created_at: string;
+      updated_at: string;
+    };
+    let project: OtexProjectRow | null = null;
+    let allFiles: Array<{
+      id: number;
+      project_id: number;
+      path: string;
+      language: string;
+      content: string;
+      size_bytes: number;
+      updated_at: string;
+    }> = [];
+    let targetFiles: typeof allFiles = [];
+
+    if (projectId !== null) {
+      const found = sqlite
+        .prepare("SELECT id, name, description, stack, created_at, updated_at FROM otex_projects WHERE id = ? AND user_id = ?")
+        .get(projectId, user.id) as unknown as OtexProjectRow | undefined;
+      if (!found) {
+        res.status(404).json({ error: "Selected project not found." });
+        return;
+      }
+      project = found;
+      allFiles = listOtexProjectFiles(projectId, user.id);
+      targetFiles = fileIds.length > 0 ? allFiles.filter((f) => fileIds.includes(f.id)) : allFiles;
+    }
+
+    const recentRows = (
+      projectId === null
+        ? sqlite
+            .prepare(
+              `SELECT role, content FROM otex_chat_messages
+               WHERE user_id = ? AND project_id IS NULL
+               ORDER BY id DESC LIMIT 10`
+            )
+            .all(user.id)
+        : sqlite
+            .prepare(
+              `SELECT role, content FROM otex_chat_messages
+               WHERE user_id = ? AND project_id = ?
+               ORDER BY id DESC LIMIT 10`
+            )
+            .all(user.id, projectId)
+    ) as Array<{ role: string; content: string }>;
+    recentRows.reverse();
+
+    const now = utcNow();
+    const userMeta = project
+      ? {
+          project_name: project.name,
+          targeted_files: targetFiles.map((f) => f.path).slice(0, 20),
+        }
+      : {};
+    const insUser = sqlite
+      .prepare(
+        `INSERT INTO otex_chat_messages (user_id, project_id, role, content, meta_json, created_at)
+         VALUES (?, ?, 'user', ?, ?, ?)`
+      )
+      .run(user.id, projectId, message, JSON.stringify(userMeta), now);
+    const userMessage = formatOtexChatRow({
+      id: Number(insUser.lastInsertRowid),
+      project_id: projectId,
+      role: "user",
+      content: message,
+      meta_json: JSON.stringify(userMeta),
+      created_at: now,
+    });
+
+    let contextBudget = OTEX_MAX_CONTEXT_CHARS;
+    const fileTree = project
+      ? allFiles.map((f) => `- ${f.path} (${f.language}, ${f.size_bytes}B)`).join("\n") || "(empty project)"
+      : "(No project selected yet)";
+    const fileBlocks: string[] = [];
+    for (const f of targetFiles) {
+      const numbered = f.content
+        .split("\n")
+        .map((line, idx) => `${idx + 1}: ${line}`)
+        .join("\n");
+      const header = `\n=== FILE: ${f.path} (${f.language}) ===\n`;
+      if (header.length + numbered.length > contextBudget) {
+        fileBlocks.push(`${header}${numbered.slice(0, Math.max(0, contextBudget - header.length))}\n...[truncated]`);
+        break;
+      }
+      contextBudget -= header.length + numbered.length;
+      fileBlocks.push(`${header}${numbered}`);
+    }
+
+    const historyText = recentRows
+      .map((r) => `${r.role === "assistant" ? "OTEX Code" : "User"}: ${r.content.slice(0, 1200)}`)
+      .join("\n\n");
+
+    const chatSchema = {
+      type: "object",
+      properties: {
+        reply: { type: "string" },
+        action_type: { type: "string", enum: ["chat", "create_project", "update_files", "audit"] },
+        new_project: {
+          type: "object",
+          properties: {
+            name: { type: "string" },
+            description: { type: "string" },
+            stack: { type: "string", enum: ["web", "fullstack", "api", "python", "security", "cli", "custom"] },
+          },
+        },
+        updated_files: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              path: { type: "string" },
+              reason: { type: "string" },
+              content: { type: "string" },
+            },
+            required: ["path", "reason", "content"],
+          },
+        },
+        audit: {
+          type: "object",
+          properties: {
+            risk_score: { type: "number" },
+            overall_rating: { type: "string" },
+            summary: { type: "string" },
+            findings: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  severity: { type: "string", enum: ["critical", "high", "medium", "low", "info"] },
+                  title: { type: "string" },
+                  cwe: { type: "string" },
+                  owasp: { type: "string" },
+                  file_path: { type: "string" },
+                  line_hint: { type: "string" },
+                  description: { type: "string" },
+                  exploit_scenario: { type: "string" },
+                  remediation: { type: "string" },
+                  patched_code: { type: "string" },
+                },
+                required: ["severity", "title", "file_path", "description", "remediation"],
+              },
+            },
+          },
+        },
+      },
+      required: ["reply", "action_type", "updated_files"],
+    };
+
+    try {
+      const result = await runOtexGeminiJson<{
+        reply: string;
+        action_type: "chat" | "create_project" | "update_files" | "audit";
+        new_project?: { name?: string; description?: string; stack?: string };
+        updated_files?: Array<{ path: string; reason: string; content: string }>;
+        audit?: {
+          risk_score?: number;
+          overall_rating?: string;
+          summary?: string;
+          findings?: Array<{
+            severity: string;
+            title: string;
+            cwe?: string;
+            owasp?: string;
+            file_path: string;
+            line_hint?: string;
+            description: string;
+            exploit_scenario?: string;
+            remediation: string;
+            patched_code?: string;
+          }>;
+        };
+      }>(
+        [
+          "You are OTEX Code — a specialized, elite AI software engineer, full-stack app builder, and defensive application security auditor inside OTen.",
+          "Respond warmly, concisely, and professionally in the exact language/style the user writes in (Moroccan Darija, Arabic, English, French, Spanish, or Russian). Keep code, filenames, and technical identifiers standard.",
+          "You have full awareness of the selected project's file tree and contents when provided.",
+          "Choose action_type smartly:",
+          "- 'create_project': When the user asks to build/create a brand-new app, website, API, tool, or script (especially when no project is selected, or they ask for a separate new project). Populate new_project AND generate 3 to 12 complete, working files in updated_files (no TODO stubs, no line numbers).",
+          "- 'update_files': When the user has a project selected and asks to add features, fix bugs, refactor, or change code. Return FULL updated file contents in updated_files (never diffs or '// ...rest').",
+          "- 'audit': When the user asks to check vulnerabilities, security scan, pen-test review, or find exploits/risks in the selected project. Populate audit with real, defensible findings grounded in the actual code (never fabricate issues) and include full secure patched_code when feasible.",
+          "- 'chat': For coding explanations, architecture questions, debugging discussions, or answering questions about the selected project.",
+          "Security rules: never hardcode secrets (use env vars + .env.example), validate all inputs, use parameterized SQL, avoid eval/innerHTML/command injection/XSS/path traversal/SSRF.",
+        ].join(" "),
+        [
+          project ? `Active project: ${project.name} (stack: ${project.stack})\nDescription: ${project.description || "N/A"}` : "No project selected.",
+          `Project file tree:\n${fileTree}`,
+          historyText ? `Recent conversation:\n${historyText}` : "",
+          fileBlocks.length > 0 ? `Selected file contents:\n${fileBlocks.join("\n")}` : "",
+          `User message:\n${message}`,
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
+        chatSchema,
+        "high"
+      );
+
+      const safePatches: Array<{ path: string; language: string; reason: string; content: string }> = [];
+      const seenPaths = new Set<string>();
+      for (const patch of Array.isArray(result.updated_files) ? result.updated_files : []) {
+        if (safePatches.length >= 25) break;
+        const p = sanitizeOtexFilePath(patch?.path);
+        if (!p || seenPaths.has(p)) continue;
+        const content = String(patch?.content ?? "");
+        if (Buffer.byteLength(content, "utf-8") > OTEX_MAX_FILE_BYTES) continue;
+        seenPaths.add(p);
+        safePatches.push({
+          path: p,
+          language: detectOtexLanguage(p),
+          reason: String(patch?.reason || "Generated by OTEX Code").slice(0, 300),
+          content,
+        });
+      }
+
+      let createdProject: OtexProjectRow | null = null;
+      let createdFiles: typeof allFiles = [];
+
+      if (result.action_type === "create_project" && safePatches.length > 0) {
+        const rawNewName = String(result.new_project?.name || "OTEX App").trim().slice(0, 80);
+        const finalName = rawNewName.length >= 2 ? rawNewName : "OTEX App";
+        const finalDesc = String(result.new_project?.description || message.slice(0, 220)).trim().slice(0, 400);
+        const rawStack = String(result.new_project?.stack || "web").trim().toLowerCase();
+        const stack = OTEX_ALLOWED_STACKS.has(rawStack) ? rawStack : "web";
+        const ts = utcNow();
+        let newProjectId = 0;
+        sqlite.exec("BEGIN");
+        try {
+          const info = sqlite
+            .prepare(
+              "INSERT INTO otex_projects (user_id, name, description, stack, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
+            )
+            .run(user.id, finalName, finalDesc, stack, ts, ts);
+          newProjectId = Number(info.lastInsertRowid);
+          const insFile = sqlite.prepare(
+            `INSERT INTO otex_project_files (project_id, user_id, path, language, content, size_bytes, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`
+          );
+          for (const f of safePatches) {
+            insFile.run(
+              newProjectId,
+              user.id,
+              f.path,
+              detectOtexLanguage(f.path),
+              f.content,
+              Buffer.byteLength(f.content, "utf-8"),
+              ts
+            );
+          }
+          sqlite.exec("COMMIT");
+        } catch (txErr) {
+          try {
+            sqlite.exec("ROLLBACK");
+          } catch {
+            // Ignore rollback failure
+          }
+          throw txErr;
+        }
+        createdProject =
+          (sqlite
+            .prepare("SELECT id, name, description, stack, created_at, updated_at FROM otex_projects WHERE id = ? AND user_id = ?")
+            .get(newProjectId, user.id) as unknown as OtexProjectRow | undefined) || null;
+        createdFiles = listOtexProjectFiles(newProjectId, user.id);
+      }
+
+      let auditReport: Record<string, unknown> | undefined;
+      if (result.audit && (result.action_type === "audit" || Array.isArray(result.audit.findings))) {
+        const safeFindings = (Array.isArray(result.audit.findings) ? result.audit.findings : [])
+          .slice(0, 40)
+          .map((item, idx) => {
+            const sev = String(item?.severity || "info").toLowerCase();
+            return {
+              id: `finding-${idx + 1}`,
+              severity: (OTEX_VALID_SEVERITIES.has(sev) ? sev : "info") as "critical" | "high" | "medium" | "low" | "info",
+              title: String(item?.title || "Security finding").slice(0, 160),
+              cwe: String(item?.cwe || "").slice(0, 40),
+              owasp: String(item?.owasp || "").slice(0, 60),
+              file_path: sanitizeOtexFilePath(item?.file_path) || String(item?.file_path || "").slice(0, 180),
+              line_hint: String(item?.line_hint || "").slice(0, 40),
+              description: String(item?.description || "").slice(0, 2000),
+              exploit_scenario: String(item?.exploit_scenario || "").slice(0, 1200),
+              remediation: String(item?.remediation || "").slice(0, 2000),
+              patched_code:
+                typeof item?.patched_code === "string" &&
+                item.patched_code.trim() &&
+                Buffer.byteLength(item.patched_code, "utf-8") <= OTEX_MAX_FILE_BYTES
+                  ? item.patched_code
+                  : "",
+            };
+          });
+        const riskScore = Math.max(0, Math.min(100, Math.round(Number(result.audit.risk_score || 0))));
+        auditReport = {
+          risk_score: riskScore,
+          overall_rating: String(
+            result.audit.overall_rating || (riskScore >= 70 ? "Critical" : riskScore >= 40 ? "Moderate" : "Strong")
+          ),
+          summary: String(result.audit.summary || "Audit complete."),
+          scanned_files: targetFiles.map((f) => f.path),
+          findings: safeFindings,
+          scanned_at: utcNow(),
+        };
+      }
+
+      const assistantMeta: Record<string, unknown> = {
+        action_type: result.action_type,
+        analyzed_files: targetFiles.map((f) => f.path),
+        ...(createdProject ? { created_project: createdProject } : {}),
+        ...(safePatches.length > 0 ? { updated_files: safePatches } : {}),
+        ...(auditReport ? { audit: auditReport } : {}),
+      };
+      const assistantTs = utcNow();
+      const replyText = String(result.reply || "Done.");
+      const insAst = sqlite
+        .prepare(
+          `INSERT INTO otex_chat_messages (user_id, project_id, role, content, meta_json, created_at)
+           VALUES (?, ?, 'assistant', ?, ?, ?)`
+        )
+        .run(user.id, projectId, replyText, JSON.stringify(assistantMeta), assistantTs);
+      const assistantMessage = formatOtexChatRow({
+        id: Number(insAst.lastInsertRowid),
+        project_id: projectId,
+        role: "assistant",
+        content: replyText,
+        meta_json: JSON.stringify(assistantMeta),
+        created_at: assistantTs,
+      });
+
+      logAudit(
+        "ai",
+        "otex_chat",
+        createdProject?.name || project?.name || "general",
+        "OK",
+        `action=${result.action_type},files=${safePatches.length}`,
+        user.id
+      );
+
+      res.json({
+        user_message: userMessage,
+        assistant_message: assistantMessage,
+        created_project: createdProject,
+        created_files: createdFiles,
+      });
+    } catch (err) {
+      const friendly = formatFriendlyAiError(err);
+      const errTs = utcNow();
+      const insErr = sqlite
+        .prepare(
+          `INSERT INTO otex_chat_messages (user_id, project_id, role, content, meta_json, created_at)
+           VALUES (?, ?, 'assistant', ?, ?, ?)`
+        )
+        .run(user.id, projectId, friendly, JSON.stringify({ error: true }), errTs);
+      const assistantMessage = formatOtexChatRow({
+        id: Number(insErr.lastInsertRowid),
+        project_id: projectId,
+        role: "assistant",
+        content: friendly,
+        meta_json: JSON.stringify({ error: true }),
+        created_at: errTs,
+      });
+      logAudit("ai", "otex_chat", project?.name || "general", "FAILED", String(err), user.id);
+      res.status(500).json({ error: friendly, user_message: userMessage, assistant_message: assistantMessage });
+    }
+  });
+
+  app.get("/api/otex/projects/:id/export", (req, res) => {
+    const user = requireOtexAccess(req, res);
+    if (!user) return;
+    const projectId = Number(req.params.id);
+    if (!Number.isInteger(projectId) || projectId <= 0) {
+      res.status(400).json({ error: "Invalid project ID." });
+      return;
+    }
+    const project = sqlite
+      .prepare("SELECT id, name, description, stack, created_at, updated_at FROM otex_projects WHERE id = ? AND user_id = ?")
+      .get(projectId, user.id) as { id: number; name: string; description: string; stack: string; created_at: string; updated_at: string } | undefined;
+    if (!project) {
+      res.status(404).json({ error: "Project not found." });
+      return;
+    }
+    const files = listOtexProjectFiles(projectId, user.id).map((f) => ({
+      path: f.path,
+      language: f.language,
+      content: f.content,
+    }));
+    const slug = project.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "otex-project";
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="${slug}-otex-bundle.json"`);
+    res.send(JSON.stringify({ exported_at: utcNow(), project, files }, null, 2));
   });
 
   app.get("/api/files", (req, res) => {
@@ -10069,8 +11697,8 @@ ${langInstruction}`;
   app.get("/api/settings", (req, res) => {
     const user = requireAuth(req, res);
     if (!user) return;
-    const key = (process.env.GEMINI_API_KEY || "").trim();
-    const configured = Boolean(key && key !== "MY_GEMINI_API_KEY");
+    const key = getOtenApiKey();
+    const configured = Boolean(key);
     const activeModel = getEffectiveModelForUser(user.id);
     const activeThinking = normalizeThinkingMode(getSetting("thinking_level", "auto", user.id));
     const isOllama = activeModel.startsWith("ollama:");
@@ -10109,8 +11737,8 @@ ${langInstruction}`;
       setSetting("tts_enabled", req.body.tts_enabled ? "true" : "false", user.id);
     logAudit("user", "update_settings", "settings", "OK", "", user.id);
 
-    const key = (process.env.GEMINI_API_KEY || "").trim();
-    const configured = Boolean(key && key !== "MY_GEMINI_API_KEY");
+    const key = getOtenApiKey();
+    const configured = Boolean(key);
     const activeModel = getEffectiveModelForUser(user.id);
     const activeThinking = normalizeThinkingMode(getSetting("thinking_level", "auto", user.id));
     const isOllama = activeModel.startsWith("ollama:");

@@ -142,9 +142,6 @@ function isErrorMessage(content: string): boolean {
     content.startsWith("OTen AI is temporarily busy") ||
     content.startsWith("OTen AI error:") ||
     content.startsWith("Unable to reach OTen AI right now:") ||
-    content.startsWith("JARVIS AI is temporarily busy") ||
-    content.startsWith("JARVIS AI error:") ||
-    content.startsWith("Unable to reach JARVIS AI right now:") ||
     content.startsWith("API rate limit reached") ||
     content.startsWith("Server AI key is not configured") ||
     content.startsWith("Local AI server is not reachable")
