@@ -7,6 +7,8 @@ coverage/
 .env*
 !.env.example
 .oten_data/
+.jarvis_data/
+.backups/
 __pycache__/
 *.pyc
 .venv/
