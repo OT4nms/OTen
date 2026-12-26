@@ -112,7 +112,7 @@ function buildApplicationMenu(getWindow, onCheckUpdates, onQuit) {
             },
             {
                 label: "OTen Discord Community",
-                click: () => void (0, security_1.openSafeExternalUrl)("https://discord.gg/GsEdXbnPG"),
+                click: () => void (0, security_1.openSafeExternalUrl)("https://discord.gg/NwC38kt4mu"),
             },
         ],
     });

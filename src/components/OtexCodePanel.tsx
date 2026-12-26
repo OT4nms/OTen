@@ -16,17 +16,36 @@ import {
   ChevronDown,
   ChevronRight,
   Code2,
+  Cpu,
   Crown,
   Download,
+  ExternalLink,
+  Eye,
+  FileArchive,
   FileCode2,
   FilePlus2,
+  FileText,
+  Folder,
   FolderKanban,
   FolderOpen,
-  FolderUp,
+  FolderPlus,
+  GitCompare,
+  History,
+  LayoutTemplate,
   Loader2,
   Lock,
+  MessageSquare,
+  MoreHorizontal,
+  PanelLeft,
+  Paperclip,
+  Pencil,
+  Pin,
+  PinOff,
+  Play,
+  Plus,
   RefreshCw,
   Save,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -34,58 +53,128 @@ import {
   TerminalSquare,
   Trash2,
   Upload,
-  Wand2,
   X,
 } from "lucide-react";
 import { api } from "../api/client";
 import type {
   OtexAuditFinding,
   OtexChatMessage,
+  OtexConversation,
   OtexFilePatch,
+  OtexFileSnapshot,
+  OtexIntelligenceMode,
+  OtexModeConfig,
+  OtexModelOption,
   OtexProject,
   OtexProjectFile,
+  OtexProjectIntelligence,
   OtexSeverity,
+  OtexStack,
   OtexStatus,
 } from "../types";
+import { loadUiState, saveUiState } from "../utils/workspaceSync";
+import { CodeMirrorEditor } from "./otex/CodeMirrorEditor";
+import { DiffViewer } from "./otex/DiffViewer";
+import { LivePreviewPane } from "./otex/LivePreviewPane";
+import { TerminalPane } from "./otex/TerminalPane";
+import { DocsAndTemplatesPane } from "./otex/DocsAndTemplatesPane";
+import { ProjectIntelligencePane } from "./otex/ProjectIntelligencePane";
+import { SkillsManagerPane } from "./otex/SkillsManagerPane";
+import { OpenFolderModal } from "./otex/OpenFolderModal";
+import { ExportProjectModal } from "./otex/ExportProjectModal";
+import {
+  createEmptySkipped,
+  hasIgnoredDirSegment,
+  isBinaryOtexPath,
+  isSensitiveOtexPath,
+  OTEX_MAX_IMPORT_FILE_BYTES,
+  OTEX_MAX_IMPORT_FILES,
+  OTEX_MAX_IMPORT_TOTAL_BYTES,
+  pickFolderWithBrowserPicker,
+  sanitizeRelativeImportPath,
+  scanBrowserDirectoryInput,
+  type PendingFolderImport,
+} from "../utils/otexFolderImport";
 
 interface OtexCodePanelProps {
   onOpenPlans: () => void;
   onRefreshSession?: () => Promise<void>;
 }
 
-const SEVERITY_META: Record<OtexSeverity, { label: string; cls: string }> = {
-  critical: { label: "Critical", cls: "border-red-500/45 bg-red-500/15 text-red-300" },
-  high: { label: "High", cls: "border-orange-500/45 bg-orange-500/15 text-orange-300" },
-  medium: { label: "Medium", cls: "border-amber-500/45 bg-amber-500/15 text-amber-300" },
-  low: { label: "Low", cls: "border-sky-500/45 bg-sky-500/15 text-sky-300" },
-  info: { label: "Info", cls: "border-[var(--j-border-strong)] bg-[var(--j-bg)] text-[var(--j-text-dim)]" },
+type MainView = "chat" | "code" | "preview" | "templates" | "docs" | "skills";
+
+const SEVERITY_TEXT: Record<OtexSeverity, string> = {
+  critical: "text-red-600 dark:text-red-400",
+  high: "text-orange-600 dark:text-orange-400",
+  medium: "text-amber-600 dark:text-amber-400",
+  low: "text-sky-600 dark:text-sky-400",
+  info: "text-[var(--j-text-dim)]",
 };
 
-const STARTER_PROMPTS = [
+const STACK_OPTIONS: Array<{ id: OtexStack; label: string }> = [
+  { id: "web", label: "Web (HTML/CSS/JS)" },
+  { id: "fullstack", label: "Full-Stack (React/Node)" },
+  { id: "api", label: "REST API (Express)" },
+  { id: "python", label: "Python (FastAPI/CLI)" },
+  { id: "security", label: "Security Audit / Tooling" },
+  { id: "cli", label: "CLI Utility" },
+  { id: "custom", label: "Custom" },
+];
+
+const FALLBACK_MODES: OtexModeConfig[] = [
   {
-    title: "Build a Website",
-    subtitle: "Create a modern responsive web app from scratch",
-    prompt: "Build me a modern, responsive SaaS landing page with dark theme, hero, features grid, pricing cards, and contact form.",
+    mode: "low",
+    label: "LOW",
+    thinking: "minimal",
+    preferredModel: "gemini-helium",
+    contextChars: 28000,
+    maxFiles: 6,
+    maxSteps: 3,
+    timeoutMs: 45000,
+    verifyPass: false,
+    description: "Fast replies for small edits, quick explanations, and simple snippets.",
   },
   {
-    title: "Build a REST API",
-    subtitle: "Hardened Node.js Express API with validation & auth",
-    prompt: "Create a secure Node.js Express REST API with JWT authentication, input validation, rate limiting, and clean error handling.",
+    mode: "medium",
+    label: "MEDIUM",
+    thinking: "low",
+    preferredModel: "gemini-helium",
+    contextChars: 64000,
+    maxFiles: 14,
+    maxSteps: 5,
+    timeoutMs: 75000,
+    verifyPass: false,
+    description: "Balanced engineering depth for multi-file features and debugging.",
   },
   {
-    title: "Security Audit",
-    subtitle: "Scan my selected project for vulnerabilities & fixes",
-    prompt: "Run a thorough security and vulnerability audit on my selected project. Check for SQLi, XSS, IDOR, auth bypass, SSRF, and hardcoded secrets, and give me secure fixes.",
+    mode: "high",
+    label: "HIGH",
+    thinking: "medium",
+    preferredModel: "gemini-4-neon",
+    contextChars: 120000,
+    maxFiles: 28,
+    maxSteps: 8,
+    timeoutMs: 110000,
+    verifyPass: true,
+    description: "Deep architecture context with automatic static verification pass.",
   },
   {
-    title: "Python Tool",
-    subtitle: "CLI utility or defensive security script",
-    prompt: "Build a clean Python CLI tool that checks HTTP security headers (CSP, HSTS, X-Frame-Options, CORS) on authorized URLs and outputs a clear report.",
+    mode: "ultra",
+    label: "ULTRA",
+    thinking: "high",
+    preferredModel: "gemini-4-carbon",
+    contextChars: 200000,
+    maxFiles: 45,
+    maxSteps: 12,
+    timeoutMs: 150000,
+    verifyPass: true,
+    description: "Maximum reasoning depth, widest repo index, and full review trace.",
   },
 ];
 
 const IGNORED_PATH_RE = /(^|\/)(node_modules|\.git|dist|build|\.next|\.cache|__pycache__|\.venv|venv|coverage)\//i;
-const BINARY_EXT_RE = /\.(png|jpe?g|gif|webp|ico|svg|pdf|zip|tar|gz|7z|rar|exe|dll|so|dylib|apk|mp3|mp4|wav|mov|woff2?|ttf|otf|eot|db|sqlite3?)$/i;
+const BINARY_EXT_RE =
+  /\.(png|jpe?g|gif|webp|ico|svg|pdf|zip|tar|gz|7z|rar|exe|dll|so|dylib|apk|mp3|mp4|wav|mov|woff2?|ttf|otf|eot|db|sqlite3?)$/i;
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -93,80 +182,231 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function getLangBadge(lang: string): string {
-  const map: Record<string, string> = {
-    typescript: "TS",
-    tsx: "TSX",
-    javascript: "JS",
-    jsx: "JSX",
-    python: "PY",
-    json: "JSON",
-    html: "HTML",
-    css: "CSS",
-    sql: "SQL",
-    bash: "SH",
-    markdown: "MD",
-    yaml: "YML",
-    rust: "RS",
-    go: "GO",
-    php: "PHP",
-    java: "JAVA",
-    c: "C",
-    cpp: "C++",
-    csharp: "C#",
-    dockerfile: "DKR",
-    env: "ENV",
+function formatOtexTimestamp(iso?: string): string {
+  if (!iso) return "";
+  const parsed = new Date(iso.includes("T") ? iso : `${iso.replace(" ", "T")}Z`);
+  if (Number.isNaN(parsed.getTime())) return iso.slice(0, 10);
+  const now = new Date();
+  if (parsed.toDateString() === now.toDateString()) {
+    return parsed.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+  return parsed.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("Failed to read file."));
+    reader.readAsDataURL(file);
+  });
+}
+
+function countLineDelta(original: string, proposed: string): { added: number; removed: number } {
+  const a = (original || "").split("\n");
+  const b = (proposed || "").split("\n");
+  const setA = new Set(a);
+  const setB = new Set(b);
+  let added = 0;
+  let removed = 0;
+  for (const line of b) if (!setA.has(line)) added++;
+  for (const line of a) if (!setB.has(line)) removed++;
+  return { added, removed };
+}
+
+interface TreeNode {
+  name: string;
+  path: string;
+  isDir: boolean;
+  file?: OtexProjectFile;
+  children: TreeNode[];
+}
+
+function buildFileTree(files: OtexProjectFile[]): TreeNode[] {
+  const root: TreeNode[] = [];
+  const dirMap = new Map<string, TreeNode>();
+
+  const ensureDir = (dirPath: string): TreeNode => {
+    const existing = dirMap.get(dirPath);
+    if (existing) return existing;
+    const parts = dirPath.split("/");
+    const name = parts[parts.length - 1];
+    const node: TreeNode = { name, path: dirPath, isDir: true, children: [] };
+    dirMap.set(dirPath, node);
+    if (parts.length === 1) {
+      root.push(node);
+    } else {
+      const parent = ensureDir(parts.slice(0, -1).join("/"));
+      parent.children.push(node);
+    }
+    return node;
   };
-  return map[lang] || "TXT";
+
+  for (const file of files) {
+    const parts = file.path.split("/");
+    const fileNode: TreeNode = { name: parts[parts.length - 1], path: file.path, isDir: false, file, children: [] };
+    if (parts.length === 1) {
+      root.push(fileNode);
+    } else {
+      const parent = ensureDir(parts.slice(0, -1).join("/"));
+      parent.children.push(fileNode);
+    }
+  }
+
+  const sortNodes = (nodes: TreeNode[]) => {
+    nodes.sort((a, b) => {
+      if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+    for (const n of nodes) if (n.isDir) sortNodes(n.children);
+  };
+  sortNodes(root);
+  return root;
+}
+
+function useIsLightTheme(): boolean {
+  const [isLight, setIsLight] = useState(
+    () => typeof document !== "undefined" && document.documentElement.getAttribute("data-theme") === "light"
+  );
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const update = () => setIsLight(document.documentElement.getAttribute("data-theme") === "light");
+    update();
+    const observer = new MutationObserver(update);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => observer.disconnect();
+  }, []);
+  return isLight;
 }
 
 export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelProps) {
+  const isLightTheme = useIsLightTheme();
+  const initialUi = useMemo(() => loadUiState(), []);
+
+  // Access status
   const [status, setStatus] = useState<OtexStatus | null>(null);
   const [statusLoading, setStatusLoading] = useState(true);
   const [refreshingStatus, setRefreshingStatus] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Projects & attached context
+  // Models & intelligence modes (unchanged backend routing logic)
+  const [modes, setModes] = useState<OtexModeConfig[]>(FALLBACK_MODES);
+  const [models, setModels] = useState<OtexModelOption[]>([]);
+  const [intelligenceMode, setIntelligenceMode] = useState<OtexIntelligenceMode>(
+    initialUi.otexIntelligenceMode || "medium"
+  );
+  const [selectedModel, setSelectedModel] = useState<string>(initialUi.otexModel || "auto");
+  const [autoApply, setAutoApply] = useState(false);
+
+  // Layout state (Codex / Claude Code minimal shell)
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [mainView, setMainView] = useState<MainView>("chat");
+  const [terminalOpen, setTerminalOpen] = useState(false);
+  const [showIntelDrawer, setShowIntelDrawer] = useState(false);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [showModePopover, setShowModePopover] = useState(false);
+  const [queuedTerminalCmd, setQueuedTerminalCmd] = useState<string | null>(null);
+
+  // Projects & files
   const [projects, setProjects] = useState<OtexProject[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<number | null>(null);
   const [activeProject, setActiveProject] = useState<OtexProject | null>(null);
   const [files, setFiles] = useState<OtexProjectFile[]>([]);
   const [selectedFileIds, setSelectedFileIds] = useState<number[]>([]);
+  const [intelligence, setIntelligence] = useState<OtexProjectIntelligence | null>(null);
+  const [snapshots, setSnapshots] = useState<OtexFileSnapshot[]>([]);
   const [importing, setImporting] = useState(false);
 
-  // Chat state
+  // Project menus & modals
+  const [showSidebarProjectMenu, setShowSidebarProjectMenu] = useState(false);
+  const [showComposerProjectMenu, setShowComposerProjectMenu] = useState(false);
+  const [projectSearch, setProjectSearch] = useState("");
+  const [editingProjId, setEditingProjId] = useState<number | null>(null);
+  const [editingProjName, setEditingProjName] = useState("");
+  const [showNewProjModal, setShowNewProjModal] = useState(false);
+  const [newProjName, setNewProjName] = useState("");
+  const [newProjStack, setNewProjStack] = useState<OtexStack>("web");
+  const [newProjIncludeStarter, setNewProjIncludeStarter] = useState(true);
+  const [creatingProj, setCreatingProj] = useState(false);
+  const [confirmDeleteProj, setConfirmDeleteProj] = useState(false);
+  const [pendingFolderImport, setPendingFolderImport] = useState<PendingFolderImport | null>(null);
+  const [folderImportProgress, setFolderImportProgress] = useState(0);
+  const [folderImportLabel, setFolderImportLabel] = useState("");
+  const [folderImportError, setFolderImportError] = useState<string | null>(null);
+  const [showExportModal, setShowExportModal] = useState(false);
+  const [exportReadyProject, setExportReadyProject] = useState<{ id: number; name: string } | null>(null);
+
+  const sidebarProjMenuRef = useRef<HTMLDivElement | null>(null);
+  const composerProjMenuRef = useRef<HTMLDivElement | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const modePopoverRef = useRef<HTMLDivElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const filesInputRef = useRef<HTMLInputElement | null>(null);
+  const zipInputRef = useRef<HTMLInputElement | null>(null);
+  const editorHostRef = useRef<HTMLDivElement | null>(null);
+
+  // Explorer & Editor state
+  const [fileSearch, setFileSearch] = useState("");
+  const [filesSectionOpen, setFilesSectionOpen] = useState(true);
+  const [historySectionOpen, setHistorySectionOpen] = useState(true);
+  const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(() => new Set());
+  const [openFileIds, setOpenFileIds] = useState<number[]>([]);
+  const [activeFileId, setActiveFileId] = useState<number | null>(null);
+  const [draftsByFileId, setDraftsByFileId] = useState<Record<number, string>>({});
+  const [readOnly, setReadOnly] = useState(false);
+  const [showDiff, setShowDiff] = useState(false);
+  const [cursorPos, setCursorPos] = useState({ line: 1, col: 1 });
+  const [savingFile, setSavingFile] = useState(false);
+  const [showNewFile, setShowNewFile] = useState(false);
+  const [newFilePath, setNewFilePath] = useState("");
+  const [showNewFolder, setShowNewFolder] = useState(false);
+  const [newFolderPath, setNewFolderPath] = useState("");
+  const [renamingFileId, setRenamingFileId] = useState<number | null>(null);
+  const [renamingFilePath, setRenamingFilePath] = useState("");
+  const [showSaveAs, setShowSaveAs] = useState(false);
+  const [saveAsPath, setSaveAsPath] = useState("");
+
+  // Conversation history
+  const [conversations, setConversations] = useState<OtexConversation[]>([]);
+  const [activeConvId, setActiveConvId] = useState<number | null>(initialUi.activeOtexConversationId ?? null);
+  const [historySearch, setHistorySearch] = useState("");
+  const [editingConvId, setEditingConvId] = useState<number | null>(null);
+  const [editingTitle, setEditingTitle] = useState("");
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false);
+  const [clearingHistory, setClearingHistory] = useState(false);
+
+  // Chat state & UI streaming presentation
   const [messages, setMessages] = useState<OtexChatMessage[]>([]);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [composer, setComposer] = useState("");
   const [sending, setSending] = useState(false);
-  const chatEndRef = useRef<HTMLDivElement | null>(null);
-
-  // Bottom "Select your project" popover & file pickers
-  const [showProjectMenu, setShowProjectMenu] = useState(false);
-  const projectMenuRef = useRef<HTMLDivElement | null>(null);
-  const folderInputRef = useRef<HTMLInputElement | null>(null);
-  const filesInputRef = useRef<HTMLInputElement | null>(null);
-
-  // Slide-over Files / Code Drawer
-  const [showDrawer, setShowDrawer] = useState(false);
-  const [activeFileId, setActiveFileId] = useState<number | null>(null);
-  const [draftContent, setDraftContent] = useState("");
-  const [savingFile, setSavingFile] = useState(false);
-  const [showNewFile, setShowNewFile] = useState(false);
-  const [newFilePath, setNewFilePath] = useState("");
-  const [confirmDeleteProj, setConfirmDeleteProj] = useState(false);
-
-  // Inline code preview & finding expansion inside chat
-  const [expandedPatchKey, setExpandedPatchKey] = useState<string | null>(null);
-  const [expandedFindingKey, setExpandedFindingKey] = useState<string | null>(null);
+  const [streamingMsgId, setStreamingMsgId] = useState<number | null>(null);
+  const [streamedChars, setStreamedChars] = useState<number>(0);
   const [applyingKey, setApplyingKey] = useState<string | null>(null);
+  const [dismissedPatchKeys, setDismissedPatchKeys] = useState<Set<string>>(() => new Set());
+  const [expandedPatchKeys, setExpandedPatchKeys] = useState<Set<string>>(() => new Set());
+  const [expandedTraceIds, setExpandedTraceIds] = useState<Set<number>>(() => new Set());
+  const [expandedFindingKey, setExpandedFindingKey] = useState<string | null>(null);
+  const [activityLabel, setActivityLabel] = useState("Thinking...");
+  const [lastFailedPrompt, setLastFailedPrompt] = useState<string | null>(null);
+  const [lastErrorRetryable, setLastErrorRetryable] = useState(false);
+  const activeReqTokenRef = useRef(0);
+  const activeAbortRef = useRef<AbortController | null>(null);
+  const inFlightRef = useRef(false);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      activeAbortRef.current?.abort();
+      activeAbortRef.current = null;
+    };
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => {
-      setToast((prev) => (prev === msg ? null : prev));
-    }, 3200);
+    setTimeout(() => setToast((prev) => (prev === msg ? null : prev)), 3000);
   }, []);
 
   const activeFile = useMemo(
@@ -174,93 +414,252 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
     [files, activeFileId]
   );
 
-  const isDirty = useMemo(
-    () => (activeFile ? draftContent !== activeFile.content : false),
-    [activeFile, draftContent]
+  const activeDraft = activeFile ? (draftsByFileId[activeFile.id] ?? activeFile.content) : "";
+  const isDirty = activeFile ? activeDraft !== activeFile.content : false;
+
+  const dirtyFileIds = useMemo(() => {
+    const s = new Set<number>();
+    for (const f of files) {
+      if (draftsByFileId[f.id] !== undefined && draftsByFileId[f.id] !== f.content) s.add(f.id);
+    }
+    return s;
+  }, [files, draftsByFileId]);
+
+  const activeModeConfig = useMemo(
+    () => modes.find((m) => m.mode === intelligenceMode) || FALLBACK_MODES[1],
+    [modes, intelligenceMode]
   );
 
-  const lineCount = useMemo(() => {
-    if (!activeFile) return 1;
-    return Math.max(1, draftContent.split("\n").length);
-  }, [activeFile, draftContent]);
+  const filteredProjects = useMemo(() => {
+    const q = projectSearch.trim().toLowerCase();
+    return projects.filter((p) => !q || p.name.toLowerCase().includes(q) || String(p.stack).toLowerCase().includes(q));
+  }, [projects, projectSearch]);
+
+  const filteredConversations = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    return conversations.filter(
+      (c) => !q || c.title.toLowerCase().includes(q) || (c.project_name || "").toLowerCase().includes(q)
+    );
+  }, [conversations, historySearch]);
+
+  const filteredFiles = useMemo(() => {
+    const q = fileSearch.trim().toLowerCase();
+    return files.filter((f) => !q || f.path.toLowerCase().includes(q));
+  }, [files, fileSearch]);
+
+  const fileTree = useMemo(() => buildFileTree(filteredFiles), [filteredFiles]);
+
+  // Persist UI preferences
+  useEffect(() => {
+    saveUiState({ otexIntelligenceMode: intelligenceMode });
+  }, [intelligenceMode]);
 
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, sending]);
+    saveUiState({ otexModel: selectedModel });
+  }, [selectedModel]);
 
   useEffect(() => {
-    if (!showProjectMenu) return;
-    const handleOutside = (e: MouseEvent) => {
-      if (projectMenuRef.current && !projectMenuRef.current.contains(e.target as Node)) {
-        setShowProjectMenu(false);
+    if (mainView === "chat") {
+      chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [messages.length, sending, streamedChars, mainView]);
+
+  // Progressive text reveal on freshly received assistant messages (visual polish over existing non-streaming JSON endpoint)
+  useEffect(() => {
+    if (streamingMsgId === null) return;
+    const target = messages.find((m) => m.id === streamingMsgId);
+    if (!target) {
+      setStreamingMsgId(null);
+      return;
+    }
+    const total = target.content.length;
+    if (streamedChars >= total) {
+      setStreamingMsgId(null);
+      return;
+    }
+    const step = Math.max(8, Math.ceil(total / 36));
+    const timer = window.setTimeout(() => {
+      setStreamedChars((prev) => Math.min(total, prev + step));
+    }, 18);
+    return () => window.clearTimeout(timer);
+  }, [streamingMsgId, streamedChars, messages]);
+
+  // Rotating subtle tool activity indicator while waiting
+  useEffect(() => {
+    if (!sending) return;
+    const phases = activeProjectId
+      ? ["Reading project context...", "Planning changes...", "Generating response..."]
+      : ["Analyzing request...", "Drafting architecture...", "Generating response..."];
+    let i = 0;
+    setActivityLabel(phases[0]);
+    const id = window.setInterval(() => {
+      i = (i + 1) % phases.length;
+      setActivityLabel(phases[i]);
+    }, 2400);
+    return () => window.clearInterval(id);
+  }, [sending, activeProjectId]);
+
+  // Auto-size composer textarea cleanly
+  useEffect(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 168)}px`;
+  }, [composer]);
+
+  // Close menus on outside click
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (showSidebarProjectMenu && sidebarProjMenuRef.current && !sidebarProjMenuRef.current.contains(target)) {
+        setShowSidebarProjectMenu(false);
+        setConfirmDeleteProj(false);
+      }
+      if (showComposerProjectMenu && composerProjMenuRef.current && !composerProjMenuRef.current.contains(target)) {
+        setShowComposerProjectMenu(false);
+      }
+      if (showMoreMenu && moreMenuRef.current && !moreMenuRef.current.contains(target)) {
+        setShowMoreMenu(false);
+      }
+      if (showModePopover && modePopoverRef.current && !modePopoverRef.current.contains(target)) {
+        setShowModePopover(false);
       }
     };
-    document.addEventListener("mousedown", handleOutside);
-    return () => document.removeEventListener("mousedown", handleOutside);
-  }, [showProjectMenu]);
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [showSidebarProjectMenu, showComposerProjectMenu, showMoreMenu, showModePopover]);
 
-  const loadChat = useCallback(async (projectId: number | null) => {
+  const refreshProjectMeta = useCallback(async (projectId: number) => {
+    try {
+      const [intelRes, snapRes] = await Promise.all([
+        api.otex.getProjectIntelligence(projectId),
+        api.otex.listSnapshots(projectId),
+      ]);
+      setIntelligence(intelRes.intelligence);
+      setSnapshots(snapRes.snapshots);
+    } catch {
+      // non-fatal
+    }
+  }, []);
+
+  const loadConversationMessages = useCallback(async (convId: number | null) => {
+    if (!convId) {
+      setMessages([]);
+      return;
+    }
     setLoadingMessages(true);
     try {
-      const res = await api.otex.listChatMessages(projectId);
+      const res = await api.otex.listConversationMessages(convId);
       setMessages(res.messages);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load chat history.");
+    } catch {
+      setMessages([]);
     } finally {
       setLoadingMessages(false);
     }
   }, []);
 
   const attachProject = useCallback(
-    async (projectId: number | null, loadHistory = true) => {
-      setActiveProjectId(projectId);
-      setShowProjectMenu(false);
+    async (projectId: number | null, syncToActiveConv = false) => {
       setConfirmDeleteProj(false);
-      if (projectId === null) {
+      saveUiState({ activeOtexProjectId: projectId });
+      if (!projectId) {
+        setActiveProjectId(null);
         setActiveProject(null);
         setFiles([]);
         setSelectedFileIds([]);
+        setOpenFileIds([]);
         setActiveFileId(null);
-        setDraftContent("");
-        if (loadHistory) await loadChat(null);
+        setDraftsByFileId({});
+        setIntelligence(null);
+        setSnapshots([]);
+        setShowDiff(false);
+        if (syncToActiveConv && activeConvId) {
+          void api.otex
+            .renameConversation(activeConvId, { project_id: null })
+            .then(({ conversation }) => {
+              setConversations((prev) => prev.map((c) => (c.id === conversation.id ? conversation : c)));
+            })
+            .catch(() => {});
+        }
         return;
       }
+
       try {
-        const data = await api.otex.getProject(projectId);
-        setActiveProject(data.project);
-        setFiles(data.files);
-        setSelectedFileIds(data.files.map((f) => f.id));
-        const first = data.files[0] || null;
-        setActiveFileId(first?.id ?? null);
-        setDraftContent(first?.content ?? "");
-        if (loadHistory) await loadChat(projectId);
+        const res = await api.otex.getProject(projectId);
+        setActiveProjectId(res.project.id);
+        setActiveProject(res.project);
+        setFiles(res.files);
+        setSelectedFileIds(res.files.map((f) => f.id));
+        setDraftsByFileId({});
+        setShowDiff(false);
+        const firstFile = res.files[0] || null;
+        setOpenFileIds(firstFile ? [firstFile.id] : []);
+        setActiveFileId(firstFile?.id ?? null);
+        void refreshProjectMeta(res.project.id);
+
+        if (syncToActiveConv && activeConvId) {
+          void api.otex
+            .renameConversation(activeConvId, { project_id: res.project.id })
+            .then(({ conversation }) => {
+              setConversations((prev) => prev.map((c) => (c.id === conversation.id ? conversation : c)));
+            })
+            .catch(() => {});
+        }
       } catch (err) {
         setError(err instanceof Error ? err.message : "Failed to load project.");
       }
     },
-    [loadChat]
+    [activeConvId, refreshProjectMeta]
   );
 
   const loadWorkspace = useCallback(async () => {
-    setStatusLoading(true);
     setError(null);
+    setStatusLoading(true);
     try {
       const st = await api.otex.getStatus();
       setStatus(st);
       if (!st.unlocked) return;
-      const list = await api.otex.listProjects();
-      setProjects(list.projects);
-      await loadChat(null);
+
+      const [projRes, convRes, modelRes] = await Promise.all([
+        api.otex.listProjects(),
+        api.otex.listConversations(),
+        api.otex.getModels().catch(() => null),
+      ]);
+      setProjects(projRes.projects);
+      setConversations(convRes.conversations);
+      if (modelRes) {
+        if (modelRes.modes?.length) setModes(modelRes.modes);
+        if (modelRes.models?.length) setModels(modelRes.models);
+      }
+
+      const savedProjId = loadUiState().activeOtexProjectId ?? null;
+      const validProj = savedProjId ? projRes.projects.find((p) => p.id === savedProjId) : projRes.projects[0];
+      if (validProj) {
+        await attachProject(validProj.id, false);
+      }
+
+      const savedConvId = loadUiState().activeOtexConversationId ?? null;
+      const validConv = savedConvId ? convRes.conversations.find((c) => c.id === savedConvId) : convRes.conversations[0];
+      if (validConv) {
+        setActiveConvId(validConv.id);
+        saveUiState({ activeOtexConversationId: validConv.id });
+        await loadConversationMessages(validConv.id);
+      } else {
+        setActiveConvId(null);
+        saveUiState({ activeOtexConversationId: null });
+        setMessages([]);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load OTEX Code.");
+      setError(err instanceof Error ? err.message : "Failed to initialize OTEX Code.");
     } finally {
       setStatusLoading(false);
     }
-  }, [loadChat]);
+  }, [attachProject, loadConversationMessages]);
 
   useEffect(() => {
     void loadWorkspace();
-  }, [loadWorkspace]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleRefreshAccess = async () => {
     setRefreshingStatus(true);
@@ -272,260 +671,163 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
     }
   };
 
-  const handleImportSelection = async (e: ChangeEvent<HTMLInputElement>, isFolder: boolean) => {
-    const rawList = Array.from(e.target.files || []);
-    e.target.value = "";
-    if (rawList.length === 0) return;
+  // File & editor actions
+  const openFile = useCallback((file: OtexProjectFile) => {
+    setOpenFileIds((prev) => (prev.includes(file.id) ? prev : [...prev, file.id]));
+    setActiveFileId(file.id);
+    setMainView("code");
+    setShowDiff(false);
+  }, []);
 
-    setShowProjectMenu(false);
-    setImporting(true);
-    setError(null);
-    try {
-      let inferredName = "Imported Project";
-      const payloadFiles: Array<{ path: string; content: string }> = [];
+  const openFileByPath = useCallback(
+    (filePath: string) => {
+      const found = files.find((f) => f.path === filePath);
+      if (found) openFile(found);
+      else showToast(`File not found: ${filePath}`);
+    },
+    [files, openFile, showToast]
+  );
 
-      for (const f of rawList) {
-        if (payloadFiles.length >= 90) break;
-        const rawRel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
-        const normalized = rawRel.replace(/\\/g, "/");
-        if (IGNORED_PATH_RE.test(normalized) || BINARY_EXT_RE.test(normalized)) continue;
-        if (f.size === 0 || f.size > 256 * 1024) continue;
-
-        let cleanPath = normalized;
-        if (isFolder && normalized.includes("/")) {
-          const parts = normalized.split("/");
-          inferredName = parts[0] || inferredName;
-          cleanPath = parts.slice(1).join("/");
-        }
-        if (!cleanPath) continue;
-        const content = await f.text();
-        if (content.includes("\0")) continue;
-        payloadFiles.push({ path: cleanPath, content });
-      }
-
-      if (payloadFiles.length === 0) {
-        setError("No readable code/text files found (skipping binaries, node_modules, and files > 256 KB).");
-        return;
-      }
-
-      if (!isFolder && rawList.length === 1) {
-        inferredName = rawList[0].name.replace(/\.[^.]+$/, "") || "Imported File";
-      } else if (!isFolder) {
-        inferredName = `${rawList.length} Imported Files`;
-      }
-
-      // If user already has a project open and picked single/multiple files (not a folder), merge them into it
-      if (!isFolder && activeProjectId) {
-        let lastFile: OtexProjectFile | null = null;
-        for (const item of payloadFiles) {
-          const saved = await api.otex.saveFile(activeProjectId, item.path, item.content);
-          lastFile = saved.file;
-          setFiles((prev) => {
-            const exists = prev.some((p) => p.id === saved.file.id);
-            const next = exists
-              ? prev.map((p) => (p.id === saved.file.id ? saved.file : p))
-              : [...prev, saved.file];
-            return next.sort((a, b) => a.path.localeCompare(b.path));
-          });
-          setSelectedFileIds((prev) => (prev.includes(saved.file.id) ? prev : [...prev, saved.file.id]));
-        }
-        if (lastFile) {
-          setActiveFileId(lastFile.id);
-          setDraftContent(lastFile.content);
-        }
-        showToast(`Added ${payloadFiles.length} file(s) to ${activeProject?.name || "project"}.`);
-        return;
-      }
-
-      const imported = await api.otex.importProject({
-        name: inferredName,
-        description: `Imported ${payloadFiles.length} file(s) from device.`,
-        files: payloadFiles,
-      });
-      const list = await api.otex.listProjects();
-      setProjects(list.projects);
-      setActiveProjectId(imported.project.id);
-      setActiveProject(imported.project);
-      setFiles(imported.files);
-      setSelectedFileIds(imported.files.map((f) => f.id));
-      setActiveFileId(imported.files[0]?.id ?? null);
-      setDraftContent(imported.files[0]?.content ?? "");
-      await loadChat(imported.project.id);
-      showToast(`Loaded "${imported.project.name}" (${imported.files.length} files). OTEX Code knows everything inside.`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to import project files.");
-    } finally {
-      setImporting(false);
-    }
+  const closeFileTab = (fileId: number) => {
+    setOpenFileIds((prev) => {
+      const next = prev.filter((id) => id !== fileId);
+      if (activeFileId === fileId) setActiveFileId(next[next.length - 1] ?? null);
+      return next;
+    });
   };
 
-  const handleSend = async (customText?: string) => {
-    const text = (customText ?? composer).trim();
-    if (!text || sending) return;
-    setSending(true);
-    setError(null);
-    if (!customText) setComposer("");
+  const triggerEditorSearch = () => {
+    const cmContent = editorHostRef.current?.querySelector(".cm-content") as HTMLElement | null;
+    if (!cmContent) return;
+    cmContent.focus();
+    const isMac = /mac/i.test(navigator.platform || "");
+    cmContent.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "f",
+        code: "KeyF",
+        ctrlKey: !isMac,
+        metaKey: isMac,
+        bubbles: true,
+        cancelable: true,
+      })
+    );
+  };
 
-    // Save dirty file draft first so OTEX sees the exact latest code
-    if (activeProjectId && activeFile && isDirty) {
+  const handleSaveFile = useCallback(
+    async (targetPath?: string) => {
+      if (!activeProjectId || !activeFile) return;
+      const savePath = (targetPath || activeFile.path).trim();
+      if (!savePath) return;
+      setSavingFile(true);
+      setError(null);
       try {
-        const saved = await api.otex.saveFile(activeProjectId, activeFile.path, draftContent);
-        setFiles((prev) => prev.map((f) => (f.id === saved.file.id ? saved.file : f)));
-      } catch {
-        // Proceed with stored version if autosave fails
-      }
-    }
-
-    const optimisticUser: OtexChatMessage = {
-      id: -Date.now(),
-      project_id: activeProjectId,
-      role: "user",
-      content: text,
-      meta: activeProject
-        ? {
-            project_name: activeProject.name,
-            targeted_files: files
-              .filter((f) => selectedFileIds.includes(f.id))
-              .map((f) => f.path)
-              .slice(0, 20),
-          }
-        : {},
-      created_at: new Date().toISOString(),
-    };
-    setMessages((prev) => [...prev, optimisticUser]);
-
-    try {
-      const res = await api.otex.sendChat({
-        message: text,
-        project_id: activeProjectId,
-        file_ids: activeProjectId ? selectedFileIds : [],
-      });
-      setMessages((prev) => [
-        ...prev.filter((m) => m.id !== optimisticUser.id),
-        res.user_message,
-        res.assistant_message,
-      ]);
-
-      // If OTEX built a brand-new project from chat, refresh project list and attach it!
-      if (res.created_project) {
-        const list = await api.otex.listProjects();
-        setProjects(list.projects);
-        setActiveProjectId(res.created_project.id);
-        setActiveProject(res.created_project);
-        const createdFiles = res.created_files || [];
-        setFiles(createdFiles);
-        setSelectedFileIds(createdFiles.map((f) => f.id));
-        setActiveFileId(createdFiles[0]?.id ?? null);
-        setDraftContent(createdFiles[0]?.content ?? "");
-        showToast(`Created project "${res.created_project.name}" (${createdFiles.length} files).`);
-      }
-    } catch (err) {
-      setMessages((prev) => prev.filter((m) => m.id !== optimisticUser.id));
-      setError(err instanceof Error ? err.message : "OTEX Code request failed.");
-    } finally {
-      setSending(false);
-    }
-  };
-
-  const handleComposerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      void handleSend();
-    }
-  };
-
-  const handleClearChat = async () => {
-    try {
-      await api.otex.clearChatMessages(activeProjectId);
-      setMessages([]);
-      showToast("Chat cleared.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to clear chat.");
-    }
-  };
-
-  const handleApplyPatch = async (patch: OtexFilePatch, key: string, targetProjectId?: number) => {
-    const pid = targetProjectId ?? activeProjectId;
-    if (!pid) {
-      setError("Select or create a project first to apply changes.");
-      return;
-    }
-    setApplyingKey(key);
-    setError(null);
-    try {
-      const saved = await api.otex.saveFile(pid, patch.path, patch.content);
-      if (pid === activeProjectId) {
+        const res = await api.otex.saveFile(activeProjectId, savePath, activeDraft, "Manual save");
         setFiles((prev) => {
-          const exists = prev.some((f) => f.id === saved.file.id);
-          const next = exists ? prev.map((f) => (f.id === saved.file.id ? saved.file : f)) : [...prev, saved.file];
+          const exists = prev.some((f) => f.id === res.file.id);
+          const next = exists ? prev.map((f) => (f.id === res.file.id ? res.file : f)) : [...prev, res.file];
           return next.sort((a, b) => a.path.localeCompare(b.path));
         });
-        setSelectedFileIds((prev) => (prev.includes(saved.file.id) ? prev : [...prev, saved.file.id]));
-        setActiveFileId(saved.file.id);
-        setDraftContent(saved.file.content);
+        setDraftsByFileId((prev) => {
+          const next = { ...prev };
+          delete next[activeFile.id];
+          delete next[res.file.id];
+          return next;
+        });
+        setOpenFileIds((prev) => (prev.includes(res.file.id) ? prev : [...prev, res.file.id]));
+        setActiveFileId(res.file.id);
+        setShowSaveAs(false);
+        setSaveAsPath("");
+        void refreshProjectMeta(activeProjectId);
+        showToast(`Saved ${res.file.path}`);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Failed to save file.");
+      } finally {
+        setSavingFile(false);
       }
-      showToast(`Applied ${patch.path}`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to apply file.");
-    } finally {
-      setApplyingKey(null);
-    }
-  };
-
-  const handleApplyFindingFix = async (finding: OtexAuditFinding, key: string) => {
-    if (!activeProjectId || !finding.patched_code) return;
-    setApplyingKey(key);
-    setError(null);
-    try {
-      const saved = await api.otex.saveFile(activeProjectId, finding.file_path, finding.patched_code);
-      setFiles((prev) => {
-        const exists = prev.some((f) => f.id === saved.file.id);
-        const next = exists ? prev.map((f) => (f.id === saved.file.id ? saved.file : f)) : [...prev, saved.file];
-        return next.sort((a, b) => a.path.localeCompare(b.path));
-      });
-      setActiveFileId(saved.file.id);
-      setDraftContent(saved.file.content);
-      showToast(`Security fix applied to ${finding.file_path}`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to apply security fix.");
-    } finally {
-      setApplyingKey(null);
-    }
-  };
-
-  const handleSaveActiveFile = async () => {
-    if (!activeProjectId || !activeFile) return;
-    setSavingFile(true);
-    setError(null);
-    try {
-      const saved = await api.otex.saveFile(activeProjectId, activeFile.path, draftContent);
-      setFiles((prev) => prev.map((f) => (f.id === saved.file.id ? saved.file : f)));
-      showToast(`Saved ${saved.file.path}`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save file.");
-    } finally {
-      setSavingFile(false);
-    }
-  };
+    },
+    [activeProjectId, activeFile, activeDraft, refreshProjectMeta, showToast]
+  );
 
   const handleCreateFile = async () => {
     if (!activeProjectId || !newFilePath.trim()) return;
     setError(null);
     try {
-      const saved = await api.otex.saveFile(activeProjectId, newFilePath.trim(), "");
+      const res = await api.otex.saveFile(activeProjectId, newFilePath.trim(), "", "File created");
       setFiles((prev) => {
-        const exists = prev.some((f) => f.id === saved.file.id);
-        const next = exists ? prev.map((f) => (f.id === saved.file.id ? saved.file : f)) : [...prev, saved.file];
+        const exists = prev.some((f) => f.id === res.file.id);
+        const next = exists ? prev.map((f) => (f.id === res.file.id ? res.file : f)) : [...prev, res.file];
         return next.sort((a, b) => a.path.localeCompare(b.path));
       });
-      setSelectedFileIds((prev) => (prev.includes(saved.file.id) ? prev : [...prev, saved.file.id]));
-      setActiveFileId(saved.file.id);
-      setDraftContent("");
+      setSelectedFileIds((prev) => (prev.includes(res.file.id) ? prev : [...prev, res.file.id]));
+      openFile(res.file);
       setNewFilePath("");
       setShowNewFile(false);
-      showToast(`Created ${saved.file.path}`);
+      void refreshProjectMeta(activeProjectId);
+      showToast(`Created ${res.file.path}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create file.");
+    }
+  };
+
+  const handleCreateFolder = async () => {
+    const clean = newFolderPath.trim().replace(/^\/+|\/+$/g, "");
+    if (!clean) return;
+    if (!activeProjectId) {
+      // No project open: create a new project named after the folder
+      setCreatingProj(true);
+      try {
+        const res = await api.otex.createProject({ name: clean, stack: "web", include_starter: false });
+        const list = await api.otex.listProjects();
+        setProjects(list.projects);
+        await attachProject(res.project.id, true);
+        setNewFolderPath("");
+        setShowNewFolder(false);
+        showToast(`Created workspace "${res.project.name}"`);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Failed to create folder.");
+      } finally {
+        setCreatingProj(false);
+      }
+      return;
+    }
+    setError(null);
+    try {
+      const keepPath = `${clean}/.gitkeep`;
+      const res = await api.otex.saveFile(activeProjectId, keepPath, "", "Folder created");
+      setFiles((prev) => {
+        const exists = prev.some((f) => f.id === res.file.id);
+        const next = exists ? prev.map((f) => (f.id === res.file.id ? res.file : f)) : [...prev, res.file];
+        return next.sort((a, b) => a.path.localeCompare(b.path));
+      });
+      setCollapsedDirs((prev) => {
+        const next = new Set(prev);
+        next.delete(clean);
+        return next;
+      });
+      setNewFolderPath("");
+      setShowNewFolder(false);
+      void refreshProjectMeta(activeProjectId);
+      showToast(`Created folder ${clean}/`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create folder.");
+    }
+  };
+
+  const handleRenameFile = async (file: OtexProjectFile) => {
+    if (!activeProjectId || !renamingFilePath.trim() || renamingFilePath.trim() === file.path) {
+      setRenamingFileId(null);
+      return;
+    }
+    try {
+      const res = await api.otex.renameFile(activeProjectId, file.id, renamingFilePath.trim());
+      setFiles((prev) =>
+        prev.map((f) => (f.id === file.id ? res.file : f)).sort((a, b) => a.path.localeCompare(b.path))
+      );
+      setRenamingFileId(null);
+      void refreshProjectMeta(activeProjectId);
+      showToast(`Renamed to ${res.file.path}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to rename file.");
     }
   };
 
@@ -533,17 +835,92 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
     if (!activeProjectId) return;
     try {
       await api.otex.deleteFile(activeProjectId, file.id);
-      const remaining = files.filter((f) => f.id !== file.id);
-      setFiles(remaining);
+      setFiles((prev) => prev.filter((f) => f.id !== file.id));
       setSelectedFileIds((prev) => prev.filter((id) => id !== file.id));
-      if (activeFileId === file.id) {
-        const next = remaining[0] || null;
-        setActiveFileId(next?.id ?? null);
-        setDraftContent(next?.content ?? "");
-      }
+      closeFileTab(file.id);
+      void refreshProjectMeta(activeProjectId);
       showToast(`Deleted ${file.path}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to delete file.");
+    }
+  };
+
+  const handleRestoreSnapshot = async (snapshotId: number) => {
+    if (!activeProjectId) return;
+    try {
+      const res = await api.otex.restoreSnapshot(activeProjectId, snapshotId);
+      setFiles((prev) => {
+        const exists = prev.some((f) => f.id === res.file.id);
+        const next = exists ? prev.map((f) => (f.id === res.file.id ? res.file : f)) : [...prev, res.file];
+        return next.sort((a, b) => a.path.localeCompare(b.path));
+      });
+      setDraftsByFileId((prev) => {
+        const next = { ...prev };
+        delete next[res.file.id];
+        return next;
+      });
+      openFile(res.file);
+      void refreshProjectMeta(activeProjectId);
+      showToast(`Restored ${res.file.path}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to restore snapshot.");
+    }
+  };
+
+  // Project CRUD & imports
+  const handleCreateProject = async () => {
+    if (!newProjName.trim() || creatingProj) return;
+    setCreatingProj(true);
+    setError(null);
+    try {
+      const res = await api.otex.createProject({
+        name: newProjName.trim(),
+        stack: newProjStack,
+        include_starter: newProjIncludeStarter,
+      });
+      const list = await api.otex.listProjects();
+      setProjects(list.projects);
+      await attachProject(res.project.id, true);
+      setShowNewProjModal(false);
+      setNewProjName("");
+      setShowSidebarProjectMenu(false);
+      setShowComposerProjectMenu(false);
+      setExportReadyProject({ id: res.project.id, name: res.project.name });
+      showToast(`Created "${res.project.name}" — ready to export.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create project.");
+    } finally {
+      setCreatingProj(false);
+    }
+  };
+
+  const handleTogglePinProject = async (proj: OtexProject) => {
+    try {
+      const nextPinned = !Boolean(proj.is_pinned);
+      await api.otex.updateProject(proj.id, { is_pinned: nextPinned });
+      const list = await api.otex.listProjects();
+      setProjects(list.projects);
+      if (activeProject?.id === proj.id) {
+        setActiveProject((prev) => (prev ? { ...prev, is_pinned: nextPinned } : prev));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update project.");
+    }
+  };
+
+  const handleRenameProject = async (projId: number) => {
+    if (!editingProjName.trim()) {
+      setEditingProjId(null);
+      return;
+    }
+    try {
+      const res = await api.otex.updateProject(projId, { name: editingProjName.trim() });
+      setProjects((prev) => prev.map((p) => (p.id === projId ? { ...p, name: res.project.name } : p)));
+      if (activeProject?.id === projId) setActiveProject((prev) => (prev ? { ...prev, name: res.project.name } : prev));
+      setEditingProjId(null);
+      showToast(`Renamed to "${res.project.name}"`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to rename project.");
     }
   };
 
@@ -553,26 +930,531 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
       await api.otex.deleteProject(activeProjectId);
       const list = await api.otex.listProjects();
       setProjects(list.projects);
-      await attachProject(null, true);
-      setShowDrawer(false);
+      await attachProject(list.projects[0]?.id ?? null, true);
+      setShowSidebarProjectMenu(false);
+      setShowComposerProjectMenu(false);
       showToast("Project deleted.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to delete project.");
     }
   };
 
-  const handleInspectPath = (filePath: string) => {
-    const found = files.find((f) => f.path === filePath);
-    if (found) {
-      setActiveFileId(found.id);
-      setDraftContent(found.content);
+  const handleOpenFolder = async () => {
+    setShowSidebarProjectMenu(false);
+    setShowComposerProjectMenu(false);
+    setError(null);
+    setFolderImportError(null);
+    setFolderImportProgress(0);
+    setFolderImportLabel("");
+
+    if (window.otenDesktop?.openProjectFolder) {
+      try {
+        const picked = await window.otenDesktop.openProjectFolder();
+        if (picked.canceled) return;
+        const normalizedFiles = picked.files.map((f) => ({
+          path: f.path,
+          content: f.content,
+          sizeBytes: typeof f.sizeBytes === "number" ? f.sizeBytes : new Blob([f.content]).size,
+        }));
+        const totalBytes =
+          typeof picked.totalBytes === "number"
+            ? picked.totalBytes
+            : normalizedFiles.reduce((sum, f) => sum + f.sizeBytes, 0);
+        setPendingFolderImport({
+          source: "electron",
+          name: picked.name,
+          localPath: picked.localPath,
+          files: normalizedFiles,
+          totalBytes,
+          skipped: picked.skipped ?? createEmptySkipped(),
+        });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Failed to open local folder.");
+      }
+      return;
     }
-    setShowDrawer(true);
+
+    try {
+      const result = await pickFolderWithBrowserPicker();
+      if (result.status === "canceled") return;
+      if (result.status === "ok") {
+        setPendingFolderImport(result.data);
+        return;
+      }
+    } catch {
+      // Fall back cleanly to webkitdirectory file input below
+    }
+    folderInputRef.current?.click();
+  };
+
+  const handleConfirmFolderImport = async (projectName: string) => {
+    if (!pendingFolderImport || pendingFolderImport.files.length === 0 || importing) return;
+    setImporting(true);
+    setFolderImportError(null);
+    setFolderImportProgress(12);
+    setFolderImportLabel(`Preparing ${pendingFolderImport.files.length} files...`);
+    try {
+      const payloadFiles = pendingFolderImport.files.map((f) => ({
+        path: f.path,
+        content: f.content,
+      }));
+      setFolderImportProgress(42);
+      setFolderImportLabel(
+        pendingFolderImport.source === "electron"
+          ? `Importing "${projectName}"...`
+          : `Uploading ${payloadFiles.length} files to workspace...`
+      );
+      const imported = await api.otex.importProject({
+        name: projectName,
+        files: payloadFiles,
+      });
+      if (pendingFolderImport.localPath) {
+        setFolderImportProgress(72);
+        setFolderImportLabel("Linking local folder path...");
+        try {
+          await api.otex.updateProject(imported.project.id, { local_path: pendingFolderImport.localPath });
+        } catch {
+          // Non-fatal: workspace import succeeded
+        }
+      }
+      setFolderImportProgress(88);
+      setFolderImportLabel("Opening project workspace...");
+      const list = await api.otex.listProjects();
+      setProjects(list.projects);
+      await attachProject(imported.project.id, true);
+      setFolderImportProgress(100);
+      setPendingFolderImport(null);
+      setFolderImportLabel("");
+      showToast(`Imported "${projectName}" (${imported.files.length} files).`);
+    } catch (err) {
+      setFolderImportError(err instanceof Error ? err.message : "Failed to import folder.");
+      setFolderImportProgress(0);
+      setFolderImportLabel("");
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleImportSelection = async (e: ChangeEvent<HTMLInputElement>, isFolder: boolean) => {
+    const fileList = e.target.files;
+    e.target.value = "";
+    if (!fileList || fileList.length === 0) return;
+    setError(null);
+
+    if (isFolder) {
+      try {
+        const scanned = await scanBrowserDirectoryInput(fileList);
+        setFolderImportError(null);
+        setFolderImportProgress(0);
+        setFolderImportLabel("");
+        setPendingFolderImport(scanned);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Failed to read selected folder.");
+      }
+      return;
+    }
+
+    setImporting(true);
+    try {
+      const entries: Array<{ path: string; content: string }> = [];
+      let skippedSensitive = 0;
+      let totalBytes = 0;
+
+      for (const file of Array.from(fileList)) {
+        if (entries.length >= OTEX_MAX_IMPORT_FILES) break;
+        const cleanPath = sanitizeRelativeImportPath(file.name);
+        if (!cleanPath) continue;
+        if (isSensitiveOtexPath(cleanPath)) {
+          skippedSensitive += 1;
+          continue;
+        }
+        if (hasIgnoredDirSegment(cleanPath) || isBinaryOtexPath(cleanPath)) continue;
+        if (file.size === 0 || file.size > OTEX_MAX_IMPORT_FILE_BYTES) continue;
+        if (totalBytes + file.size > OTEX_MAX_IMPORT_TOTAL_BYTES) continue;
+        const content = await file.text();
+        if (content.includes("\0")) continue;
+        entries.push({ path: cleanPath, content });
+        totalBytes += file.size;
+      }
+
+      if (entries.length === 0) {
+        setError(
+          skippedSensitive > 0
+            ? "Skipped sensitive files (.env, secrets, or keys). No eligible source files remained."
+            : "No readable code/text files found in selection (max 100 files, 256 KB each)."
+        );
+        return;
+      }
+      // If attaching single/multiple files while a project is open, merge into active project
+      if (activeProjectId) {
+        for (const item of entries) {
+          await api.otex.saveFile(activeProjectId, item.path, item.content, "Attached file");
+        }
+        const refreshed = await api.otex.getProject(activeProjectId);
+        setFiles(refreshed.files);
+        setSelectedFileIds(refreshed.files.map((f) => f.id));
+        void refreshProjectMeta(activeProjectId);
+        showToast(
+          `Attached ${entries.length} file${entries.length === 1 ? "" : "s"} to ${activeProject?.name || "project"}${
+            skippedSensitive > 0 ? ` (${skippedSensitive} sensitive skipped)` : ""
+          }.`
+        );
+        return;
+      }
+      const imported = await api.otex.importProject({ name: "Imported Files", files: entries });
+      const list = await api.otex.listProjects();
+      setProjects(list.projects);
+      await attachProject(imported.project.id, true);
+      showToast(`Imported ${imported.files.length} file${imported.files.length === 1 ? "" : "s"}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Import failed.");
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleImportZip = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setImporting(true);
+    setError(null);
+    try {
+      const b64 = await readFileAsBase64(file);
+      const res = await api.otex.inspectZip({
+        content_base64: b64,
+        import_as_project: true,
+        name: file.name.replace(/\.zip$/i, ""),
+      });
+      if (res.project && res.files) {
+        const list = await api.otex.listProjects();
+        setProjects(list.projects);
+        await attachProject(res.project.id, true);
+        showToast(`Imported "${res.project.name}" (${res.files.length} files from ZIP).`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "ZIP import failed.");
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleDownloadProjectZip = () => {
+    if (!activeProject) return;
+    setShowMoreMenu(false);
+    setShowExportModal(true);
+  };
+
+  // Conversations CRUD
+  const handleSelectConversation = async (conv: OtexConversation) => {
+    setActiveConvId(conv.id);
+    saveUiState({ activeOtexConversationId: conv.id });
+    setEditingConvId(null);
+    setMainView("chat");
+    setStreamingMsgId(null);
+    await loadConversationMessages(conv.id);
+    if (conv.project_id && conv.project_id !== activeProjectId && projects.some((p) => p.id === conv.project_id)) {
+      await attachProject(conv.project_id, false);
+    }
+  };
+
+  const handleNewConversation = async () => {
+    try {
+      const res = await api.otex.createConversation({ title: "New Coding Chat", project_id: activeProjectId });
+      setConversations((prev) => [res.conversation, ...prev]);
+      setActiveConvId(res.conversation.id);
+      saveUiState({ activeOtexConversationId: res.conversation.id });
+      setMessages([]);
+      setStreamingMsgId(null);
+      setConfirmClearHistory(false);
+      setMainView("chat");
+      composerRef.current?.focus();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create chat.");
+    }
+  };
+
+  const handleRenameConversation = async (convId: number) => {
+    if (!editingTitle.trim()) {
+      setEditingConvId(null);
+      return;
+    }
+    try {
+      const res = await api.otex.renameConversation(convId, { title: editingTitle.trim() });
+      setConversations((prev) => prev.map((c) => (c.id === convId ? res.conversation : c)));
+      setEditingConvId(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to rename chat.");
+    }
+  };
+
+  const handleDeleteConversation = async (convId: number) => {
+    try {
+      await api.otex.deleteConversation(convId);
+      const remaining = conversations.filter((c) => c.id !== convId);
+      setConversations(remaining);
+      if (activeConvId === convId) {
+        const next = remaining[0] || null;
+        setActiveConvId(next?.id ?? null);
+        saveUiState({ activeOtexConversationId: next?.id ?? null });
+        await loadConversationMessages(next?.id ?? null);
+      }
+      showToast("Chat deleted.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete chat.");
+    }
+  };
+
+  const handleClearAllConversations = async () => {
+    setClearingHistory(true);
+    try {
+      await api.otex.clearAllConversations();
+      setConversations([]);
+      setActiveConvId(null);
+      saveUiState({ activeOtexConversationId: null });
+      setMessages([]);
+      setConfirmClearHistory(false);
+      showToast("Chat history cleared.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to clear history.");
+    } finally {
+      setClearingHistory(false);
+    }
+  };
+
+  // AI Agent Chat (preserves full existing backend agent & routing)
+  const handleSend = async (promptOverride?: string) => {
+    const text = (promptOverride ?? composer).trim();
+    if (!text || sending || inFlightRef.current) return;
+    if (/^\/(clear|cls)$/i.test(text)) {
+      if (!promptOverride) setComposer("");
+      setError(null);
+      setLastFailedPrompt(null);
+      setLastErrorRetryable(false);
+      if (activeConvId) {
+        try {
+          await api.otex.deleteConversation(activeConvId);
+          setConversations((prev) => prev.filter((c) => c.id !== activeConvId));
+        } catch (err) {
+          setError(err instanceof Error ? err.message : "Failed to clear chat.");
+          return;
+        }
+      }
+      setActiveConvId(null);
+      saveUiState({ activeOtexConversationId: null });
+      setMessages([]);
+      setStreamingMsgId(null);
+      setStreamedChars(0);
+      showToast("Chat cleared.");
+      return;
+    }
+
+    const reqToken = ++activeReqTokenRef.current;
+    const abortController = new AbortController();
+    activeAbortRef.current?.abort();
+    activeAbortRef.current = abortController;
+    inFlightRef.current = true;
+
+    const requestId =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `otex-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
+    setSending(true);
+    setError(null);
+    setLastFailedPrompt(null);
+    setLastErrorRetryable(false);
+    if (!promptOverride) setComposer("");
+    setMainView("chat");
+    try {
+      const res = await api.otex.sendChat(
+        {
+          message: text,
+          project_id: activeProjectId,
+          conversation_id: activeConvId,
+          file_ids: selectedFileIds,
+          intelligence_mode: intelligenceMode,
+          model: selectedModel,
+          auto_apply: autoApply,
+          request_id: requestId,
+        },
+        { signal: abortController.signal }
+      );
+
+      if (activeReqTokenRef.current !== reqToken) return;
+
+      if (res.conversation) {
+        const conv = res.conversation;
+        setActiveConvId(conv.id);
+        saveUiState({ activeOtexConversationId: conv.id });
+        setConversations((prev) => [conv, ...prev.filter((c) => c.id !== conv.id)]);
+      }
+
+      setMessages((prev) => {
+        const next = prev.filter((m) => m.id !== res.user_message.id && m.id !== res.assistant_message.id);
+        return [...next, res.user_message, res.assistant_message];
+      });
+      if (res.assistant_message.content.length > 260) {
+        setStreamingMsgId(res.assistant_message.id);
+        setStreamedChars(Math.min(60, res.assistant_message.content.length));
+      } else {
+        setStreamingMsgId(null);
+        setStreamedChars(res.assistant_message.content.length);
+      }
+
+      if (res.created_project && res.created_files) {
+        const list = await api.otex.listProjects();
+        setProjects(list.projects);
+        setActiveProjectId(res.created_project.id);
+        setActiveProject(res.created_project);
+        saveUiState({ activeOtexProjectId: res.created_project.id });
+        setFiles(res.created_files);
+        setSelectedFileIds(res.created_files.map((f) => f.id));
+        const first = res.created_files[0];
+        if (first) {
+          setOpenFileIds([first.id]);
+          setActiveFileId(first.id);
+        }
+        setDraftsByFileId({});
+        void refreshProjectMeta(res.created_project.id);
+        setExportReadyProject({ id: res.created_project.id, name: res.created_project.name });
+        showToast(`Created "${res.created_project.name}" — ready to export.`);
+      } else if (res.updated_project_files && activeProjectId) {
+        setFiles(res.updated_project_files);
+        setSelectedFileIds(res.updated_project_files.map((f) => f.id));
+        void refreshProjectMeta(activeProjectId);
+        showToast("Applied edits (previous versions backed up in Snapshots).");
+      }
+    } catch (err) {
+      if (activeReqTokenRef.current !== reqToken || abortController.signal.aborted) return;
+      if (err instanceof DOMException && err.name === "AbortError") return;
+
+      const typedErr = err as Error & {
+        errorKind?: string;
+        retryable?: boolean;
+        conversation?: OtexConversation | null;
+        userMessage?: OtexChatMessage;
+      };
+      if (typedErr.errorKind === "aborted") return;
+
+      // Preserve conversation & user message context when server recorded the prompt before failing
+      if (typedErr.conversation) {
+        const conv = typedErr.conversation;
+        setActiveConvId(conv.id);
+        saveUiState({ activeOtexConversationId: conv.id });
+        setConversations((prev) => [conv, ...prev.filter((c) => c.id !== conv.id)]);
+      }
+      if (typedErr.userMessage) {
+        const userMsg = typedErr.userMessage;
+        setMessages((prev) => (prev.some((m) => m.id === userMsg.id) ? prev : [...prev, userMsg]));
+      }
+
+      setError(typedErr instanceof Error ? typedErr.message : "Agent request failed. Please click Retry.");
+      setLastFailedPrompt(text);
+      setLastErrorRetryable(typedErr.retryable !== false);
+      if (!promptOverride) setComposer((prev) => prev || text);
+    } finally {
+      if (activeAbortRef.current === abortController) {
+        activeAbortRef.current = null;
+      }
+      if (activeReqTokenRef.current === reqToken) {
+        inFlightRef.current = false;
+        setSending(false);
+      }
+    }
+  };
+
+  const handleStop = () => {
+    activeReqTokenRef.current += 1;
+    inFlightRef.current = false;
+    activeAbortRef.current?.abort();
+    activeAbortRef.current = null;
+    setSending(false);
+    setStreamingMsgId(null);
+    showToast("Stopped waiting for response.");
+  };
+
+  const handleApplyPatch = async (patch: OtexFilePatch, key: string) => {
+    if (!activeProjectId) {
+      setError("Select a project first to apply file edits.");
+      return;
+    }
+    setApplyingKey(key);
+    try {
+      const saved = await api.otex.saveFile(
+        activeProjectId,
+        patch.path,
+        patch.content,
+        `AI patch: ${patch.reason || patch.path}`
+      );
+      setFiles((prev) => {
+        const exists = prev.some((f) => f.id === saved.file.id);
+        const next = exists ? prev.map((f) => (f.id === saved.file.id ? saved.file : f)) : [...prev, saved.file];
+        return next.sort((a, b) => a.path.localeCompare(b.path));
+      });
+      setDraftsByFileId((prev) => {
+        const next = { ...prev };
+        delete next[saved.file.id];
+        return next;
+      });
+      setSelectedFileIds((prev) => (prev.includes(saved.file.id) ? prev : [...prev, saved.file.id]));
+      void refreshProjectMeta(activeProjectId);
+      setDismissedPatchKeys((prev) => new Set(prev).add(key));
+      showToast(`Applied changes to ${saved.file.path}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to apply patch.");
+    } finally {
+      setApplyingKey(null);
+    }
+  };
+
+  const handleApplyFindingFix = async (finding: OtexAuditFinding, key: string) => {
+    if (!activeProjectId) return;
+    setApplyingKey(key);
+    try {
+      const saved = await api.otex.saveFile(
+        activeProjectId,
+        finding.file_path,
+        finding.patched_code,
+        `Security fix: ${finding.title}`
+      );
+      setFiles((prev) =>
+        prev.map((f) => (f.id === saved.file.id ? saved.file : f)).sort((a, b) => a.path.localeCompare(b.path))
+      );
+      openFile(saved.file);
+      void refreshProjectMeta(activeProjectId);
+      showToast(`Applied fix to ${finding.file_path}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to apply security fix.");
+    } finally {
+      setApplyingKey(null);
+    }
+  };
+
+  const handleRunProposedCommand = (cmd: string) => {
+    setTerminalOpen(true);
+    setQueuedTerminalCmd(cmd);
+  };
+
+  const handleAppliedTemplate = async (project: OtexProject, tplFiles: OtexProjectFile[]) => {
+    const list = await api.otex.listProjects();
+    setProjects(list.projects);
+    setActiveProjectId(project.id);
+    setActiveProject(project);
+    saveUiState({ activeOtexProjectId: project.id });
+    setFiles(tplFiles);
+    setSelectedFileIds(tplFiles.map((f) => f.id));
+    setDraftsByFileId({});
+    const first = tplFiles.find((f) => f.path.endsWith("index.html")) || tplFiles[0];
+    setOpenFileIds(first ? [first.id] : []);
+    setActiveFileId(first?.id ?? null);
+    void refreshProjectMeta(project.id);
+    setMainView(tplFiles.some((f) => f.path.toLowerCase().endsWith(".html")) ? "preview" : "code");
   };
 
   const handleDownloadActiveFile = () => {
     if (!activeFile) return;
-    const blob = new Blob([draftContent], { type: "text/plain;charset=utf-8" });
+    const blob = new Blob([activeDraft], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -583,10 +1465,17 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
+  const toggleDir = (dirPath: string) => {
+    setCollapsedDirs((prev) => {
+      const next = new Set(prev);
+      if (next.has(dirPath)) next.delete(dirPath);
+      else next.add(dirPath);
+      return next;
+    });
+  };
+
   const toggleFileSelected = (fileId: number) => {
-    setSelectedFileIds((prev) =>
-      prev.includes(fileId) ? prev.filter((id) => id !== fileId) : [...prev, fileId]
-    );
+    setSelectedFileIds((prev) => (prev.includes(fileId) ? prev.filter((id) => id !== fileId) : [...prev, fileId]));
   };
 
   const folderInputProps = {
@@ -594,10 +1483,251 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
     directory: "",
   } as unknown as InputHTMLAttributes<HTMLInputElement>;
 
+  const renderProjectDropdownContent = (closeMenu: () => void) => (
+    <div className="w-72 rounded-xl border border-[var(--j-border-strong)] bg-[var(--j-surface)] shadow-xl overflow-hidden">
+      <div className="px-2.5 py-2 border-b border-[var(--j-border)] flex items-center gap-1.5">
+        <Search className="w-3.5 h-3.5 text-[var(--j-text-faint)] shrink-0" />
+        <input
+          type="text"
+          value={projectSearch}
+          onChange={(e) => setProjectSearch(e.target.value)}
+          placeholder="Search projects..."
+          className="flex-1 bg-transparent text-xs text-[var(--j-text)] placeholder-[var(--j-text-faint)] focus:outline-none"
+        />
+      </div>
+      <div className="p-1.5 border-b border-[var(--j-border)] grid grid-cols-2 gap-1 text-[11px]">
+        <button
+          type="button"
+          onClick={() => {
+            closeMenu();
+            setShowNewProjModal(true);
+          }}
+          className="h-7 px-2 rounded-md bg-[var(--j-accent)] text-[var(--j-accent-fg)] font-medium inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+        >
+          <Plus className="w-3 h-3" />
+          <span>New Project</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => void handleOpenFolder()}
+          className="h-7 px-2 rounded-md border border-[var(--j-border)] hover:bg-[var(--j-surface-hover)] text-[var(--j-text)] inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+        >
+          <FolderOpen className="w-3 h-3" />
+          <span>Open Folder</span>
+        </button>
+      </div>
+      <div className="max-h-56 overflow-y-auto divide-y divide-[var(--j-border)]">
+        {filteredProjects.length === 0 ? (
+          <div className="p-3 text-center text-xs text-[var(--j-text-faint)]">No projects yet.</div>
+        ) : (
+          filteredProjects.map((p) => {
+            const isCurr = p.id === activeProjectId;
+            return (
+              <div
+                key={p.id}
+                className={`px-2.5 py-2 flex items-center justify-between gap-2 text-xs ${
+                  isCurr ? "bg-[var(--j-surface-active)]" : "hover:bg-[var(--j-surface-hover)]"
+                }`}
+              >
+                {editingProjId === p.id ? (
+                  <div className="flex-1 flex items-center gap-1">
+                    <input
+                      type="text"
+                      value={editingProjName}
+                      onChange={(e) => setEditingProjName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void handleRenameProject(p.id);
+                        if (e.key === "Escape") setEditingProjId(null);
+                      }}
+                      autoFocus
+                      className="flex-1 h-6 px-1.5 rounded border border-[var(--j-border-strong)] bg-[var(--j-bg)] text-xs"
+                    />
+                    <button type="button" onClick={() => void handleRenameProject(p.id)} className="text-emerald-500 cursor-pointer">
+                      <Check className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      closeMenu();
+                      void attachProject(p.id, true);
+                    }}
+                    className="flex-1 min-w-0 text-left cursor-pointer"
+                  >
+                    <div className="font-medium text-[var(--j-text)] truncate flex items-center gap-1.5">
+                      {Boolean(p.is_pinned) && <Pin className="w-3 h-3 text-amber-500 shrink-0" />}
+                      <span className="truncate">{p.name}</span>
+                    </div>
+                    <div className="text-[10px] text-[var(--j-text-faint)] tabular-nums truncate">
+                      {p.stack} · {p.file_count ?? 0} files
+                    </div>
+                  </button>
+                )}
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    title={p.is_pinned ? "Unpin" : "Pin"}
+                    onClick={() => void handleTogglePinProject(p)}
+                    className="p-1 rounded hover:bg-[var(--j-bg-sub)] text-[var(--j-text-faint)] hover:text-[var(--j-text)] cursor-pointer"
+                  >
+                    {p.is_pinned ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
+                  </button>
+                  <button
+                    type="button"
+                    title="Rename"
+                    onClick={() => {
+                      setEditingProjId(p.id);
+                      setEditingProjName(p.name);
+                    }}
+                    className="p-1 rounded hover:bg-[var(--j-bg-sub)] text-[var(--j-text-faint)] hover:text-[var(--j-text)] cursor-pointer"
+                  >
+                    <Pencil className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+      {activeProject && (
+        <div className="px-2 py-1.5 border-t border-[var(--j-border)] bg-[var(--j-bg-sub)] flex items-center justify-between text-[11px]">
+          <button
+            type="button"
+            onClick={() => {
+              closeMenu();
+              void attachProject(null, true);
+            }}
+            className="px-2 py-1 rounded hover:bg-[var(--j-surface-hover)] text-[var(--j-text-dim)] cursor-pointer"
+          >
+            Close project
+          </button>
+          {confirmDeleteProj ? (
+            <button
+              type="button"
+              onClick={() => void handleDeleteProject()}
+              className="px-2 py-1 rounded bg-red-600 text-white font-medium cursor-pointer"
+            >
+              Confirm delete
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmDeleteProj(true)}
+              className="px-2 py-1 rounded hover:bg-red-500/10 text-red-500 cursor-pointer"
+            >
+              Delete
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
+  const renderTree = (nodes: TreeNode[], depth = 0) =>
+    nodes.map((node) => {
+      if (node.isDir) {
+        const isCollapsed = collapsedDirs.has(node.path);
+        return (
+          <div key={node.path}>
+            <button
+              type="button"
+              onClick={() => toggleDir(node.path)}
+              style={{ paddingLeft: `${8 + depth * 12}px` }}
+              className="w-full h-7 pr-2 flex items-center gap-1.5 text-left text-[12px] text-[var(--j-text-dim)] hover:bg-[var(--j-surface-hover)] hover:text-[var(--j-text)] rounded-md cursor-pointer"
+            >
+              {isCollapsed ? <ChevronRight className="w-3 h-3 shrink-0" /> : <ChevronDown className="w-3 h-3 shrink-0" />}
+              <Folder className="w-3.5 h-3.5 shrink-0 opacity-70" />
+              <span className="truncate">{node.name}</span>
+            </button>
+            {!isCollapsed && renderTree(node.children, depth + 1)}
+          </div>
+        );
+      }
+
+      const file = node.file!;
+      if (node.name === ".gitkeep") return null;
+      const isSelected = selectedFileIds.includes(file.id);
+      const isActive = activeFileId === file.id && mainView === "code";
+      const isFileDirty = dirtyFileIds.has(file.id);
+
+      if (renamingFileId === file.id) {
+        return (
+          <div key={file.id} className="px-2 py-0.5 flex items-center gap-1" style={{ paddingLeft: `${8 + depth * 12}px` }}>
+            <input
+              type="text"
+              value={renamingFilePath}
+              onChange={(e) => setRenamingFilePath(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void handleRenameFile(file);
+                if (e.key === "Escape") setRenamingFileId(null);
+              }}
+              autoFocus
+              className="flex-1 min-w-0 h-6 px-1.5 rounded border border-[var(--j-border-strong)] bg-[var(--j-surface)] text-[11px] font-mono text-[var(--j-text)]"
+            />
+            <button type="button" onClick={() => void handleRenameFile(file)} className="p-0.5 cursor-pointer text-emerald-500">
+              <Check className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        );
+      }
+
+      return (
+        <div
+          key={file.id}
+          style={{ paddingLeft: `${8 + depth * 12}px` }}
+          className={`group h-7 pr-1.5 rounded-md flex items-center gap-1.5 text-[12px] ${
+            isActive
+              ? "bg-[var(--j-surface-active)] text-[var(--j-text)] font-medium"
+              : "text-[var(--j-text-dim)] hover:bg-[var(--j-surface-hover)] hover:text-[var(--j-text)]"
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => toggleFileSelected(file.id)}
+            title={isSelected ? "Included in AI context" : "Excluded from AI context"}
+            className="shrink-0 text-[var(--j-text-faint)] hover:text-[var(--j-text)] cursor-pointer opacity-70 group-hover:opacity-100"
+          >
+            {isSelected ? <CheckSquare className="w-3 h-3" /> : <Square className="w-3 h-3" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => openFile(file)}
+            className="flex-1 min-w-0 flex items-center gap-1.5 text-left cursor-pointer"
+          >
+            <FileCode2 className="w-3.5 h-3.5 shrink-0 opacity-60" />
+            <span className="truncate font-mono text-[11px]">{node.name}</span>
+            {isFileDirty && <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />}
+          </button>
+          <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setRenamingFileId(file.id);
+                setRenamingFilePath(file.path);
+              }}
+              title="Rename / Move"
+              className="p-0.5 rounded hover:bg-[var(--j-surface-active)] cursor-pointer"
+            >
+              <Pencil className="w-2.5 h-2.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleDeleteFile(file)}
+              title="Delete file"
+              className="p-0.5 rounded hover:bg-red-500/15 hover:text-red-500 cursor-pointer"
+            >
+              <Trash2 className="w-2.5 h-2.5" />
+            </button>
+          </div>
+        </div>
+      );
+    });
+
   if (statusLoading) {
     return (
       <div className="flex-1 flex items-center justify-center bg-[var(--j-bg)] text-[var(--j-text-dim)]">
-        <div className="inline-flex items-center gap-2.5 text-sm">
+        <div className="inline-flex items-center gap-2 text-xs">
           <Loader2 className="w-4 h-4 animate-spin" />
           <span>Loading OTEX Code...</span>
         </div>
@@ -605,75 +1735,61 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
     );
   }
 
-  // Server-enforced paid gate
+  // Server-enforced paid gate (preserved cleanly)
   if (!status?.unlocked) {
     return (
       <div className="flex-1 overflow-y-auto bg-[var(--j-bg)] p-6 sm:p-10 flex items-center justify-center">
-        <div className="w-full max-w-3xl rounded-2xl oten-panel border border-[var(--j-border-strong)] p-7 sm:p-10 space-y-8">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="space-y-2.5 max-w-xl">
-              <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md border border-[var(--j-border-strong)] bg-[var(--j-bg-sub)] text-[11px] font-mono uppercase tracking-wider text-[var(--j-text)]">
-                <Lock className="w-3.5 h-3.5" />
-                <span>Paid Module</span>
-              </div>
-              <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[var(--j-text)]">
-                OTEX Code
-              </h1>
-              <p className="text-sm text-[var(--j-text-dim)] leading-relaxed">
-                A dedicated AI coding &amp; vulnerability chat. Select any project from your files so OTEX understands
-                everything inside it — or ask it from scratch to build apps, websites, APIs, and security tools.
-              </p>
+        <div className="w-full max-w-2xl rounded-2xl border border-[var(--j-border)] bg-[var(--j-surface)] p-7 sm:p-9 space-y-6">
+          <div className="space-y-2">
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-mono text-[var(--j-text-faint)]">
+              <Lock className="w-3.5 h-3.5" />
+              <span>Paid module · OTEX Code</span>
             </div>
-            <div className="w-12 h-12 rounded-2xl bg-[var(--j-bg-sub)] border border-[var(--j-border-strong)] flex items-center justify-center text-[var(--j-text)]">
-              <TerminalSquare className="w-6 h-6" />
-            </div>
+            <h1 className="font-display text-2xl font-semibold tracking-tight text-[var(--j-text)]">
+              OTEX Code
+            </h1>
+            <p className="text-sm text-[var(--j-text-dim)] leading-relaxed">
+              Minimal AI coding workspace with project indexing, integrated editor, diffs, live preview,
+              sandboxed terminal, and security audits.
+            </p>
           </div>
 
-          <div className="grid sm:grid-cols-3 gap-4">
-            <div className="rounded-xl bg-[var(--j-bg-sub)] border border-[var(--j-border)] p-4 space-y-2">
-              <FolderOpen className="w-4 h-4 text-[var(--j-text)]" />
-              <h2 className="text-sm font-semibold text-[var(--j-text)]">Select Your Project</h2>
-              <p className="text-xs text-[var(--j-text-dim)] leading-relaxed">
-                Pick a saved project or upload a full folder directly inside the chat bar so OTEX knows every file.
-              </p>
+          <div className="grid sm:grid-cols-3 gap-4 pt-2 border-t border-[var(--j-border)] text-xs text-[var(--j-text-dim)]">
+            <div className="space-y-1">
+              <div className="font-medium text-[var(--j-text)]">AI Chat &amp; Agent</div>
+              <p>Plan, inspect, patch, and verify multi-file changes with LOW to ULTRA depth.</p>
             </div>
-            <div className="rounded-xl bg-[var(--j-bg-sub)] border border-[var(--j-border)] p-4 space-y-2">
-              <Code2 className="w-4 h-4 text-[var(--j-text)]" />
-              <h2 className="text-sm font-semibold text-[var(--j-text)]">Build Anything</h2>
-              <p className="text-xs text-[var(--j-text-dim)] leading-relaxed">
-                Chat normally to create full multi-file websites, apps, REST APIs, Python scripts, and apply patches in one click.
-              </p>
+            <div className="space-y-1">
+              <div className="font-medium text-[var(--j-text)]">Integrated Editor</div>
+              <p>Syntax highlighting, file tabs, search, diff review, and automatic backups.</p>
             </div>
-            <div className="rounded-xl bg-[var(--j-bg-sub)] border border-[var(--j-border)] p-4 space-y-2">
-              <ShieldCheck className="w-4 h-4 text-[var(--j-text)]" />
-              <h2 className="text-sm font-semibold text-[var(--j-text)]">Vulnerability Audit</h2>
-              <p className="text-xs text-[var(--j-text-dim)] leading-relaxed">
-                Detect SQLi, XSS, IDOR, auth bypass, SSRF, and secrets with Risk Scores, CWE tags, and secure fix patches.
-              </p>
+            <div className="space-y-1">
+              <div className="font-medium text-[var(--j-text)]">Live Preview</div>
+              <p>Sandboxed responsive preview with console output and isolated terminal.</p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--j-border)]">
-            <div className="text-xs text-[var(--j-text-faint)]">
-              Access is verified server-side for OTEX Code subscribers and OTen Pro accounts.
-            </div>
-            <div className="flex items-center gap-2.5">
+            <span className="text-xs text-[var(--j-text-faint)]">
+              Verified server-side for OTEX Code and OTen Pro subscribers.
+            </span>
+            <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => void handleRefreshAccess()}
                 disabled={refreshingStatus}
-                className="h-10 px-4 rounded-xl border border-[var(--j-border)] bg-[var(--j-surface)] text-xs font-medium text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] inline-flex items-center gap-1.5"
+                className="h-9 px-3.5 rounded-lg border border-[var(--j-border)] bg-[var(--j-bg)] text-xs font-medium text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${refreshingStatus ? "animate-spin" : ""}`} />
-                <span>Check Access</span>
+                <span>Check access</span>
               </button>
               <button
                 type="button"
                 onClick={onOpenPlans}
-                className="h-10 px-5 rounded-xl bg-white text-black text-xs font-semibold hover:bg-neutral-200 inline-flex items-center gap-2"
+                className="h-9 px-4 rounded-lg bg-[var(--j-accent)] text-[var(--j-accent-fg)] text-xs font-semibold hover:bg-[var(--j-accent-hover)] inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Crown className="w-3.5 h-3.5" />
-                <span>View Plans &amp; Unlock</span>
+                <span>View plans</span>
               </button>
             </div>
           </div>
@@ -684,7 +1800,7 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
 
   return (
     <div className="relative flex-1 flex flex-col min-h-0 bg-[var(--j-bg)] text-[var(--j-text)] overflow-hidden">
-      {/* Hidden native folder & multi-file pickers */}
+      {/* Hidden file pickers */}
       <input
         ref={folderInputRef}
         type="file"
@@ -700,825 +1816,1470 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
         onChange={(e) => void handleImportSelection(e, false)}
         className="hidden"
       />
+      <input
+        ref={zipInputRef}
+        type="file"
+        accept=".zip"
+        onChange={(e) => void handleImportZip(e)}
+        className="hidden"
+      />
 
-      {/* Minimal Top Bar */}
-      <div className="shrink-0 h-12 px-4 border-b border-[var(--j-border)] bg-[var(--j-bg-sub)]/70 flex items-center justify-between gap-2">
+      {/* Minimal Top Navigation: Sidebar Toggle | Chat · Code · Preview | Quiet Utility Controls */}
+      <header className="shrink-0 h-11 px-3 border-b border-[var(--j-border)] bg-[var(--j-bg)] flex items-center justify-between gap-4">
         <div className="flex items-center gap-2.5 min-w-0">
-          <TerminalSquare className="w-4 h-4 text-[var(--j-text)] shrink-0" />
-          <span className="font-display text-sm font-bold tracking-tight shrink-0">OTEX Code</span>
-          <span className="px-1.5 py-0.5 rounded border border-[var(--j-border-strong)] bg-[var(--j-bg)] text-[9px] font-mono uppercase tracking-wider text-[var(--j-text-dim)] shrink-0">
-            Pro IDE Chat
-          </span>
-          {activeProject && (
-            <button
-              type="button"
-              onClick={() => setShowDrawer(true)}
-              className="hidden sm:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-[var(--j-border)] bg-[var(--j-surface)] hover:bg-[var(--j-surface-hover)] text-[11px] font-mono text-[var(--j-text)] truncate max-w-[240px]"
-            >
-              <FolderKanban className="w-3 h-3 shrink-0" />
-              <span className="truncate">{activeProject.name}</span>
-              <span className="text-[var(--j-text-faint)] shrink-0">({files.length})</span>
-            </button>
-          )}
-        </div>
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          {activeProject && (
-            <>
-              <button
-                type="button"
-                onClick={() => setShowDrawer(true)}
-                className="h-8 px-2.5 rounded-lg border border-[var(--j-border)] bg-[var(--j-surface)] hover:bg-[var(--j-surface-hover)] text-xs text-[var(--j-text)] inline-flex items-center gap-1.5"
-              >
-                <Code2 className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Files</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void api.otex.exportProject(activeProject.id, activeProject.name)}
-                title="Export project bundle"
-                className="h-8 px-2.5 rounded-lg border border-[var(--j-border)] bg-[var(--j-surface)] hover:bg-[var(--j-surface-hover)] text-xs text-[var(--j-text-dim)] hover:text-[var(--j-text)] inline-flex items-center gap-1.5"
-              >
-                <Download className="w-3.5 h-3.5" />
-              </button>
-            </>
-          )}
-          {messages.length > 0 && (
-            <button
-              type="button"
-              onClick={() => void handleClearChat()}
-              title="Clear conversation"
-              className="h-8 px-2.5 rounded-lg border border-[var(--j-border)] bg-[var(--j-surface)] hover:bg-[var(--j-surface-hover)] text-xs text-[var(--j-text-dim)] hover:text-[var(--j-text)] inline-flex items-center gap-1.5"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Inline Toast / Error */}
-      {(error || toast) && (
-        <div
-          className={`shrink-0 px-4 py-2 text-xs flex items-center justify-between gap-2 border-b ${
-            error
-              ? "bg-red-950/60 border-red-500/30 text-red-200"
-              : "bg-emerald-950/50 border-emerald-500/30 text-emerald-200"
-          }`}
-        >
-          <span>{error || toast}</span>
           <button
             type="button"
-            onClick={() => {
-              setError(null);
-              setToast(null);
-            }}
-            className="opacity-70 hover:opacity-100"
+            onClick={() => setSidebarOpen((v) => !v)}
+            title={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
+            className="w-7 h-7 rounded-md flex items-center justify-center text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] cursor-pointer shrink-0"
           >
-            <X className="w-3.5 h-3.5" />
+            <PanelLeft className="w-4 h-4" />
           </button>
+          <span className="text-[13px] font-medium text-[var(--j-text)] truncate whitespace-nowrap">
+            {activeProject ? activeProject.name : "OTEX Code"}
+          </span>
+          {importing && (
+            <span className="inline-flex items-center gap-1 text-[11px] text-[var(--j-text-faint)] whitespace-nowrap">
+              <Loader2 className="w-3 h-3 animate-spin" />
+              <span>Importing</span>
+            </span>
+          )}
+        </div>
+
+        {/* Center 3-Mode Navigation: Chat | Code | Preview */}
+        <nav
+          aria-label="Workspace view"
+          className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[var(--j-bg-sub)] border border-[var(--j-border)] shrink-0"
+        >
+          {(
+            [
+              { id: "chat", label: "Chat", icon: MessageSquare },
+              { id: "code", label: "Code", icon: Code2 },
+              { id: "preview", label: "Preview", icon: Eye },
+            ] as const
+          ).map(({ id, label, icon: Icon }) => {
+            const active = mainView === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setMainView(id)}
+                className={`h-7 px-3 rounded-md text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                  active
+                    ? "bg-[var(--j-surface-active)] text-[var(--j-text)]"
+                    : "text-[var(--j-text-dim)] hover:text-[var(--j-text)]"
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Quiet Right Utilities (Export Project + Skills + Terminal + Overflow Menu preserving all tools) */}
+        <div className="flex items-center gap-1 shrink-0">
+          {activeProject && (
+            <button
+              type="button"
+              onClick={() => setShowExportModal(true)}
+              title="Export entire project as a standalone ZIP"
+              className="h-7 px-2.5 rounded-md border border-[var(--j-border)] bg-[var(--j-bg-sub)] hover:bg-[var(--j-surface-hover)] text-xs font-medium text-[var(--j-text)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Export Project</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setMainView((v) => (v === "skills" ? "chat" : "skills"))}
+            title="Toggle AI Agent Skills Manager"
+            className={`h-7 px-2 rounded-md text-xs inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              mainView === "skills"
+                ? "bg-[var(--j-surface-active)] text-[var(--j-text)]"
+                : "text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)]"
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Skills</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTerminalOpen((v) => !v)}
+            title="Toggle terminal"
+            className={`h-7 px-2 rounded-md text-xs inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              terminalOpen
+                ? "bg-[var(--j-surface-active)] text-[var(--j-text)]"
+                : "text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)]"
+            }`}
+          >
+            <TerminalSquare className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Terminal</span>
+          </button>
+
+          <div className="relative" ref={moreMenuRef}>
+            <button
+              type="button"
+              onClick={() => setShowMoreMenu((v) => !v)}
+              title="More workspace tools"
+              className="w-7 h-7 rounded-md flex items-center justify-center text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] cursor-pointer"
+            >
+              <MoreHorizontal className="w-4 h-4" />
+            </button>
+
+            {showMoreMenu && (
+              <div className="absolute right-0 top-9 z-50 w-60 rounded-xl border border-[var(--j-border-strong)] bg-[var(--j-surface)] shadow-xl p-1.5 text-xs space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMainView("skills");
+                    setShowMoreMenu(false);
+                  }}
+                  className="w-full h-8 px-2.5 rounded-md hover:bg-[var(--j-surface-hover)] flex items-center gap-2 text-left cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-[var(--j-text-dim)]" />
+                  <span>Skills manager</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMainView("templates");
+                    setShowMoreMenu(false);
+                  }}
+                  className="w-full h-8 px-2.5 rounded-md hover:bg-[var(--j-surface-hover)] flex items-center gap-2 text-left cursor-pointer"
+                >
+                  <LayoutTemplate className="w-3.5 h-3.5 text-[var(--j-text-dim)]" />
+                  <span>Starter templates</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMainView("docs");
+                    setShowMoreMenu(false);
+                  }}
+                  className="w-full h-8 px-2.5 rounded-md hover:bg-[var(--j-surface-hover)] flex items-center gap-2 text-left cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5 text-[var(--j-text-dim)]" />
+                  <span>Documents &amp; inspector</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowIntelDrawer((v) => !v);
+                    setShowMoreMenu(false);
+                  }}
+                  className="w-full h-8 px-2.5 rounded-md hover:bg-[var(--j-surface-hover)] flex items-center gap-2 text-left cursor-pointer"
+                >
+                  <History className="w-3.5 h-3.5 text-[var(--j-text-dim)]" />
+                  <span>Project intel &amp; snapshots</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMoreMenu(false);
+                    zipInputRef.current?.click();
+                  }}
+                  className="w-full h-8 px-2.5 rounded-md hover:bg-[var(--j-surface-hover)] flex items-center gap-2 text-left cursor-pointer"
+                >
+                  <FileArchive className="w-3.5 h-3.5 text-[var(--j-text-dim)]" />
+                  <span>Import ZIP archive</span>
+                </button>
+                {activeProject && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleDownloadProjectZip}
+                      className="w-full h-8 px-2.5 rounded-md hover:bg-[var(--j-surface-hover)] flex items-center gap-2 text-left cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5 text-[var(--j-text-dim)]" />
+                      <span>Export project ZIP</span>
+                    </button>
+                    {activeProject.local_path && window.otenDesktop?.revealProjectFolder && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMoreMenu(false);
+                          void window.otenDesktop?.revealProjectFolder?.(activeProject.local_path!);
+                        }}
+                        className="w-full h-8 px-2.5 rounded-md hover:bg-[var(--j-surface-hover)] flex items-center gap-2 text-left cursor-pointer"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5 text-[var(--j-text-dim)]" />
+                        <span>Open folder in OS</span>
+                      </button>
+                    )}
+                  </>
+                )}
+
+                <div className="my-1 border-t border-[var(--j-border)]" />
+
+                <div className="px-2.5 py-1.5 space-y-1.5">
+                  <div className="text-[11px] text-[var(--j-text-faint)] flex items-center gap-1.5">
+                    <Cpu className="w-3 h-3" />
+                    <span>Model routing</span>
+                  </div>
+                  <select
+                    value={selectedModel}
+                    onChange={(e) => setSelectedModel(e.target.value)}
+                    className="w-full h-7 px-2 rounded-md border border-[var(--j-border)] bg-[var(--j-bg)] text-[11px] text-[var(--j-text)]"
+                  >
+                    <option value="auto">Auto ({activeModeConfig.preferredModel})</option>
+                    {models.length > 0 ? (
+                      models.map((mo) => (
+                        <option key={mo.id} value={mo.id}>
+                          {mo.label} {mo.available ? "" : "(fallback)"}
+                        </option>
+                      ))
+                    ) : (
+                      <>
+                        <option value="gemini-helium">Gemini Helium</option>
+                        <option value="gemini-4-neon">Gemini 4 Neon</option>
+                        <option value="gemini-4-carbon">Gemini 4 Carbon</option>
+                      </>
+                    )}
+                  </select>
+                  <label className="inline-flex items-center gap-2 text-[11px] text-[var(--j-text-dim)] cursor-pointer select-none pt-0.5">
+                    <input
+                      type="checkbox"
+                      checked={autoApply}
+                      onChange={(e) => setAutoApply(e.target.checked)}
+                      className="rounded border-[var(--j-border)]"
+                    />
+                    <span>Auto-apply AI edits</span>
+                  </label>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Quiet inline error / feedback notice */}
+      {(error || toast || exportReadyProject) && (
+        <div
+          className={`shrink-0 px-3 py-1.5 border-b text-xs flex items-center justify-between gap-2 ${
+            error
+              ? "bg-red-500/8 border-red-500/25 text-red-700 dark:text-red-300"
+              : "bg-[var(--j-bg-sub)] border-[var(--j-border)] text-[var(--j-text-dim)]"
+          }`}
+        >
+          <span className="truncate">
+            {error || toast || (exportReadyProject ? `Project "${exportReadyProject.name}" is ready to export.` : "")}
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            {error && lastFailedPrompt && lastErrorRetryable && !sending && (
+              <button
+                type="button"
+                onClick={() => {
+                  const retryPrompt = lastFailedPrompt;
+                  setError(null);
+                  setLastFailedPrompt(null);
+                  setLastErrorRetryable(false);
+                  void handleSend(retryPrompt);
+                }}
+                className="h-6 px-2.5 rounded-md bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>Retry</span>
+              </button>
+            )}
+            {!error && exportReadyProject && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowExportModal(true);
+                  setExportReadyProject(null);
+                }}
+                className="h-6 px-2.5 rounded-md bg-[var(--j-accent)] hover:bg-[var(--j-accent-hover)] text-[var(--j-accent-fg)] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <Download className="w-3 h-3" />
+                <span>Export Project</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                if (error) {
+                  setError(null);
+                  setLastFailedPrompt(null);
+                  setLastErrorRetryable(false);
+                } else {
+                  setToast(null);
+                  setExportReadyProject(null);
+                }
+              }}
+              className="text-[var(--j-text-faint)] hover:text-[var(--j-text)] cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       )}
 
-      {/* Main Conversational Thread */}
-      <div className="flex-1 overflow-y-auto px-4 py-6">
-        <div className="max-w-3xl mx-auto space-y-6">
-          {loadingMessages ? (
-            <div className="py-16 flex items-center justify-center gap-2 text-xs text-[var(--j-text-dim)]">
-              <Loader2 className="w-4 h-4 animate-spin" />
-              <span>Loading conversation...</span>
-            </div>
-          ) : messages.length === 0 ? (
-            <div className="py-10 sm:py-16 space-y-8">
-              <div className="text-center space-y-2.5">
-                <div className="mx-auto w-12 h-12 rounded-2xl bg-[var(--j-surface)] border border-[var(--j-border-strong)] flex items-center justify-center">
-                  <TerminalSquare className="w-6 h-6 text-[var(--j-text)]" />
-                </div>
-                <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[var(--j-text)]">
-                  {activeProject ? `Working on ${activeProject.name}` : "What should we build?"}
-                </h1>
-                <p className="text-xs sm:text-sm text-[var(--j-text-dim)] max-w-lg mx-auto leading-relaxed">
-                  {activeProject
-                    ? `OTEX Code loaded ${files.length} files from your project. Ask anything to edit, debug, add features, or run a vulnerability audit.`
-                    : "Chat naturally to build apps, websites, APIs, or security tools — or click Select your project below to load your own files."}
-                </p>
+      {/* Main Layout */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        {/* LEFT SIDEBAR: New Chat, Project Controls, File Explorer, Chat History */}
+        {sidebarOpen && (
+          <aside className="w-64 shrink-0 border-e border-[var(--j-border)] bg-[var(--j-bg-sub)] flex flex-col min-h-0">
+            {/* New Chat */}
+            <div className="shrink-0 p-2.5 space-y-2 border-b border-[var(--j-border)]">
+              <button
+                type="button"
+                onClick={() => void handleNewConversation()}
+                className="w-full h-8 px-3 rounded-lg bg-[var(--j-surface)] hover:bg-[var(--j-surface-hover)] border border-[var(--j-border)] text-xs font-medium text-[var(--j-text)] inline-flex items-center gap-2 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>New Chat</span>
+              </button>
+
+              {/* Select Project */}
+              <div className="relative" ref={sidebarProjMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setShowSidebarProjectMenu((v) => !v)}
+                  className="w-full h-8 px-2.5 rounded-lg border border-[var(--j-border)] hover:bg-[var(--j-surface-hover)] flex items-center justify-between gap-2 text-xs text-[var(--j-text)] cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <FolderKanban className="w-3.5 h-3.5 shrink-0 text-[var(--j-text-dim)]" />
+                    <span className="truncate">{activeProject ? activeProject.name : "Select Project"}</span>
+                  </span>
+                  <ChevronDown className="w-3.5 h-3.5 shrink-0 text-[var(--j-text-faint)]" />
+                </button>
+                {showSidebarProjectMenu && (
+                  <div className="absolute left-0 top-9 z-50">
+                    {renderProjectDropdownContent(() => setShowSidebarProjectMenu(false))}
+                  </div>
+                )}
               </div>
 
-              <div className="grid sm:grid-cols-2 gap-3">
-                {STARTER_PROMPTS.map((item) => (
+              {/* Open Folder & Create Folder */}
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleOpenFolder()}
+                  className="h-7 px-2 rounded-md border border-[var(--j-border)] hover:bg-[var(--j-surface-hover)] text-[11px] text-[var(--j-text-dim)] hover:text-[var(--j-text)] inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <FolderOpen className="w-3 h-3 shrink-0" />
+                  <span>Open Folder</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilesSectionOpen(true);
+                    setShowNewFolder((v) => !v);
+                    setShowNewFile(false);
+                  }}
+                  className="h-7 px-2 rounded-md border border-[var(--j-border)] hover:bg-[var(--j-surface-hover)] text-[11px] text-[var(--j-text-dim)] hover:text-[var(--j-text)] inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <FolderPlus className="w-3 h-3 shrink-0" />
+                  <span>Create Folder</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Scrollable Explorer + Chat History */}
+            <div className="flex-1 min-h-0 overflow-y-auto px-2 py-2 space-y-3">
+              {/* Project File Explorer */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between px-1">
                   <button
-                    key={item.title}
                     type="button"
-                    onClick={() => void handleSend(item.prompt)}
-                    disabled={sending}
-                    className="rounded-xl border border-[var(--j-border)] bg-[var(--j-surface)] hover:bg-[var(--j-surface-hover)] hover:border-[var(--j-border-strong)] p-4 text-left space-y-1 transition-colors"
+                    onClick={() => setFilesSectionOpen((v) => !v)}
+                    className="flex items-center gap-1 text-[11px] font-medium text-[var(--j-text-faint)] hover:text-[var(--j-text)] cursor-pointer"
                   >
-                    <div className="text-xs font-semibold text-[var(--j-text)]">{item.title}</div>
-                    <div className="text-[11px] text-[var(--j-text-dim)] leading-relaxed">{item.subtitle}</div>
+                    {filesSectionOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                    <span>Files</span>
+                    {activeProject && (
+                      <span className="tabular-nums opacity-70">({files.filter((f) => !f.path.endsWith("/.gitkeep")).length})</span>
+                    )}
                   </button>
-                ))}
-              </div>
-            </div>
-          ) : (
-            messages.map((msg) => {
-              const isUser = msg.role === "user";
-              const meta = msg.meta || {};
-              const patches = meta.updated_files || [];
-              const audit = meta.audit;
-              const createdProj = meta.created_project;
+                  <div className="flex items-center gap-0.5">
+                    <button
+                      type="button"
+                      disabled={!activeProjectId}
+                      onClick={() => {
+                        setFilesSectionOpen(true);
+                        setShowNewFile((v) => !v);
+                        setShowNewFolder(false);
+                      }}
+                      title="New file"
+                      className="p-1 rounded hover:bg-[var(--j-surface-hover)] text-[var(--j-text-faint)] hover:text-[var(--j-text)] disabled:opacity-35 cursor-pointer"
+                    >
+                      <FilePlus2 className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => filesInputRef.current?.click()}
+                      title="Upload files"
+                      className="p-1 rounded hover:bg-[var(--j-surface-hover)] text-[var(--j-text-faint)] hover:text-[var(--j-text)] cursor-pointer"
+                    >
+                      <Upload className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
 
-              return (
-                <div key={msg.id} className={`flex flex-col gap-2 ${isUser ? "items-end" : "items-start"}`}>
-                  {isUser ? (
-                    <div className="max-w-[85%] rounded-2xl bg-[var(--j-surface-hover)] border border-[var(--j-border)] px-4 py-3 space-y-1.5">
-                      <p className="text-sm text-[var(--j-text)] whitespace-pre-wrap leading-relaxed">{msg.content}</p>
-                      {meta.project_name && (
-                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[10px] font-mono text-[var(--j-text-faint)]">
-                          <FolderKanban className="w-3 h-3" />
-                          <span>{meta.project_name}</span>
-                          {meta.targeted_files && meta.targeted_files.length > 0 && (
-                            <span>· {meta.targeted_files.length} file(s)</span>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="w-full space-y-3">
-                      <div className="flex items-center gap-2 text-[11px] text-[var(--j-text-faint)] font-mono">
-                        <span className="w-5 h-5 rounded-md bg-[var(--j-surface)] border border-[var(--j-border-strong)] flex items-center justify-center text-[var(--j-text)]">
-                          <Sparkles className="w-3 h-3" />
-                        </span>
-                        <span className="font-semibold text-[var(--j-text)]">OTEX Code</span>
-                        {meta.action_type && meta.action_type !== "chat" && (
-                          <span className="px-1.5 py-0.5 rounded border border-[var(--j-border)] bg-[var(--j-bg-sub)] text-[9px] uppercase">
-                            {meta.action_type.replace("_", " ")}
-                          </span>
-                        )}
+                {filesSectionOpen && (
+                  <div className="space-y-1 pt-0.5">
+                    {activeProject && files.length > 6 && (
+                      <div className="mx-1 flex items-center gap-1.5 h-7 px-2 rounded-md border border-[var(--j-border)] bg-[var(--j-bg)]">
+                        <Search className="w-3 h-3 text-[var(--j-text-faint)]" />
+                        <input
+                          type="text"
+                          value={fileSearch}
+                          onChange={(e) => setFileSearch(e.target.value)}
+                          placeholder="Filter files..."
+                          className="flex-1 min-w-0 bg-transparent text-[11px] focus:outline-none"
+                        />
                       </div>
+                    )}
 
-                      <div className="pl-7 space-y-3">
-                        <p className="text-sm text-[var(--j-text)] whitespace-pre-wrap leading-relaxed">{msg.content}</p>
+                    {showNewFolder && (
+                      <div className="mx-1 flex items-center gap-1">
+                        <input
+                          type="text"
+                          value={newFolderPath}
+                          onChange={(e) => setNewFolderPath(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") void handleCreateFolder();
+                            if (e.key === "Escape") setShowNewFolder(false);
+                          }}
+                          placeholder={activeProject ? "src/components" : "new-project-name"}
+                          autoFocus
+                          className="flex-1 min-w-0 h-7 px-2 rounded-md border border-[var(--j-border-strong)] bg-[var(--j-bg)] text-[11px] font-mono"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleCreateFolder()}
+                          className="h-7 px-2 rounded-md bg-[var(--j-accent)] text-[var(--j-accent-fg)] text-[11px] font-medium cursor-pointer"
+                        >
+                          Add
+                        </button>
+                      </div>
+                    )}
 
-                        {/* Created Project Banner */}
-                        {createdProj && (
-                          <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/30 p-3.5 flex flex-wrap items-center justify-between gap-3">
-                            <div className="space-y-0.5 min-w-0">
-                              <div className="text-xs font-semibold text-emerald-200 flex items-center gap-1.5">
-                                <FolderKanban className="w-3.5 h-3.5" />
-                                <span className="truncate">Project Created: {createdProj.name}</span>
-                              </div>
-                              <div className="text-[11px] text-emerald-100/70 font-mono">
-                                Stack: {createdProj.stack} · {patches.length} files saved to workspace
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  void attachProject(createdProj.id, false).then(() => setShowDrawer(true));
-                                }}
-                                className="h-8 px-3 rounded-lg bg-white text-black text-xs font-semibold hover:bg-neutral-200"
-                              >
-                                Inspect Files
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void api.otex.exportProject(createdProj.id, createdProj.name)}
-                                className="h-8 px-2.5 rounded-lg border border-emerald-400/35 bg-[var(--j-bg)] text-xs text-emerald-200 hover:bg-emerald-900/40 inline-flex items-center gap-1"
-                              >
-                                <Download className="w-3 h-3" />
-                                <span>Export</span>
-                              </button>
-                            </div>
-                          </div>
-                        )}
+                    {showNewFile && (
+                      <div className="mx-1 flex items-center gap-1">
+                        <input
+                          type="text"
+                          value={newFilePath}
+                          onChange={(e) => setNewFilePath(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") void handleCreateFile();
+                            if (e.key === "Escape") setShowNewFile(false);
+                          }}
+                          placeholder="src/index.ts"
+                          autoFocus
+                          className="flex-1 min-w-0 h-7 px-2 rounded-md border border-[var(--j-border-strong)] bg-[var(--j-bg)] text-[11px] font-mono"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleCreateFile()}
+                          className="h-7 px-2 rounded-md bg-[var(--j-accent)] text-[var(--j-accent-fg)] text-[11px] font-medium cursor-pointer"
+                        >
+                          Add
+                        </button>
+                      </div>
+                    )}
 
-                        {/* Generated / Updated Files Cards */}
-                        {patches.length > 0 && (
-                          <div className="rounded-xl border border-[var(--j-border)] bg-[var(--j-bg-sub)] overflow-hidden">
-                            <div className="px-3.5 py-2.5 border-b border-[var(--j-border)] flex items-center justify-between gap-2">
-                              <span className="text-[11px] font-mono uppercase tracking-wider text-[var(--j-text-dim)]">
-                                {createdProj ? `Generated Files (${patches.length})` : `Updated Files (${patches.length})`}
-                              </span>
-                              {!createdProj && activeProjectId && patches.length > 1 && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    void (async () => {
-                                      for (const p of patches) {
-                                        await handleApplyPatch(p, `${msg.id}:${p.path}`, activeProjectId);
-                                      }
-                                    })();
-                                  }}
-                                  className="text-[11px] font-semibold text-[var(--j-text)] underline underline-offset-2"
-                                >
-                                  Apply All
-                                </button>
+                    {!activeProject ? (
+                      <div className="px-2 py-2 text-[11px] text-[var(--j-text-faint)]">
+                        No project selected. Open a folder or create one above.
+                      </div>
+                    ) : fileTree.length === 0 ? (
+                      <div className="px-2 py-2 text-[11px] text-[var(--j-text-faint)]">No matching files.</div>
+                    ) : (
+                      <div>{renderTree(fileTree)}</div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Chat History */}
+              <div className="space-y-1 pt-2 border-t border-[var(--j-border)]">
+                <div className="flex items-center justify-between px-1">
+                  <button
+                    type="button"
+                    onClick={() => setHistorySectionOpen((v) => !v)}
+                    className="flex items-center gap-1 text-[11px] font-medium text-[var(--j-text-faint)] hover:text-[var(--j-text)] cursor-pointer"
+                  >
+                    {historySectionOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                    <span>Chats</span>
+                  </button>
+                  {conversations.length > 0 && historySectionOpen && !confirmClearHistory && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearHistory(true)}
+                      className="text-[10px] text-[var(--j-text-faint)] hover:text-red-500 cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+
+                {historySectionOpen && (
+                  <div className="space-y-1 pt-0.5">
+                    {conversations.length > 5 && (
+                      <div className="mx-1 flex items-center gap-1.5 h-7 px-2 rounded-md border border-[var(--j-border)] bg-[var(--j-bg)]">
+                        <Search className="w-3 h-3 text-[var(--j-text-faint)]" />
+                        <input
+                          type="text"
+                          value={historySearch}
+                          onChange={(e) => setHistorySearch(e.target.value)}
+                          placeholder="Search chats..."
+                          className="flex-1 min-w-0 bg-transparent text-[11px] focus:outline-none"
+                        />
+                      </div>
+                    )}
+
+                    {confirmClearHistory && (
+                      <div className="mx-1 p-1.5 rounded-md border border-[var(--j-border)] bg-[var(--j-surface)] flex items-center justify-between gap-1 text-[11px]">
+                        <span className="text-[var(--j-text-dim)]">Clear all?</span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmClearHistory(false)}
+                            className="px-1.5 py-0.5 rounded hover:bg-[var(--j-surface-hover)] cursor-pointer"
+                          >
+                            No
+                          </button>
+                          <button
+                            type="button"
+                            disabled={clearingHistory}
+                            onClick={() => void handleClearAllConversations()}
+                            className="px-2 py-0.5 rounded bg-red-600 text-white font-medium cursor-pointer"
+                          >
+                            Yes
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {filteredConversations.length === 0 ? (
+                      <div className="px-2 py-2 text-[11px] text-[var(--j-text-faint)]">No conversations yet.</div>
+                    ) : (
+                      <div className="space-y-0.5">
+                        {filteredConversations.map((c) => {
+                          const isCurr = c.id === activeConvId;
+                          return (
+                            <div
+                              key={c.id}
+                              className={`group px-2 py-1.5 rounded-md text-xs ${
+                                isCurr
+                                  ? "bg-[var(--j-surface-active)] text-[var(--j-text)]"
+                                  : "text-[var(--j-text-dim)] hover:bg-[var(--j-surface-hover)] hover:text-[var(--j-text)]"
+                              }`}
+                            >
+                              {editingConvId === c.id ? (
+                                <div className="flex items-center gap-1">
+                                  <input
+                                    type="text"
+                                    value={editingTitle}
+                                    onChange={(e) => setEditingTitle(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter") void handleRenameConversation(c.id);
+                                      if (e.key === "Escape") setEditingConvId(null);
+                                    }}
+                                    autoFocus
+                                    className="flex-1 min-w-0 h-6 px-1.5 rounded border border-[var(--j-border-strong)] bg-[var(--j-bg)] text-[11px]"
+                                  />
+                                  <button type="button" onClick={() => void handleRenameConversation(c.id)} className="text-emerald-500 cursor-pointer">
+                                    <Check className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="flex items-center justify-between gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleSelectConversation(c)}
+                                    className="flex-1 min-w-0 text-left cursor-pointer"
+                                  >
+                                    <div className="truncate text-[12px] font-medium">{c.title}</div>
+                                    <div className="truncate text-[10px] text-[var(--j-text-faint)] tabular-nums">
+                                      {formatOtexTimestamp(c.updated_at)}
+                                      {c.project_name ? ` · ${c.project_name}` : ""}
+                                    </div>
+                                  </button>
+                                  <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingConvId(c.id);
+                                        setEditingTitle(c.title);
+                                      }}
+                                      title="Rename"
+                                      className="p-0.5 rounded hover:bg-[var(--j-bg)] cursor-pointer"
+                                    >
+                                      <Pencil className="w-2.5 h-2.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleDeleteConversation(c.id)}
+                                      title="Delete"
+                                      className="p-0.5 rounded hover:bg-red-500/15 hover:text-red-500 cursor-pointer"
+                                    >
+                                      <Trash2 className="w-2.5 h-2.5" />
+                                    </button>
+                                  </div>
+                                </div>
                               )}
                             </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
 
-                            <div className="divide-y divide-[var(--j-border)]">
-                              {patches.map((patch) => {
-                                const key = `${msg.id}:${patch.path}`;
-                                const open = expandedPatchKey === key;
-                                return (
-                                  <div key={key} className="bg-[var(--j-bg)]">
-                                    <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
-                                      <button
-                                        type="button"
-                                        onClick={() => setExpandedPatchKey(open ? null : key)}
-                                        className="flex items-center gap-2 min-w-0 text-left"
-                                      >
-                                        {open ? (
-                                          <ChevronDown className="w-3.5 h-3.5 shrink-0 text-[var(--j-text-faint)]" />
-                                        ) : (
-                                          <ChevronRight className="w-3.5 h-3.5 shrink-0 text-[var(--j-text-faint)]" />
-                                        )}
-                                        <span className="text-[9px] font-mono px-1 py-0.5 rounded border border-[var(--j-border)] bg-[var(--j-bg-sub)] text-[var(--j-text-faint)] shrink-0">
-                                          {getLangBadge(patch.language)}
-                                        </span>
-                                        <span className="font-mono text-xs text-[var(--j-text)] truncate">
-                                          {patch.path}
-                                        </span>
-                                      </button>
-                                      <div className="flex items-center gap-1.5 shrink-0">
-                                        {!createdProj && activeProjectId && (
-                                          <button
-                                            type="button"
-                                            disabled={applyingKey === key}
-                                            onClick={() => void handleApplyPatch(patch, key, activeProjectId)}
-                                            className="h-7 px-2.5 rounded-md bg-white text-black text-[11px] font-semibold hover:bg-neutral-200 disabled:opacity-40 inline-flex items-center gap-1"
-                                          >
-                                            {applyingKey === key ? (
-                                              <Loader2 className="w-3 h-3 animate-spin" />
-                                            ) : (
-                                              <Check className="w-3 h-3" />
-                                            )}
-                                            <span>Apply</span>
-                                          </button>
-                                        )}
-                                      </div>
-                                    </div>
-                                    {patch.reason && (
-                                      <div className="px-3.5 pb-2 text-[11px] text-[var(--j-text-dim)]">{patch.reason}</div>
-                                    )}
-                                    {open && (
-                                      <pre className="p-3.5 border-t border-[var(--j-border)] bg-[var(--j-bg-sub)] text-[11px] font-mono text-[var(--j-text-dim)] overflow-x-auto max-h-72 leading-5">
-                                        <code>{patch.content}</code>
-                                      </pre>
-                                    )}
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        )}
+            {activeProject && (
+              <div className="shrink-0 px-3 py-2 border-t border-[var(--j-border)] text-[10px] text-[var(--j-text-faint)] tabular-nums flex items-center justify-between">
+                <span>{selectedFileIds.length} in context</span>
+                <span>{formatBytes(files.reduce((acc, f) => acc + f.size_bytes, 0))}</span>
+              </div>
+            )}
+          </aside>
+        )}
 
-                        {/* Inline Vulnerability Audit Report */}
-                        {audit && (
-                          <div className="rounded-xl border border-[var(--j-border-strong)] bg-[var(--j-bg-sub)] p-4 space-y-3">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex items-center gap-2 text-xs font-semibold text-[var(--j-text)]">
-                                <ShieldAlert className="w-4 h-4" />
-                                <span>Security &amp; Vulnerability Audit · {audit.overall_rating}</span>
+        {/* MAIN AREA: Chat | Code | Preview | Templates | Docs + Optional Bottom Terminal */}
+        <section className="flex-1 min-w-0 flex flex-col min-h-0 overflow-hidden bg-[var(--j-bg)]">
+          <div className="flex-1 min-h-0 flex overflow-hidden">
+            <div className="flex-1 min-w-0 flex flex-col min-h-0 overflow-hidden">
+              {/* CHAT VIEW (Default — Codex / Claude Code feel) */}
+              {mainView === "chat" && (
+                <>
+                  <div className="flex-1 min-h-0 overflow-y-auto">
+                    <div
+                      className={
+                        !loadingMessages && messages.length === 0
+                          ? "h-full min-h-[280px] flex items-center justify-center px-6"
+                          : "max-w-3xl mx-auto px-5 py-6 space-y-6"
+                      }
+                    >
+                      {loadingMessages ? (
+                        <div className="py-16 flex items-center justify-center gap-2 text-xs text-[var(--j-text-faint)]">
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>Loading conversation...</span>
+                        </div>
+                      ) : messages.length === 0 ? (
+                        <div className="relative flex items-center justify-center py-8">
+                          <div
+                            aria-hidden="true"
+                            className="oten-hero-halo pointer-events-none absolute -inset-x-10 -inset-y-6 rounded-full bg-[radial-gradient(closest-side,var(--j-accent-soft),transparent)] blur-2xl"
+                          />
+                          <h1 className="oten-hero-enter relative font-display text-5xl sm:text-6xl md:text-7xl font-semibold tracking-[-0.035em] leading-[1.08] text-center select-none flex flex-col items-center gap-1.5">
+                            <span className="inline-block oten-hero-shimmer">
+                              Build anything
+                            </span>
+                            <span className="inline-block oten-hero-shimmer text-3xl sm:text-4xl md:text-5xl font-medium tracking-[-0.025em]">
+                              With OTex
+                            </span>
+                          </h1>
+                        </div>
+                      ) : (
+                        messages.map((msg) => {
+                          const isUser = msg.role === "user";
+                          const meta = msg.meta || {};
+                          const isStreamingThis = msg.id === streamingMsgId;
+                          const displayContent = isStreamingThis
+                            ? msg.content.slice(0, streamedChars)
+                            : msg.content;
+                          const hasTrace = Boolean((meta.plan && meta.plan.length > 0) || (meta.steps && meta.steps.length > 0));
+                          const traceExpanded = expandedTraceIds.has(msg.id);
+
+                          if (isUser) {
+                            return (
+                              <div key={msg.id} className="flex justify-end">
+                                <div dir="auto" className="max-w-[82%] rounded-2xl px-4 py-2.5 bg-[var(--j-surface)] border border-[var(--j-border)] text-sm leading-relaxed text-[var(--j-text)] whitespace-pre-wrap">
+                                  {msg.content}
+                                </div>
                               </div>
-                              <span className="font-mono text-xs font-bold tabular-nums text-[var(--j-text)]">
-                                Risk {audit.risk_score}/100
-                              </span>
-                            </div>
-                            <div className="h-1.5 rounded-full bg-[var(--j-bg)] overflow-hidden">
-                              <div
-                                className={`h-full ${
-                                  audit.risk_score >= 70
-                                    ? "bg-red-500"
-                                    : audit.risk_score >= 40
-                                      ? "bg-amber-400"
-                                      : "bg-emerald-400"
-                                }`}
-                                style={{ width: `${Math.min(100, Math.max(4, audit.risk_score))}%` }}
-                              />
-                            </div>
-                            <p className="text-xs text-[var(--j-text-dim)] leading-relaxed">{audit.summary}</p>
+                            );
+                          }
 
-                            {audit.findings.length === 0 ? (
-                              <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200 flex items-center gap-2">
-                                <ShieldCheck className="w-4 h-4 shrink-0" />
-                                <span>No exploitable vulnerabilities found in the scanned files.</span>
-                              </div>
-                            ) : (
-                              <div className="space-y-2">
-                                {audit.findings.map((finding) => {
-                                  const fKey = `${msg.id}:${finding.id}`;
-                                  const open = expandedFindingKey === fKey;
-                                  const sMeta = SEVERITY_META[finding.severity];
-                                  return (
-                                    <div
-                                      key={fKey}
-                                      className="rounded-lg border border-[var(--j-border)] bg-[var(--j-bg)] overflow-hidden"
-                                    >
-                                      <button
-                                        type="button"
-                                        onClick={() => setExpandedFindingKey(open ? null : fKey)}
-                                        className="w-full p-3 text-left flex items-start justify-between gap-2"
-                                      >
-                                        <div className="space-y-1 min-w-0">
-                                          <div className="flex flex-wrap items-center gap-1.5">
-                                            <span
-                                              className={`px-1.5 py-0.5 rounded border text-[9px] font-mono uppercase font-bold ${sMeta.cls}`}
-                                            >
-                                              {sMeta.label}
-                                            </span>
-                                            {finding.cwe && (
-                                              <span className="text-[10px] font-mono text-[var(--j-text-faint)]">
-                                                {finding.cwe}
+                          return (
+                            <article key={msg.id} className="space-y-3 text-sm leading-relaxed text-[var(--j-text)]">
+                              {/* Quiet unboxed metadata line */}
+                              {(meta.intelligence_mode || meta.model_used || (meta.loaded_skills && meta.loaded_skills.length > 0)) && (
+                                <div className="text-[11px] font-mono text-[var(--j-text-faint)] tabular-nums">
+                                  {[
+                                    meta.intelligence_mode?.toUpperCase(),
+                                    meta.model_used,
+                                    meta.fallback_from ? `fallback from ${meta.fallback_from}` : null,
+                                    meta.loaded_skills && meta.loaded_skills.length > 0
+                                      ? `Skills: ${meta.loaded_skills.map((s) => s.name).join(", ")}`
+                                      : null,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" · ")}
+                                </div>
+                              )}
+
+                              {/* Collapsible Tool Activity / Plan Trace */}
+                              {hasTrace && (
+                                <div className="rounded-lg border border-[var(--j-border)] bg-[var(--j-bg-sub)]/60 overflow-hidden">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedTraceIds((prev) => {
+                                        const next = new Set(prev);
+                                        if (next.has(msg.id)) next.delete(msg.id);
+                                        else next.add(msg.id);
+                                        return next;
+                                      })
+                                    }
+                                    className="w-full px-3 py-2 flex items-center justify-between gap-2 text-xs text-[var(--j-text-dim)] hover:text-[var(--j-text)] cursor-pointer"
+                                  >
+                                    <span className="inline-flex items-center gap-1.5">
+                                      {traceExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                                      <span>
+                                        Activity
+                                        {meta.steps?.length ? ` · ${meta.steps.length} steps` : ""}
+                                        {meta.plan?.length ? ` · ${meta.plan.length} planned` : ""}
+                                      </span>
+                                    </span>
+                                    <span className="text-[11px] text-[var(--j-text-faint)]">
+                                      {traceExpanded ? "Hide" : "Show"}
+                                    </span>
+                                  </button>
+                                  {traceExpanded && (
+                                    <div className="px-3 pb-3 pt-1 border-t border-[var(--j-border)] space-y-2 text-xs">
+                                      {meta.plan && meta.plan.length > 0 && (
+                                        <ol className="list-decimal list-inside space-y-0.5 text-[var(--j-text-dim)]">
+                                          {meta.plan.map((step, i) => (
+                                            <li key={i}>{step}</li>
+                                          ))}
+                                        </ol>
+                                      )}
+                                      {meta.steps && meta.steps.length > 0 && (
+                                        <div className="space-y-1 font-mono text-[11px]">
+                                          {meta.steps.map((s, i) => (
+                                            <div key={i} className="flex items-start gap-2 text-[var(--j-text-dim)]">
+                                              <span className={s.status === "warning" ? "text-amber-500" : "text-emerald-500"}>
+                                                {s.status === "warning" ? "!" : "✓"}
                                               </span>
-                                            )}
-                                            <span className="text-[10px] font-mono text-[var(--j-text-faint)] truncate">
-                                              {finding.file_path}
-                                              {finding.line_hint ? `:${finding.line_hint}` : ""}
-                                            </span>
-                                          </div>
-                                          <div className="text-xs font-semibold text-[var(--j-text)]">{finding.title}</div>
-                                        </div>
-                                        {open ? (
-                                          <ChevronDown className="w-3.5 h-3.5 shrink-0 text-[var(--j-text-faint)] mt-1" />
-                                        ) : (
-                                          <ChevronRight className="w-3.5 h-3.5 shrink-0 text-[var(--j-text-faint)] mt-1" />
-                                        )}
-                                      </button>
-                                      {open && (
-                                        <div className="px-3 pb-3 pt-1 border-t border-[var(--j-border)] space-y-2 text-xs">
-                                          <p className="text-[var(--j-text-dim)] leading-relaxed">{finding.description}</p>
-                                          {finding.exploit_scenario && (
-                                            <div className="rounded-md bg-red-500/10 border border-red-500/20 p-2.5 text-[11px] text-red-200 space-y-0.5">
-                                              <div className="font-semibold flex items-center gap-1">
-                                                <AlertTriangle className="w-3 h-3" />
-                                                <span>Risk / Impact</span>
-                                              </div>
-                                              <p>{finding.exploit_scenario}</p>
+                                              <span className="text-[var(--j-text)] shrink-0">{s.label}</span>
+                                              <span className="text-[var(--j-text-faint)] truncate">{s.detail}</span>
                                             </div>
-                                          )}
-                                          <p className="text-[11px] text-[var(--j-text)]">
-                                            <span className="font-semibold">Fix: </span>
-                                            {finding.remediation}
-                                          </p>
-                                          <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                                            {files.some((f) => f.path === finding.file_path) && (
-                                              <button
-                                                type="button"
-                                                onClick={() => handleInspectPath(finding.file_path)}
-                                                className="h-7 px-2.5 rounded-md border border-[var(--j-border)] bg-[var(--j-surface)] text-[11px] text-[var(--j-text)] hover:bg-[var(--j-surface-hover)]"
-                                              >
-                                                Open File
-                                              </button>
-                                            )}
-                                            {finding.patched_code && activeProjectId && (
-                                              <button
-                                                type="button"
-                                                disabled={applyingKey === fKey}
-                                                onClick={() => void handleApplyFindingFix(finding, fKey)}
-                                                className="h-7 px-2.5 rounded-md bg-white text-black text-[11px] font-semibold hover:bg-neutral-200 disabled:opacity-40 inline-flex items-center gap-1"
-                                              >
-                                                {applyingKey === fKey ? (
-                                                  <Loader2 className="w-3 h-3 animate-spin" />
-                                                ) : (
-                                                  <ShieldCheck className="w-3 h-3" />
-                                                )}
-                                                <span>Apply Secure Fix</span>
-                                              </button>
-                                            )}
-                                          </div>
+                                          ))}
                                         </div>
                                       )}
                                     </div>
+                                  )}
+                                </div>
+                              )}
+
+                              {/* Main editorial response prose */}
+                              <div dir="auto" className="whitespace-pre-wrap leading-7">
+                                {displayContent}
+                                {isStreamingThis && (
+                                  <span className="inline-block w-1.5 h-4 ms-0.5 bg-[var(--j-text)] align-middle animate-pulse" />
+                                )}
+                              </div>
+
+                              {/* Clean File Modification Summaries + Expandable Diff */}
+                              {!isStreamingThis && meta.updated_files && meta.updated_files.length > 0 && (
+                                <div className="rounded-lg border border-[var(--j-border)] overflow-hidden divide-y divide-[var(--j-border)]">
+                                  {meta.updated_files.map((patch, idx) => {
+                                    const pKey = `${msg.id}-p-${idx}`;
+                                    const existing = files.find((f) => f.path === patch.path);
+                                    const originalContent = patch.previous_content ?? existing?.content ?? "";
+                                    const delta = countLineDelta(originalContent, patch.content);
+                                    const alreadyApplied = patch.applied || dismissedPatchKeys.has(pKey);
+                                    const isExpanded = expandedPatchKeys.has(pKey);
+
+                                    return (
+                                      <div key={pKey} className="bg-[var(--j-bg-sub)]/40">
+                                        <div className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setExpandedPatchKeys((prev) => {
+                                                const next = new Set(prev);
+                                                if (next.has(pKey)) next.delete(pKey);
+                                                else next.add(pKey);
+                                                return next;
+                                              })
+                                            }
+                                            className="min-w-0 flex items-center gap-2 text-left cursor-pointer"
+                                          >
+                                            {isExpanded ? <ChevronDown className="w-3.5 h-3.5 shrink-0 text-[var(--j-text-faint)]" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0 text-[var(--j-text-faint)]" />}
+                                            <span className="font-mono text-[var(--j-text)] truncate">{patch.path}</span>
+                                            <span className="font-mono text-[11px] tabular-nums text-emerald-600 dark:text-emerald-400">+{delta.added}</span>
+                                            <span className="font-mono text-[11px] tabular-nums text-red-600 dark:text-red-400">-{delta.removed}</span>
+                                            {alreadyApplied && (
+                                              <span className="text-[11px] text-[var(--j-text-faint)]">Applied</span>
+                                            )}
+                                          </button>
+
+                                          <div className="flex items-center gap-1.5 shrink-0">
+                                            {existing && (
+                                              <button
+                                                type="button"
+                                                onClick={() => openFile(existing)}
+                                                className="h-6 px-2 rounded border border-[var(--j-border)] hover:bg-[var(--j-surface-hover)] text-[11px] text-[var(--j-text-dim)] cursor-pointer"
+                                              >
+                                                Open
+                                              </button>
+                                            )}
+                                            {!alreadyApplied && (
+                                              <>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => setDismissedPatchKeys((prev) => new Set(prev).add(pKey))}
+                                                  className="h-6 px-2 rounded border border-[var(--j-border)] hover:bg-[var(--j-surface-hover)] text-[11px] text-[var(--j-text-dim)] cursor-pointer"
+                                                >
+                                                  Reject
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  disabled={applyingKey === pKey}
+                                                  onClick={() => void handleApplyPatch(patch, pKey)}
+                                                  className="h-6 px-2.5 rounded bg-[var(--j-accent)] text-[var(--j-accent-fg)] text-[11px] font-medium cursor-pointer disabled:opacity-50"
+                                                >
+                                                  {applyingKey === pKey ? "Applying..." : "Apply"}
+                                                </button>
+                                              </>
+                                            )}
+                                          </div>
+                                        </div>
+
+                                        {isExpanded && (
+                                          <div className="p-2 border-t border-[var(--j-border)] bg-[var(--j-bg)]">
+                                            <DiffViewer
+                                              compact
+                                              filePath={patch.path}
+                                              original={originalContent}
+                                              proposed={patch.content}
+                                              reason={patch.reason}
+                                            />
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+
+                              {/* Proposed Safe Commands */}
+                              {!isStreamingThis && meta.proposed_commands && meta.proposed_commands.length > 0 && (
+                                <div className="rounded-lg border border-[var(--j-border)] divide-y divide-[var(--j-border)] overflow-hidden">
+                                  {meta.proposed_commands.map((pc, idx) => (
+                                    <div key={idx} className="px-3 py-2 flex items-center justify-between gap-2 bg-[var(--j-bg-sub)]/30 text-xs">
+                                      <div className="min-w-0">
+                                        <div className="font-mono text-[12px] text-[var(--j-text)] truncate">$ {pc.command}</div>
+                                        <div className="text-[11px] text-[var(--j-text-faint)] truncate">{pc.reason}</div>
+                                      </div>
+                                      {pc.allowed && (
+                                        <button
+                                          type="button"
+                                          disabled={!activeProjectId}
+                                          onClick={() => handleRunProposedCommand(pc.command)}
+                                          className="shrink-0 h-7 px-2.5 rounded-md border border-[var(--j-border)] hover:bg-[var(--j-surface-hover)] text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                                        >
+                                          <Play className="w-3 h-3" />
+                                          <span>Run</span>
+                                        </button>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+
+                              {/* Verification Hints */}
+                              {!isStreamingThis && meta.verification_issues && meta.verification_issues.length > 0 && (
+                                <div className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-3 py-2 space-y-1 text-xs">
+                                  <div className="font-medium text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
+                                    <AlertTriangle className="w-3.5 h-3.5" />
+                                    <span>Static checks ({meta.verification_issues.length})</span>
+                                  </div>
+                                  {meta.verification_issues.slice(0, 6).map((vi, idx) => (
+                                    <button
+                                      key={idx}
+                                      type="button"
+                                      onClick={() => openFileByPath(vi.file)}
+                                      className="block w-full text-left font-mono text-[11px] text-[var(--j-text-dim)] hover:text-[var(--j-text)] truncate cursor-pointer"
+                                    >
+                                      {vi.file}:{vi.line} · {vi.message}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+
+                              {/* Security Audit Findings */}
+                              {!isStreamingThis && meta.audit && (
+                                <div className="rounded-lg border border-[var(--j-border)] divide-y divide-[var(--j-border)] overflow-hidden text-xs">
+                                  <div className="px-3 py-2 bg-[var(--j-bg-sub)]/60 flex items-center justify-between">
+                                    <span className="font-medium inline-flex items-center gap-1.5">
+                                      <ShieldAlert className="w-3.5 h-3.5" />
+                                      <span>Security audit · {meta.audit.overall_rating}</span>
+                                    </span>
+                                    <span className="font-mono tabular-nums text-[var(--j-text-dim)]">
+                                      Risk {meta.audit.risk_score}/100
+                                    </span>
+                                  </div>
+                                  {meta.audit.findings.map((finding, idx) => {
+                                    const fKey = `${msg.id}-f-${idx}`;
+                                    const expanded = expandedFindingKey === fKey;
+                                    return (
+                                      <div key={fKey} className="px-3 py-2 space-y-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => setExpandedFindingKey(expanded ? null : fKey)}
+                                          className="w-full text-left flex items-center justify-between gap-2 cursor-pointer"
+                                        >
+                                          <span className="font-medium truncate">{finding.title}</span>
+                                          <span className={`uppercase text-[10px] font-semibold shrink-0 ${SEVERITY_TEXT[finding.severity]}`}>
+                                            {finding.severity}
+                                          </span>
+                                        </button>
+                                        <div className="font-mono text-[11px] text-[var(--j-text-faint)] truncate">
+                                          {finding.file_path} · {finding.cwe}
+                                        </div>
+                                        {expanded && (
+                                          <div className="pt-1.5 space-y-2 border-t border-[var(--j-border)]">
+                                            <p className="text-xs text-[var(--j-text-dim)]">{finding.description}</p>
+                                            <div className="flex items-center gap-2">
+                                              <button
+                                                type="button"
+                                                onClick={() => openFileByPath(finding.file_path)}
+                                                className="h-6 px-2.5 rounded border border-[var(--j-border)] text-[11px] cursor-pointer"
+                                              >
+                                                Inspect file
+                                              </button>
+                                              {finding.patched_code && (
+                                                <button
+                                                  type="button"
+                                                  disabled={applyingKey === fKey}
+                                                  onClick={() => void handleApplyFindingFix(finding, fKey)}
+                                                  className="h-6 px-2.5 rounded bg-[var(--j-accent)] text-[var(--j-accent-fg)] text-[11px] font-medium cursor-pointer"
+                                                >
+                                                  {applyingKey === fKey ? "Applying..." : "Apply fix"}
+                                                </button>
+                                              )}
+                                            </div>
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </article>
+                          );
+                        })
+                      )}
+
+                      {sending && (
+                        <div className="flex items-center gap-2.5 text-xs text-[var(--j-text-dim)] py-2">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>{activityLabel}</span>
+                          <span className="text-[var(--j-text-faint)] font-mono">({intelligenceMode.toUpperCase()})</span>
+                        </div>
+                      )}
+                      <div ref={chatEndRef} />
+                    </div>
+                  </div>
+
+                  {/* Compact Bottom Message Composer */}
+                  <div className="shrink-0 px-4 pb-4 pt-2 bg-[var(--j-bg)]">
+                    <div className="max-w-3xl mx-auto rounded-2xl border border-[var(--j-border)] bg-[var(--j-surface)] focus-within:border-[var(--j-border-strong)] transition-colors">
+                      <textarea
+                        ref={composerRef}
+                        rows={1}
+                        value={composer}
+                        onChange={(e) => setComposer(e.target.value)}
+                        onKeyDown={(e: KeyboardEvent<HTMLTextAreaElement>) => {
+                          if (e.key === "Enter" && !e.shiftKey) {
+                            e.preventDefault();
+                            void handleSend();
+                          }
+                        }}
+                        placeholder={
+                          activeProject
+                            ? `Message OTEX Code about ${activeProject.name}...`
+                            : "Ask OTEX Code to build, refactor, debug, or audit..."
+                        }
+                        className="oten-composer-input w-full resize-none bg-transparent px-4 pt-3 pb-2 text-sm text-[var(--j-text)] placeholder-[var(--j-text-faint)] focus:outline-none max-h-40"
+                      />
+
+                      <div className="px-2.5 pb-2.5 pt-1 flex flex-wrap items-center justify-between gap-2">
+                        {/* Left composer controls: Attach files & Select Project */}
+                        <div className="flex items-center gap-1 min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => filesInputRef.current?.click()}
+                            title="Attach files"
+                            className="h-7 px-2 rounded-lg text-xs text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          >
+                            <Paperclip className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline">Attach</span>
+                          </button>
+
+                          <div className="relative" ref={composerProjMenuRef}>
+                            <button
+                              type="button"
+                              onClick={() => setShowComposerProjectMenu((v) => !v)}
+                              className="h-7 px-2 rounded-lg text-xs text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] inline-flex items-center gap-1.5 max-w-[180px] cursor-pointer"
+                            >
+                              <FolderKanban className="w-3.5 h-3.5 shrink-0" />
+                              <span className="truncate">{activeProject ? activeProject.name : "Select project"}</span>
+                              <ChevronDown className="w-3 h-3 shrink-0 opacity-70" />
+                            </button>
+                            {showComposerProjectMenu && (
+                              <div className="absolute left-0 bottom-9 z-50">
+                                {renderProjectDropdownContent(() => setShowComposerProjectMenu(false))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Right composer controls: LOW / MEDIUM / HIGH / ULTRA + Send / Stop */}
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <div className="relative" ref={modePopoverRef}>
+                            <button
+                              type="button"
+                              onClick={() => setShowModePopover((v) => !v)}
+                              title={activeModeConfig.description}
+                              className="h-7 px-2.5 rounded-lg border border-[var(--j-border)] bg-[var(--j-bg-sub)] hover:bg-[var(--j-surface-hover)] text-[11px] font-mono font-medium text-[var(--j-text)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            >
+                              <span>{intelligenceMode.toUpperCase()}</span>
+                              <ChevronDown className="w-3 h-3 opacity-60" />
+                            </button>
+                            {showModePopover && (
+                              <div className="absolute right-0 bottom-9 z-50 w-64 rounded-xl border border-[var(--j-border-strong)] bg-[var(--j-surface)] shadow-xl p-1.5 space-y-0.5">
+                                {modes.map((m) => {
+                                  const active = m.mode === intelligenceMode;
+                                  return (
+                                    <button
+                                      key={m.mode}
+                                      type="button"
+                                      onClick={() => {
+                                        setIntelligenceMode(m.mode);
+                                        setShowModePopover(false);
+                                      }}
+                                      className={`w-full text-left px-2.5 py-2 rounded-lg cursor-pointer ${
+                                        active ? "bg-[var(--j-surface-active)]" : "hover:bg-[var(--j-surface-hover)]"
+                                      }`}
+                                    >
+                                      <div className="flex items-center justify-between text-xs">
+                                        <span className="font-mono font-semibold text-[var(--j-text)]">{m.label}</span>
+                                        <span className="text-[10px] text-[var(--j-text-faint)] tabular-nums">
+                                          {Math.round(m.contextChars / 1000)}k · {m.maxFiles} files
+                                        </span>
+                                      </div>
+                                      <div className="text-[11px] text-[var(--j-text-dim)] mt-0.5 leading-snug">
+                                        {m.description}
+                                      </div>
+                                    </button>
                                   );
                                 })}
                               </div>
                             )}
                           </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })
-          )}
 
-          {sending && (
-            <div className="flex items-center gap-2.5 pl-7 text-xs text-[var(--j-text-dim)]">
-              <Loader2 className="w-4 h-4 animate-spin" />
-              <span>
-                {activeProject
-                  ? `OTEX Code is reading ${activeProject.name} and working on your request...`
-                  : "OTEX Code is building your solution..."}
-              </span>
-            </div>
-          )}
-
-          <div ref={chatEndRef} />
-        </div>
-      </div>
-
-      {/* Bottom Chat Composer with "Select your project" */}
-      <div className="shrink-0 px-4 pb-4 pt-2 bg-[var(--j-bg)]">
-        <div className="max-w-3xl mx-auto">
-          <div className="rounded-2xl border border-[var(--j-border-strong)] bg-[var(--j-surface)] p-2.5 shadow-lg space-y-2">
-            <textarea
-              value={composer}
-              onChange={(e) => setComposer(e.target.value)}
-              onKeyDown={handleComposerKeyDown}
-              rows={2}
-              placeholder={
-                activeProject
-                  ? `Tell OTEX Code what to build, fix, or audit in ${activeProject.name}...`
-                  : "Ask OTEX Code to build any app, website, API, or select a project below..."
-              }
-              className="w-full px-2 pt-1.5 pb-0.5 bg-transparent text-sm text-[var(--j-text)] placeholder:text-[var(--j-text-faint)] focus:outline-none resize-none max-h-40"
-            />
-
-            {/* Bottom Controls Row: "Select your project" + Send */}
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--j-border)]">
-              <div className="relative flex flex-wrap items-center gap-1.5" ref={projectMenuRef}>
-                <button
-                  type="button"
-                  disabled={importing}
-                  onClick={() => setShowProjectMenu((v) => !v)}
-                  className={`h-8 px-3 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
-                    activeProject
-                      ? "border-white/30 bg-white/10 text-[var(--j-text)]"
-                      : "border-[var(--j-border)] bg-[var(--j-bg)] text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:border-[var(--j-border-strong)]"
-                  }`}
-                >
-                  {importing ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <FolderOpen className="w-3.5 h-3.5" />
-                  )}
-                  <span className="max-w-[180px] truncate">
-                    {importing
-                      ? "Importing..."
-                      : activeProject
-                        ? `${activeProject.name} (${selectedFileIds.length}/${files.length})`
-                        : "Select your project"}
-                  </span>
-                  <ChevronDown className="w-3 h-3 opacity-70" />
-                </button>
-
-                {activeProject && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => void attachProject(null, true)}
-                      title="Detach project"
-                      className="h-8 w-8 rounded-xl border border-[var(--j-border)] bg-[var(--j-bg)] text-[var(--j-text-faint)] hover:text-[var(--j-text)] flex items-center justify-center"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={sending || files.length === 0}
-                      onClick={() =>
-                        void handleSend(
-                          "Run a comprehensive security and vulnerability audit on this project. Report severity, CWE, impact, and secure patched code for every real vulnerability found."
-                        )
-                      }
-                      className="h-8 px-2.5 rounded-xl border border-[var(--j-border)] bg-[var(--j-bg)] text-xs font-medium text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:border-[var(--j-border-strong)] disabled:opacity-40 inline-flex items-center gap-1"
-                    >
-                      <ShieldAlert className="w-3.5 h-3.5" />
-                      <span className="hidden sm:inline">Audit</span>
-                    </button>
-                  </>
-                )}
-
-                {/* Popover Menu */}
-                {showProjectMenu && (
-                  <div className="absolute bottom-10 left-0 z-40 w-72 sm:w-80 rounded-2xl border border-[var(--j-border-strong)] bg-[var(--j-bg-sub)] shadow-2xl p-2 space-y-1.5">
-                    <div className="px-2 pt-1 pb-0.5 text-[10px] font-mono uppercase tracking-wider text-[var(--j-text-faint)]">
-                      Import From Device
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => folderInputRef.current?.click()}
-                      className="w-full px-2.5 py-2 rounded-xl hover:bg-[var(--j-surface-hover)] text-left flex items-center gap-2.5 text-xs text-[var(--j-text)]"
-                    >
-                      <FolderUp className="w-4 h-4 text-[var(--j-text-dim)] shrink-0" />
-                      <div className="min-w-0">
-                        <div className="font-semibold">Import Project Folder</div>
-                        <div className="text-[10px] text-[var(--j-text-faint)]">Reads your entire codebase</div>
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => filesInputRef.current?.click()}
-                      className="w-full px-2.5 py-2 rounded-xl hover:bg-[var(--j-surface-hover)] text-left flex items-center gap-2.5 text-xs text-[var(--j-text)]"
-                    >
-                      <Upload className="w-4 h-4 text-[var(--j-text-dim)] shrink-0" />
-                      <div className="min-w-0">
-                        <div className="font-semibold">
-                          {activeProject ? "Add Files to Project" : "Upload Code Files"}
+                          {sending || streamingMsgId !== null ? (
+                            <button
+                              type="button"
+                              onClick={handleStop}
+                              title="Stop"
+                              className="h-7 w-7 rounded-full bg-[var(--j-text)] text-[var(--j-bg)] flex items-center justify-center cursor-pointer hover:opacity-90"
+                            >
+                              <Square className="w-3 h-3 fill-current" />
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={!composer.trim()}
+                              onClick={() => void handleSend()}
+                              title="Send"
+                              className="h-7 w-7 rounded-full bg-[var(--j-accent)] text-[var(--j-accent-fg)] flex items-center justify-center cursor-pointer disabled:opacity-30 hover:bg-[var(--j-accent-hover)]"
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
-                        <div className="text-[10px] text-[var(--j-text-faint)]">Select one or multiple files</div>
                       </div>
-                    </button>
-
-                    <div className="pt-1.5 border-t border-[var(--j-border)] px-2 text-[10px] font-mono uppercase tracking-wider text-[var(--j-text-faint)]">
-                      Saved Projects ({projects.length})
-                    </div>
-                    <div className="max-h-48 overflow-y-auto space-y-0.5">
-                      <button
-                        type="button"
-                        onClick={() => void attachProject(null, true)}
-                        className={`w-full px-2.5 py-1.5 rounded-lg text-left text-xs flex items-center justify-between gap-2 ${
-                          activeProjectId === null
-                            ? "bg-[var(--j-surface-hover)] text-[var(--j-text)] font-semibold"
-                            : "text-[var(--j-text-dim)] hover:bg-[var(--j-surface)]"
-                        }`}
-                      >
-                        <span className="inline-flex items-center gap-2">
-                          <Wand2 className="w-3.5 h-3.5" />
-                          <span>No project (build new)</span>
-                        </span>
-                        {activeProjectId === null && <Check className="w-3.5 h-3.5" />}
-                      </button>
-
-                      {projects.map((p) => (
-                        <button
-                          key={p.id}
-                          type="button"
-                          onClick={() => void attachProject(p.id, true)}
-                          className={`w-full px-2.5 py-1.5 rounded-lg text-left text-xs flex items-center justify-between gap-2 ${
-                            activeProjectId === p.id
-                              ? "bg-[var(--j-surface-hover)] text-[var(--j-text)] font-semibold"
-                              : "text-[var(--j-text-dim)] hover:bg-[var(--j-surface)]"
-                          }`}
-                        >
-                          <span className="inline-flex items-center gap-2 min-w-0">
-                            <FolderKanban className="w-3.5 h-3.5 shrink-0" />
-                            <span className="truncate">{p.name}</span>
-                          </span>
-                          <span className="text-[10px] font-mono text-[var(--j-text-faint)] shrink-0">
-                            {p.file_count ?? 0}f
-                          </span>
-                        </button>
-                      ))}
                     </div>
                   </div>
-                )}
-              </div>
+                </>
+              )}
 
+              {/* CODE VIEW (Integrated Editor) */}
+              {mainView === "code" && (
+                <>
+                  {/* File tabs */}
+                  {openFileIds.length > 0 && (
+                    <div className="shrink-0 h-9 border-b border-[var(--j-border)] bg-[var(--j-bg-sub)]/60 flex items-center overflow-x-auto">
+                      {openFileIds.map((fid) => {
+                        const f = files.find((x) => x.id === fid);
+                        if (!f) return null;
+                        const active = fid === activeFileId;
+                        const dirty = dirtyFileIds.has(fid);
+                        return (
+                          <div
+                            key={fid}
+                            className={`shrink-0 h-full px-3 border-e border-[var(--j-border)] flex items-center gap-2 text-xs ${
+                              active
+                                ? "bg-[var(--j-bg)] text-[var(--j-text)] font-medium"
+                                : "text-[var(--j-text-dim)] hover:text-[var(--j-text)]"
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setActiveFileId(fid)}
+                              className="font-mono text-[11px] cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
+                            >
+                              <span>{f.path.split("/").pop()}</span>
+                              {dirty && <span className="w-1.5 h-1.5 rounded-full bg-amber-500" title="Unsaved changes" />}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => closeFileTab(fid)}
+                              title="Close tab"
+                              className="text-[var(--j-text-faint)] hover:text-[var(--j-text)] cursor-pointer"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {activeFile ? (
+                    <>
+                      {/* Editor Toolbar */}
+                      <div className="shrink-0 h-9 px-3 border-b border-[var(--j-border)] bg-[var(--j-bg)] flex items-center justify-between gap-2 text-[11px]">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="font-mono text-[var(--j-text-dim)] truncate">{activeFile.path}</span>
+                          <span aria-hidden="true" className="text-[var(--j-text-faint)]">·</span>
+                          <span className={isDirty ? "text-amber-500 whitespace-nowrap" : "text-[var(--j-text-faint)] whitespace-nowrap"}>
+                            {savingFile ? "Saving..." : isDirty ? "Unsaved" : "Saved"}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={triggerEditorSearch}
+                            title="Search in file (Ctrl/Cmd+F)"
+                            className="h-6 px-2 rounded border border-[var(--j-border)] text-[var(--j-text-dim)] hover:text-[var(--j-text)] inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Search className="w-3 h-3" />
+                            <span className="hidden sm:inline">Search</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!isDirty}
+                            onClick={() => setShowDiff((v) => !v)}
+                            title="Compare unsaved changes"
+                            className={`h-6 px-2 rounded border text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 ${
+                              showDiff && isDirty
+                                ? "border-[var(--j-border-strong)] bg-[var(--j-surface-active)] text-[var(--j-text)]"
+                                : "border-[var(--j-border)] text-[var(--j-text-dim)] hover:text-[var(--j-text)]"
+                            }`}
+                          >
+                            <GitCompare className="w-3 h-3" />
+                            <span className="hidden sm:inline">Diff</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setReadOnly((v) => !v)}
+                            className="h-6 px-2 rounded border border-[var(--j-border)] text-[var(--j-text-dim)] hover:text-[var(--j-text)] cursor-pointer hidden md:inline-flex items-center"
+                          >
+                            {readOnly ? "Read-only" : "Editable"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowSaveAs((v) => !v);
+                              setSaveAsPath(activeFile.path);
+                            }}
+                            className="h-6 px-2 rounded border border-[var(--j-border)] text-[var(--j-text-dim)] hover:text-[var(--j-text)] cursor-pointer hidden md:inline-flex items-center"
+                          >
+                            Save As
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleDownloadActiveFile}
+                            title="Download file"
+                            className="h-6 w-6 rounded border border-[var(--j-border)] flex items-center justify-center text-[var(--j-text-dim)] hover:text-[var(--j-text)] cursor-pointer"
+                          >
+                            <Download className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingFile || !isDirty}
+                            onClick={() => void handleSaveFile()}
+                            className="h-6 px-2.5 rounded bg-[var(--j-accent)] text-[var(--j-accent-fg)] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-35"
+                          >
+                            <Save className="w-3 h-3" />
+                            <span>Save</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {showSaveAs && (
+                        <div className="shrink-0 px-3 py-1.5 border-b border-[var(--j-border)] bg-[var(--j-bg-sub)] flex items-center gap-2 text-xs">
+                          <span className="text-[var(--j-text-dim)]">Save as</span>
+                          <input
+                            type="text"
+                            value={saveAsPath}
+                            onChange={(e) => setSaveAsPath(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") void handleSaveFile(saveAsPath);
+                              if (e.key === "Escape") setShowSaveAs(false);
+                            }}
+                            className="flex-1 h-7 px-2 rounded border border-[var(--j-border-strong)] bg-[var(--j-bg)] font-mono text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void handleSaveFile(saveAsPath)}
+                            className="h-7 px-3 rounded bg-[var(--j-accent)] text-[var(--j-accent-fg)] font-medium cursor-pointer"
+                          >
+                            Write
+                          </button>
+                        </div>
+                      )}
+
+                      <div ref={editorHostRef} className="flex-1 min-h-0 overflow-hidden flex flex-col">
+                        {showDiff && isDirty ? (
+                          <div className="flex-1 min-h-0 p-3 overflow-auto">
+                            <DiffViewer
+                              filePath={activeFile.path}
+                              original={activeFile.content}
+                              proposed={activeDraft}
+                              onAccept={() => void handleSaveFile()}
+                              onReject={() => {
+                                setDraftsByFileId((prev) => {
+                                  const next = { ...prev };
+                                  delete next[activeFile.id];
+                                  return next;
+                                });
+                                setShowDiff(false);
+                              }}
+                            />
+                          </div>
+                        ) : (
+                          <CodeMirrorEditor
+                            value={activeDraft}
+                            language={activeFile.language}
+                            readOnly={readOnly}
+                            isLightTheme={isLightTheme}
+                            onChange={(next) => setDraftsByFileId((prev) => ({ ...prev, [activeFile.id]: next }))}
+                            onSave={() => void handleSaveFile()}
+                            onCursorChange={(line, col) => setCursorPos({ line, col })}
+                          />
+                        )}
+                      </div>
+
+                      <div className="shrink-0 h-6 px-3 border-t border-[var(--j-border)] bg-[var(--j-bg-sub)] flex items-center justify-between text-[10px] font-mono text-[var(--j-text-faint)] tabular-nums">
+                        <span>{activeFile.language.toUpperCase()} · UTF-8</span>
+                        <span>
+                          Ln {cursorPos.line}, Col {cursorPos.col} · {formatBytes(activeDraft.length)}
+                        </span>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="flex-1 flex items-center justify-center p-8 text-center">
+                      <div className="max-w-sm space-y-3">
+                        <h2 className="font-display text-lg font-semibold text-[var(--j-text)]">No file open</h2>
+                        <p className="text-xs text-[var(--j-text-dim)]">
+                          Select a file from the explorer in the left sidebar, or create a new project.
+                        </p>
+                        <div className="flex items-center justify-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleOpenFolder()}
+                            className="h-8 px-3 rounded-lg border border-[var(--j-border)] hover:bg-[var(--j-surface-hover)] text-xs cursor-pointer"
+                          >
+                            Open Folder
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowNewProjModal(true)}
+                            className="h-8 px-3 rounded-lg bg-[var(--j-accent)] text-[var(--j-accent-fg)] text-xs font-medium cursor-pointer"
+                          >
+                            New Project
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {/* PREVIEW VIEW (Unchanged LivePreviewPane) */}
+              {mainView === "preview" && (
+                <LivePreviewPane files={files} entryPath={intelligence?.preview_entry} />
+              )}
+
+              {/* Preserved Templates & Docs Views (accessible via More menu) */}
+              {mainView === "templates" && (
+                <DocsAndTemplatesPane
+                  activeProject={activeProject}
+                  mode="templates"
+                  onAppliedTemplate={(p, f) => void handleAppliedTemplate(p, f)}
+                  onNotify={showToast}
+                  onError={(m) => setError(m)}
+                />
+              )}
+
+              {mainView === "docs" && (
+                <DocsAndTemplatesPane
+                  activeProject={activeProject}
+                  mode="docs"
+                  onAppliedTemplate={(p, f) => void handleAppliedTemplate(p, f)}
+                  onNotify={showToast}
+                  onError={(m) => setError(m)}
+                />
+              )}
+
+              {mainView === "skills" && (
+                <SkillsManagerPane
+                  activeProjectId={activeProjectId}
+                  intelligenceMode={intelligenceMode}
+                  onNotify={showToast}
+                  onError={(m) => setError(m)}
+                />
+              )}
+            </div>
+
+            {/* Optional Right Slide-Over: Project Intelligence & Snapshots */}
+            {showIntelDrawer && (
+              <aside className="w-72 shrink-0 border-s border-[var(--j-border)] bg-[var(--j-bg-sub)]/60 flex flex-col min-h-0">
+                <div className="shrink-0 h-9 px-3 border-b border-[var(--j-border)] flex items-center justify-between text-xs">
+                  <span className="font-medium text-[var(--j-text)]">Project Intel &amp; Snapshots</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowIntelDrawer(false)}
+                    className="text-[var(--j-text-faint)] hover:text-[var(--j-text)] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <ProjectIntelligencePane
+                  intelligence={intelligence}
+                  snapshots={snapshots}
+                  onOpenFilePath={openFileByPath}
+                  onRestoreSnapshot={(id) => void handleRestoreSnapshot(id)}
+                />
+              </aside>
+            )}
+          </div>
+
+          {/* Bottom Collapsible Sandboxed Terminal (unchanged engine) */}
+          {terminalOpen && (
+            <div className="shrink-0 h-60 border-t border-[var(--j-border)] flex flex-col overflow-hidden">
+              <TerminalPane
+                projectId={activeProjectId}
+                intelligence={intelligence}
+                externalCommand={queuedTerminalCmd}
+                onExternalCommandConsumed={() => setQueuedTerminalCmd(null)}
+              />
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* New Project Modal */}
+      {showNewProjModal && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl border border-[var(--j-border-strong)] bg-[var(--j-surface)] p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-base font-semibold text-[var(--j-text)]">New Project</h2>
               <button
                 type="button"
-                onClick={() => void handleSend()}
-                disabled={sending || !composer.trim()}
-                aria-label="Send message to OTEX Code"
-                className="h-8 px-3.5 rounded-xl bg-white text-black text-xs font-semibold hover:bg-neutral-200 disabled:opacity-40 inline-flex items-center gap-1.5"
+                onClick={() => setShowNewProjModal(false)}
+                className="cursor-pointer text-[var(--j-text-faint)] hover:text-[var(--j-text)]"
               >
-                {sending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowUp className="w-3.5 h-3.5" />}
-                <span>Send</span>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-3 text-xs">
+              <div className="space-y-1">
+                <label className="text-[11px] font-medium text-[var(--j-text-dim)]">Name</label>
+                <input
+                  type="text"
+                  value={newProjName}
+                  onChange={(e) => setNewProjName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void handleCreateProject();
+                  }}
+                  placeholder="my-project"
+                  autoFocus
+                  className="w-full h-9 px-3 rounded-lg border border-[var(--j-border)] bg-[var(--j-bg)] text-[var(--j-text)]"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] font-medium text-[var(--j-text-dim)]">Stack</label>
+                <select
+                  value={newProjStack}
+                  onChange={(e) => setNewProjStack(e.target.value as OtexStack)}
+                  className="w-full h-9 px-2.5 rounded-lg border border-[var(--j-border)] bg-[var(--j-bg)] text-[var(--j-text)]"
+                >
+                  {STACK_OPTIONS.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <label className="inline-flex items-center gap-2 text-[var(--j-text-dim)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newProjIncludeStarter}
+                  onChange={(e) => setNewProjIncludeStarter(e.target.checked)}
+                />
+                <span>Include starter files</span>
+              </label>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--j-border)]">
+              <button
+                type="button"
+                onClick={() => setShowNewProjModal(false)}
+                className="h-8 px-3 rounded-lg border border-[var(--j-border)] text-xs cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={creatingProj || !newProjName.trim()}
+                onClick={() => void handleCreateProject()}
+                className="h-8 px-4 rounded-lg bg-[var(--j-accent)] text-[var(--j-accent-fg)] text-xs font-semibold cursor-pointer disabled:opacity-40"
+              >
+                {creatingProj ? "Creating..." : "Create"}
               </button>
             </div>
           </div>
-          <div className="mt-1.5 text-center text-[10px] text-[var(--j-text-faint)]">
-            OTEX Code is specialized in software engineering &amp; defensive vulnerability auditing.
-          </div>
         </div>
-      </div>
+      )}
 
-      {/* Slide-Over Project Files & Code Editor Drawer */}
-      {showDrawer && activeProject && (
-        <div className="absolute inset-0 z-50 bg-black/60 backdrop-blur-xs flex justify-end">
-          <div className="w-full max-w-4xl h-full bg-[var(--j-bg)] border-l border-[var(--j-border-strong)] flex flex-col shadow-2xl">
-            <div className="shrink-0 h-12 px-4 border-b border-[var(--j-border)] bg-[var(--j-bg-sub)] flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <FolderKanban className="w-4 h-4 text-[var(--j-text)] shrink-0" />
-                <span className="font-display text-sm font-bold truncate">{activeProject.name}</span>
-                <span className="text-[11px] font-mono text-[var(--j-text-faint)] shrink-0">
-                  {selectedFileIds.length}/{files.length} targeted
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => void api.otex.exportProject(activeProject.id, activeProject.name)}
-                  className="h-8 px-2.5 rounded-lg border border-[var(--j-border)] bg-[var(--j-surface)] text-xs text-[var(--j-text)] inline-flex items-center gap-1.5"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Export</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowDrawer(false)}
-                  className="w-8 h-8 rounded-lg hover:bg-[var(--j-surface-hover)] flex items-center justify-center text-[var(--j-text-dim)]"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
+      {pendingFolderImport && (
+        <OpenFolderModal
+          pending={pendingFolderImport}
+          importing={importing}
+          progress={folderImportProgress}
+          progressLabel={folderImportLabel}
+          error={folderImportError}
+          onCancel={() => {
+            if (importing) return;
+            setPendingFolderImport(null);
+            setFolderImportError(null);
+            setFolderImportProgress(0);
+            setFolderImportLabel("");
+          }}
+          onConfirmImport={(name) => void handleConfirmFolderImport(name)}
+        />
+      )}
 
-            <div className="flex-1 min-h-0 flex flex-col sm:flex-row overflow-hidden">
-              {/* File List */}
-              <div className="w-full sm:w-64 shrink-0 border-b sm:border-b-0 sm:border-r border-[var(--j-border)] bg-[var(--j-bg-sub)] flex flex-col max-h-56 sm:max-h-none">
-                <div className="shrink-0 p-2.5 border-b border-[var(--j-border)] space-y-2">
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-[11px] font-mono uppercase text-[var(--j-text-faint)]">Files</span>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => setShowNewFile((v) => !v)}
-                        title="New file"
-                        className="w-6 h-6 rounded border border-[var(--j-border)] bg-[var(--j-surface)] flex items-center justify-center text-[var(--j-text-dim)] hover:text-[var(--j-text)]"
-                      >
-                        <FilePlus2 className="w-3 h-3" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => filesInputRef.current?.click()}
-                        title="Upload files"
-                        className="w-6 h-6 rounded border border-[var(--j-border)] bg-[var(--j-surface)] flex items-center justify-center text-[var(--j-text-dim)] hover:text-[var(--j-text)]"
-                      >
-                        <Upload className="w-3 h-3" />
-                      </button>
-                    </div>
-                  </div>
-                  {showNewFile && (
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="text"
-                        value={newFilePath}
-                        onChange={(e) => setNewFilePath(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") void handleCreateFile();
-                          if (e.key === "Escape") setShowNewFile(false);
-                        }}
-                        placeholder="src/app.ts"
-                        className="flex-1 min-w-0 h-7 rounded bg-[var(--j-bg)] border border-[var(--j-border)] px-2 text-[11px] font-mono text-[var(--j-text)]"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => void handleCreateFile()}
-                        className="h-7 px-2 rounded bg-white text-black text-[11px] font-semibold"
-                      >
-                        Add
-                      </button>
-                    </div>
-                  )}
-                  <div className="flex items-center justify-between text-[10px] text-[var(--j-text-faint)]">
-                    <span>AI Context</span>
-                    <div className="flex items-center gap-2">
-                      <button type="button" onClick={() => setSelectedFileIds(files.map((f) => f.id))}>
-                        All
-                      </button>
-                      <button type="button" onClick={() => setSelectedFileIds([])}>
-                        None
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
-                  {files.map((f) => {
-                    const checked = selectedFileIds.includes(f.id);
-                    const active = f.id === activeFileId;
-                    return (
-                      <div
-                        key={f.id}
-                        className={`group flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-xs ${
-                          active
-                            ? "bg-[var(--j-surface-hover)] text-[var(--j-text)]"
-                            : "text-[var(--j-text-dim)] hover:bg-[var(--j-surface)]"
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => toggleFileSelected(f.id)}
-                          className="shrink-0"
-                          title={checked ? "Exclude from AI" : "Include in AI"}
-                        >
-                          {checked ? <CheckSquare className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5 opacity-60" />}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActiveFileId(f.id);
-                            setDraftContent(f.content);
-                          }}
-                          className="flex-1 min-w-0 flex items-center gap-1.5 text-left"
-                        >
-                          <span className="truncate font-mono text-[11px]">{f.path}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteFile(f)}
-                          className="opacity-0 group-hover:opacity-100 text-[var(--j-text-faint)] hover:text-red-400"
-                          title="Delete file"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                <div className="shrink-0 p-2 border-t border-[var(--j-border)]">
-                  {confirmDeleteProj ? (
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-red-300">Delete project?</span>
-                      <div className="flex gap-1">
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteProj(false)}
-                          className="px-2 py-0.5 rounded border border-[var(--j-border)]"
-                        >
-                          No
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteProject()}
-                          className="px-2 py-0.5 rounded bg-red-600 text-white font-semibold"
-                        >
-                          Yes
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteProj(true)}
-                      className="w-full h-7 rounded text-[11px] text-[var(--j-text-faint)] hover:text-red-300 hover:bg-red-500/10 inline-flex items-center justify-center gap-1"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                      <span>Delete Project</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Editor */}
-              <div className="flex-1 min-w-0 min-h-0 flex flex-col">
-                {activeFile ? (
-                  <>
-                    <div className="shrink-0 h-10 px-3 border-b border-[var(--j-border)] bg-[var(--j-surface)] flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <FileCode2 className="w-3.5 h-3.5 text-[var(--j-text-dim)] shrink-0" />
-                        <span className="font-mono text-xs truncate">{activeFile.path}</span>
-                        <span className="text-[10px] font-mono text-[var(--j-text-faint)] hidden sm:inline">
-                          {formatBytes(draftContent.length)}
-                        </span>
-                        {isDirty && <span className="text-[10px] text-amber-300 font-mono">• unsaved</span>}
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={handleDownloadActiveFile}
-                          className="h-7 px-2 rounded border border-[var(--j-border)] bg-[var(--j-bg)] text-[var(--j-text-dim)] hover:text-[var(--j-text)]"
-                          title="Download file"
-                        >
-                          <Download className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={!isDirty || savingFile}
-                          onClick={() => void handleSaveActiveFile()}
-                          className="h-7 px-2.5 rounded bg-white text-black text-[11px] font-semibold disabled:opacity-40 inline-flex items-center gap-1"
-                        >
-                          {savingFile ? <Loader2 className="w-3 h-3 animate-spin" /> : <Save className="w-3 h-3" />}
-                          <span>Save</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="flex-1 min-h-0 flex overflow-auto font-mono text-xs leading-6">
-                      <div
-                        aria-hidden="true"
-                        className="shrink-0 select-none py-3 px-2.5 text-right text-[var(--j-text-faint)] border-r border-[var(--j-border)] bg-[var(--j-bg-sub)]/60 tabular-nums"
-                      >
-                        {Array.from({ length: lineCount }).map((_, i) => (
-                          <div key={i}>{i + 1}</div>
-                        ))}
-                      </div>
-                      <textarea
-                        value={draftContent}
-                        onChange={(e) => setDraftContent(e.target.value)}
-                        onKeyDown={(e) => {
-                          if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
-                            e.preventDefault();
-                            if (isDirty && !savingFile) void handleSaveActiveFile();
-                          }
-                        }}
-                        spellCheck={false}
-                        className="flex-1 min-w-[300px] min-h-full py-3 px-3 bg-transparent text-[var(--j-text)] focus:outline-none resize-none whitespace-pre overflow-x-auto leading-6"
-                      />
-                    </div>
-                  </>
-                ) : (
-                  <div className="flex-1 flex items-center justify-center text-xs text-[var(--j-text-faint)]">
-                    Select a file to view or edit.
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
+      {showExportModal && activeProject && (
+        <ExportProjectModal
+          projectId={activeProject.id}
+          projectName={activeProject.name}
+          onClose={() => setShowExportModal(false)}
+          onNotify={showToast}
+        />
       )}
     </div>
   );

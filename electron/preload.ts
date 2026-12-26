@@ -31,6 +31,9 @@ const CHANNELS = {
   UPDATER_INSTALL: "oten:updater:install",
   UPDATER_STATE: "oten:updater:state",
   MENU_ACTION: "oten:menu:action",
+  PROJECT_OPEN_FOLDER: "oten:project:open-folder",
+  PROJECT_REVEAL_FOLDER: "oten:project:reveal-folder",
+  PROJECT_SAVE_EXPORT_ZIP: "oten:project:save-export-zip",
 } as const;
 
 function subscribe<T>(channel: string, listener: (payload: T) => void): () => void {
@@ -71,6 +74,19 @@ const api = {
     subscribe<DesktopUpdateState>(CHANNELS.UPDATER_STATE, cb),
   onMenuAction: (cb: (action: DesktopMenuAction) => void) =>
     subscribe<DesktopMenuAction>(CHANNELS.MENU_ACTION, cb),
+  openProjectFolder: (): Promise<
+    | { canceled: true }
+    | { canceled: false; name: string; localPath: string; files: Array<{ path: string; content: string }> }
+  > => ipcRenderer.invoke(CHANNELS.PROJECT_OPEN_FOLDER),
+  revealProjectFolder: (localPath: string): Promise<boolean> =>
+    ipcRenderer.invoke(CHANNELS.PROJECT_REVEAL_FOLDER, localPath),
+  saveExportZip: (payload: {
+    filename: string;
+    base64: string;
+  }): Promise<
+    | { canceled: true }
+    | { canceled: false; filePath: string; bytesWritten: number }
+  > => ipcRenderer.invoke(CHANNELS.PROJECT_SAVE_EXPORT_ZIP, payload),
 };
 
 contextBridge.exposeInMainWorld("otenDesktop", api);

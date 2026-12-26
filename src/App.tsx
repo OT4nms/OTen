@@ -8,6 +8,9 @@ import {
   Menu,
   MessageSquare,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plug,
   Settings,
   Snowflake,
   Sun,
@@ -18,8 +21,11 @@ import { api, setApiBaseUrl, setAuthToken, setUnauthorizedHandler } from "./api/
 import { AdminTerminalModal, type AdminDashboardView } from "./components/AdminTerminalModal";
 import { AuthScreen } from "./components/AuthScreen";
 import { ChatPanel } from "./components/ChatPanel";
+import { CookieConsentBanner } from "./components/CookieConsentBanner";
+import { LegalModal } from "./components/LegalModal";
 import { OfflineIndicator } from "./components/OfflineIndicator";
 import { OtexCodePanel } from "./components/OtexCodePanel";
+import { PluginsSection } from "./components/PluginsSection";
 import { PricingPanel } from "./components/PricingPanel";
 import { PublicWebsite } from "./components/PublicWebsite";
 import { PWAInstallButton } from "./components/PWAInstallButton";
@@ -33,6 +39,8 @@ import type {
   AuditLogEntry,
   AuthUser,
   Conversation,
+  CookieConsentChoice,
+  CookieConsentState,
   ModelOption,
   NavTab,
   QuotaState,
@@ -48,20 +56,32 @@ import {
   resetCloudSyncCache,
   syncWorkspaceSnapshotToCloud,
 } from "./utils/cloudStore";
+import {
+  getEffectiveCookieConsent,
+  hasOptionalCookieConsent,
+  pruneOptionalBrowserStorage,
+  readCookieConsentFromDocument,
+  setCookieConsentChoiceLocally,
+} from "./utils/cookieConsent";
 import { getUiCopy } from "./utils/i18n";
 import { applyDocumentTheme, resolveThemeId } from "./utils/themes";
 import {
   clearWorkspaceSnapshotFromBrowser,
+  getDeletedConvTombstones,
   loadUiState,
   loadWorkspaceSnapshotFromBrowser,
+  recordDeletedConvTombstone,
+  recordHistoryClearedTombstone,
   saveUiState,
   saveWorkspaceSnapshotToBrowser,
+  scrubDeletedFromSnapshot,
 } from "./utils/workspaceSync";
 
 const NAV_ICONS: Array<{ id: NavTab; icon: typeof MessageSquare }> = [
   { id: "chat", icon: MessageSquare },
   { id: "otex", icon: TerminalSquare },
   { id: "plans", icon: Crown },
+  { id: "plugins", icon: Plug },
   { id: "settings", icon: Settings },
 ];
 
@@ -76,13 +96,11 @@ function getInitials(name: string): string {
 
 function OTenLogoMark() {
   return (
-    <span className="oten-logo-wrap w-6 h-6">
-      <img
-        src="/assets/oten-logo-transparent.png"
-        alt="OTen"
-        className="oten-logo-img w-7 h-7 object-contain select-none"
-      />
-    </span>
+    <img
+      src="/assets/oten-logo-transparent.png"
+      alt="OTen"
+      className="w-6 h-6 object-contain select-none shrink-0 dark:brightness-100 brightness-0"
+    />
   );
 }
 
@@ -115,6 +133,7 @@ export default function App() {
     initialUi.activeTab && VALID_TABS.has(initialUi.activeTab as string) ? (initialUi.activeTab as NavTab) : "chat";
   const [activeTab, setActiveTab] = useState<NavTab>(initialTab);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const desktop = useDesktop();
   const [webAuthMode, setWebAuthMode] = useState<"login" | "register" | null>(() => {
     if (typeof window === "undefined") return null;
@@ -130,9 +149,16 @@ export default function App() {
   const [theme, setTheme] = useState<"charcoal" | "light">(() =>
     resolveThemeId(initialUi.theme) === "light" ? "light" : "charcoal"
   );
+  const [cookieConsent, setCookieConsent] = useState<CookieConsentState>(() => ({
+    status: readCookieConsentFromDocument(),
+    updated_at: null,
+  }));
+  const [cookieConsentBusy, setCookieConsentBusy] = useState(false);
+  const [cookiePolicyModalOpen, setCookiePolicyModalOpen] = useState(false);
+
   const [snowEnabled, setSnowEnabled] = useState<boolean>(() => {
     try {
-      return window.localStorage.getItem("oten_snow_active") === "true";
+      return hasOptionalCookieConsent() && window.localStorage.getItem("oten_snow_active") === "true";
     } catch {
       return false;
     }
@@ -162,13 +188,33 @@ export default function App() {
   const handleToggleSnow = useCallback(() => {
     setSnowEnabled((prev) => {
       const next = !prev;
-      try {
-        window.localStorage.setItem("oten_snow_active", String(next));
-      } catch {
-        // Ignore storage errors
+      if (hasOptionalCookieConsent(cookieConsent.status)) {
+        try {
+          window.localStorage.setItem("oten_snow_active", String(next));
+        } catch {
+          // Ignore storage errors
+        }
       }
       return next;
     });
+  }, [cookieConsent.status]);
+
+  const handleUpdateCookieConsent = useCallback(async (choice: CookieConsentChoice) => {
+    setCookieConsentBusy(true);
+    setCookieConsentChoiceLocally(choice);
+    setCookieConsent({ status: choice, updated_at: new Date().toISOString() });
+    if (choice === "essential") {
+      pruneOptionalBrowserStorage();
+      setSnowEnabled(false);
+    }
+    try {
+      const saved = await api.privacy.setCookieConsent(choice);
+      setCookieConsent({ status: saved.status, updated_at: saved.updated_at });
+    } catch {
+      // Cookie preference already applied locally even if offline or unauthenticated
+    } finally {
+      setCookieConsentBusy(false);
+    }
   }, []);
 
   const [aiOnline, setAiOnline] = useState(false);
@@ -264,31 +310,56 @@ export default function App() {
   const triggerWorkspaceSync = useCallback(async () => {
     if (!currentUser) return;
     try {
-      const snap = await api.exportWorkspace();
-      await saveWorkspaceSnapshotToBrowser(snap, currentUser.id);
+      const snap = scrubDeletedFromSnapshot(await api.exportWorkspace(), currentUser.id);
+      if (hasOptionalCookieConsent(cookieConsent.status)) {
+        await saveWorkspaceSnapshotToBrowser(snap, currentUser.id);
+      }
       if (firebaseUid) {
         await syncWorkspaceSnapshotToCloud(firebaseUid, snap);
       }
     } catch {
       // Best-effort snapshot sync
     }
-  }, [currentUser, firebaseUid]);
+  }, [currentUser, firebaseUid, cookieConsent.status]);
 
   const handleCloudConversationDeleted = useCallback(async (id: number) => {
     if (!currentUser) return;
     try {
+      recordDeletedConvTombstone(currentUser.id, id);
       if (firebaseUid) {
         await deleteCloudConversation(firebaseUid, id).catch(() => {});
       }
-      const snap = await api.exportWorkspace();
-      await saveWorkspaceSnapshotToBrowser(snap, currentUser.id);
+      const snap = scrubDeletedFromSnapshot(await api.exportWorkspace(), currentUser.id, [id]);
+      if (hasOptionalCookieConsent(cookieConsent.status)) {
+        await saveWorkspaceSnapshotToBrowser(snap, currentUser.id);
+      }
       if (firebaseUid) {
         await syncWorkspaceSnapshotToCloud(firebaseUid, snap);
       }
     } catch {
       // Best-effort sync
     }
-  }, [currentUser, firebaseUid]);
+  }, [currentUser, firebaseUid, cookieConsent.status]);
+
+  const handleAllConversationsCleared = useCallback(async () => {
+    if (!currentUser) return;
+    try {
+      const prevIds = conversations.map((c) => c.id);
+      recordHistoryClearedTombstone(currentUser.id, prevIds);
+      setConversations([]);
+      setActiveConversationId(null);
+      await clearWorkspaceSnapshotFromBrowser(currentUser.id);
+      if (firebaseUid) {
+        await deleteAllCloudConversations(firebaseUid).catch(() => {});
+      }
+      const snap = scrubDeletedFromSnapshot(await api.exportWorkspace(), currentUser.id, prevIds);
+      if (hasOptionalCookieConsent(cookieConsent.status)) {
+        await saveWorkspaceSnapshotToBrowser(snap, currentUser.id);
+      }
+    } catch {
+      // Best-effort sync
+    }
+  }, [currentUser, firebaseUid, conversations, cookieConsent.status]);
 
   const handleCloudConversationCleared = useCallback(async (id: number) => {
     if (!currentUser) return;
@@ -443,6 +514,10 @@ export default function App() {
             }
             setFirebaseUid(fbUser.uid);
             setCurrentUser(session.user);
+            if (session.cookie_consent) {
+              const eff = getEffectiveCookieConsent(session.cookie_consent.status);
+              setCookieConsent({ status: eff, updated_at: session.cookie_consent.updated_at });
+            }
             setQuota({
               plan: session.plan || session.user.plan || "free",
               game_studio_unlocked: Boolean(
@@ -475,6 +550,10 @@ export default function App() {
             }
           }
           setCurrentUser(me.user);
+          if (me.cookie_consent) {
+            const eff = getEffectiveCookieConsent(me.cookie_consent.status);
+            setCookieConsent({ status: eff, updated_at: me.cookie_consent.updated_at });
+          }
           setQuota({
             plan: me.plan || "free",
             game_studio_unlocked: Boolean(me.game_studio_unlocked ?? me.user?.game_studio_unlocked),
@@ -512,26 +591,53 @@ export default function App() {
     let active = true;
     (async () => {
       try {
-        const [, convList] = await Promise.all([
+        const [, convList, serverSnap, , , serverConsent] = await Promise.all([
           refreshHealthAndSettings(),
           refreshConversations(),
+          api.exportWorkspace().catch(() => null),
           refreshDocuments(),
           refreshAuditLogs(),
+          api.privacy.getCookieConsent().catch(() => null),
         ]);
         if (!active) return;
+        if (serverConsent && (serverConsent.status === "all" || serverConsent.status === "essential")) {
+          const eff = getEffectiveCookieConsent(serverConsent.status);
+          setCookieConsent({ status: eff, updated_at: serverConsent.updated_at });
+        }
 
         let serverHasMessages = false;
         if (convList.length > 0) {
           const msgRes = await api.getMessages(convList[0].id).catch(() => ({ messages: [] }));
           serverHasMessages = msgRes.messages.length > 0;
         }
-        const serverLooksFresh = convList.length <= 1 && !serverHasMessages;
+
+        const localTombstones = getDeletedConvTombstones(currentUser.id);
+        const serverHasDeletedHistory = Boolean(
+          serverSnap?.has_deleted_history ||
+            serverSnap?.workspace_cleared_at ||
+            (serverSnap?.deleted_conversation_ids && serverSnap.deleted_conversation_ids.length > 0)
+        );
+        const localHasCleared = Boolean(localTombstones.clearedAt);
+
+        const serverLooksFresh =
+          !serverHasDeletedHistory &&
+          !localHasCleared &&
+          convList.length <= 1 &&
+          !serverHasMessages;
+
         let snapshotToRestore = null;
         if (serverLooksFresh && firebaseUid) {
           snapshotToRestore = await loadCloudWorkspaceSnapshot(firebaseUid).catch(() => null);
         }
         if (serverLooksFresh && !snapshotToRestore) {
           snapshotToRestore = await loadWorkspaceSnapshotFromBrowser(currentUser.id);
+        }
+        if (snapshotToRestore) {
+          snapshotToRestore = scrubDeletedFromSnapshot(
+            snapshotToRestore,
+            currentUser.id,
+            serverSnap?.deleted_conversation_ids || []
+          );
         }
         if (
           serverLooksFresh &&
@@ -654,7 +760,11 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    const signingOutUserId = currentUser?.id;
     resetCloudSyncCache(firebaseUid);
+    if (signingOutUserId) {
+      await clearWorkspaceSnapshotFromBrowser(signingOutUserId).catch(() => {});
+    }
     if (window.otenDesktop) {
       void window.otenDesktop.clearAuthToken().catch(() => {});
     }
@@ -701,6 +811,22 @@ export default function App() {
     );
   }
 
+  const cookieBannerAndModal = !desktop.isDesktop ? (
+    <>
+      <CookieConsentBanner
+        status={cookieConsent.status}
+        busy={cookieConsentBusy}
+        onSelectChoice={(choice) => void handleUpdateCookieConsent(choice)}
+        onOpenCookiePolicy={() => setCookiePolicyModalOpen(true)}
+      />
+      <LegalModal
+        open={cookiePolicyModalOpen}
+        initialPage="cookies"
+        onClose={() => setCookiePolicyModalOpen(false)}
+      />
+    </>
+  ) : null;
+
   if (!currentUser) {
     if (!desktop.isDesktop && webAuthMode === null) {
       return (
@@ -714,6 +840,7 @@ export default function App() {
             onToggleSnow={handleToggleSnow}
             onOpenAuth={handleOpenWebAuth}
           />
+          {cookieBannerAndModal}
           <OfflineIndicator />
         </>
       );
@@ -760,6 +887,7 @@ export default function App() {
             handleAuthenticated(payload);
           }}
         />
+        {cookieBannerAndModal}
         <OfflineIndicator />
       </>
     );
@@ -772,53 +900,82 @@ export default function App() {
   const sidebarContent = (
     <div className="flex flex-col h-full bg-[var(--j-bg-sub)]">
       {/* Brand Header */}
-      <div className="px-4 h-14 border-b border-[var(--j-border)] flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
-          <OTenLogoMark />
-          <div className="min-w-0">
-            <div className="font-display text-base font-bold tracking-tight text-[var(--j-text)] leading-tight">OTen</div>
-            <div className="hidden">{uiCopy.brandSubtitle}</div>
-          </div>
-        </div>
+      <div
+        className={`h-12 border-b border-[var(--j-border)] flex items-center shrink-0 ${
+          sidebarCollapsed ? "justify-center px-2" : "justify-between px-3.5 gap-2"
+        }`}
+      >
         <button
           type="button"
-          onClick={handleToggleSnow}
-          aria-pressed={snowEnabled}
-          className={`h-7 px-2 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors shrink-0 ${
-            snowEnabled
-              ? "bg-white text-black border-white"
-              : "bg-[var(--j-surface)] border-[var(--j-border)] text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:border-[var(--j-border-strong)]"
-          }`}
+          onClick={() => handleSelectTab("chat")}
+          className="flex items-center gap-2 min-w-0 cursor-pointer"
+          title="OTen"
         >
-          <Snowflake className="w-3 h-3 shrink-0" />
-          <span>Active Snow</span>
+          <OTenLogoMark />
+          {!sidebarCollapsed && (
+            <span className="font-display text-sm font-bold tracking-tight text-[var(--j-text)] whitespace-nowrap">
+              OTen
+            </span>
+          )}
         </button>
+        {!sidebarCollapsed && (
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed(true)}
+            title="Collapse sidebar"
+            aria-label="Collapse sidebar"
+            className="hidden md:flex w-7 h-7 rounded-md items-center justify-center text-[var(--j-text-faint)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] shrink-0 cursor-pointer"
+          >
+            <PanelLeftClose className="w-4 h-4" />
+          </button>
+        )}
       </div>
 
       {/* Primary Navigation */}
-      <nav className="p-3 space-y-1 flex-1 overflow-y-auto">
+      <nav className="p-2.5 space-y-0.5 flex-1 overflow-y-auto">
+        {!sidebarCollapsed && (
+          <div className="px-2.5 pb-1.5 pt-1 text-[11px] font-medium text-[var(--j-text-faint)]">
+            Workspace
+          </div>
+        )}
         {NAV_ICONS.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
           return (
             <button
               key={item.id}
+              type="button"
               onClick={() => handleSelectTab(item.id)}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-[13px] transition-colors whitespace-nowrap shrink-0 ${
+              title={sidebarCollapsed ? uiCopy.nav[item.id] : undefined}
+              className={`w-full flex items-center rounded-lg text-[13px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                sidebarCollapsed ? "justify-center px-0 py-2" : "gap-2.5 px-2.5 py-2"
+              } ${
                 active
-                  ? "bg-[var(--j-surface-active)] text-[var(--j-text)] font-semibold border border-[var(--j-border-strong)]"
-                  : "text-[var(--j-text-dim)] hover:bg-[var(--j-surface-hover)] hover:text-[var(--j-text)] border border-transparent"
+                  ? "bg-[var(--j-accent-soft)] text-[var(--j-accent-text)] font-semibold"
+                  : "text-[var(--j-text-dim)] hover:bg-[var(--j-surface-hover)] hover:text-[var(--j-text)]"
               }`}
             >
-              <Icon className={`w-4 h-4 shrink-0 ${active ? "text-[var(--j-accent-text)]" : ""}`} />
-              <span>{uiCopy.nav[item.id]}</span>
+              <Icon className="w-4 h-4 shrink-0" />
+              {!sidebarCollapsed && <span className="truncate">{uiCopy.nav[item.id]}</span>}
             </button>
           );
         })}
+
+        {sidebarCollapsed && (
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed(false)}
+            title="Expand sidebar"
+            aria-label="Expand sidebar"
+            className="hidden md:flex w-full justify-center py-2 mt-2 rounded-lg text-[var(--j-text-faint)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] cursor-pointer"
+          >
+            <PanelLeftOpen className="w-4 h-4" />
+          </button>
+        )}
       </nav>
 
-      {/* Community Link + Website Switch + Bottom Profile Card */}
-      <div className="p-3 border-t border-[var(--j-border)] shrink-0 space-y-2.5">
+      {/* Quiet Utility Links + Account Row */}
+      <div className="p-2.5 border-t border-[var(--j-border)] shrink-0 space-y-1">
         {!desktop.isDesktop && (
           <button
             type="button"
@@ -826,53 +983,64 @@ export default function App() {
               setMobileMenuOpen(false);
               setShowWebsite(true);
             }}
-            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--j-bg-sub)] border border-[var(--j-border)] text-xs font-medium text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:border-[var(--j-border-strong)] transition-colors cursor-pointer"
+            title="OTen Website"
+            className={`w-full flex items-center rounded-lg text-xs text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] transition-colors cursor-pointer ${
+              sidebarCollapsed ? "justify-center py-2" : "justify-between px-2.5 py-1.5"
+            }`}
           >
             <span className="inline-flex items-center gap-2 min-w-0">
               <Globe className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">OTen Website</span>
+              {!sidebarCollapsed && <span className="truncate">Website</span>}
             </span>
-            <ExternalLink className="w-3.5 h-3.5 shrink-0 opacity-70" />
+            {!sidebarCollapsed && <ExternalLink className="w-3 h-3 shrink-0 opacity-60" />}
           </button>
         )}
 
         <a
-          href="https://discord.gg/GsEdXbnPG"
+          href="https://discord.gg/NwC38kt4mu"
           target="_blank"
           rel="noopener noreferrer"
-          className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--j-bg-sub)] border border-[var(--j-border)] text-xs font-medium text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:border-[var(--j-border-strong)] transition-colors"
+          title="Discord Community"
+          className={`w-full flex items-center rounded-lg text-xs text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] transition-colors ${
+            sidebarCollapsed ? "justify-center py-2" : "justify-between px-2.5 py-1.5"
+          }`}
         >
           <span className="inline-flex items-center gap-2 min-w-0">
             <svg className="w-3.5 h-3.5 fill-current shrink-0" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994.021-.041.001-.09-.041-.106a13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.061 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028ZM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418Zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418Z" />
             </svg>
-            <span className="truncate">Discord Community</span>
+            {!sidebarCollapsed && <span className="truncate">Discord</span>}
           </span>
-          <ExternalLink className="w-3.5 h-3.5 shrink-0 opacity-70" />
+          {!sidebarCollapsed && <ExternalLink className="w-3 h-3 shrink-0 opacity-60" />}
         </a>
 
-        <div className="rounded-xl bg-[var(--j-bg-sub)] border border-[var(--j-border)] p-3 space-y-3">
-          <div className="flex items-center justify-between gap-2.5">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-9 h-9 rounded-full bg-[var(--j-accent-soft)] border border-[var(--j-accent)]/30 text-[var(--j-accent-text)] text-xs font-semibold flex items-center justify-center shrink-0">
-                {getInitials(currentUser.name)}
-              </div>
-              <div className="min-w-0">
-                <div className="text-[13px] font-semibold text-[var(--j-text)] truncate">{currentUser.name}</div>
-                <div className="text-[11px] text-[var(--j-text-dim)] truncate">{currentUser.email}</div>
-              </div>
+        <div className={`pt-2 mt-1 border-t border-[var(--j-border)] flex items-center ${sidebarCollapsed ? "justify-center" : "justify-between gap-2 px-1"}`}>
+          <div className="flex items-center gap-2 min-w-0">
+            <div
+              className="w-7 h-7 rounded-full bg-[var(--j-accent-soft)] text-[var(--j-accent-text)] text-[11px] font-semibold flex items-center justify-center shrink-0"
+              title={currentUser.email}
+            >
+              {getInitials(currentUser.name)}
             </div>
+            {!sidebarCollapsed && (
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-[var(--j-text)] truncate">{currentUser.name}</div>
+                <div className="text-[11px] text-[var(--j-text-faint)] truncate">{currentUser.email}</div>
+              </div>
+            )}
+          </div>
 
+          {!sidebarCollapsed && (
             <button
               type="button"
               onClick={handleLogout}
               title="Sign out"
-              className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--j-text-dim)] hover:text-red-300 hover:bg-red-950/60 shrink-0"
+              className="w-7 h-7 rounded-md flex items-center justify-center text-[var(--j-text-faint)] hover:text-red-500 hover:bg-red-500/10 shrink-0 cursor-pointer"
               aria-label="Sign out"
             >
-              <LogOut className="w-4 h-4" />
+              <LogOut className="w-3.5 h-3.5" />
             </button>
-          </div>
+          )}
         </div>
       </div>
     </div>
@@ -885,6 +1053,9 @@ export default function App() {
         <PublicWebsite
           aiOnline={aiOnline}
           isAuthenticated={true}
+          userName={currentUser.name}
+          userEmail={currentUser.email}
+          userPlan={quota.plan}
           theme={theme}
           snowEnabled={snowEnabled}
           onToggleTheme={handleToggleTheme}
@@ -894,14 +1065,19 @@ export default function App() {
             handleOpenWebAuth(mode);
           }}
           onOpenWorkspace={() => setShowWebsite(false)}
+          onLogout={async () => {
+            setShowWebsite(false);
+            await handleLogout();
+          }}
         />
+        {cookieBannerAndModal}
         <OfflineIndicator />
       </>
     );
   }
 
   return (
-    <div dir={shellDir} className="h-screen bg-[var(--j-bg)] oten-ambient text-[var(--j-text)] flex flex-col overflow-hidden">
+    <div dir={shellDir} className="h-screen bg-[var(--j-bg)] text-[var(--j-text)] flex flex-col overflow-hidden">
       {desktop.isDesktop && (
         <TitleBar
           platform={desktop.info?.platform}
@@ -918,43 +1094,51 @@ export default function App() {
       <div className="flex-1 min-h-0 flex overflow-hidden">
       <SnowfallOverlay enabled={snowEnabled} />
       {/* Desktop Sidebar */}
-      <aside className="hidden md:block w-64 shrink-0 border-e border-[var(--j-border)]">
+      <aside
+        className={`hidden md:block shrink-0 border-e border-[var(--j-border)] transition-[width] duration-150 ${
+          sidebarCollapsed ? "w-[60px]" : "w-[224px]"
+        }`}
+      >
         {sidebarContent}
       </aside>
 
       {/* Mobile Drawer */}
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-40 flex md:hidden">
-          <div className="w-72 border-e border-[var(--j-border)] h-full shadow-2xl">{sidebarContent}</div>
-          <div className="flex-1 bg-black/70 backdrop-blur-xs" onClick={() => setMobileMenuOpen(false)} />
+          <div className="w-64 border-e border-[var(--j-border)] h-full shadow-2xl">{sidebarContent}</div>
+          <div className="flex-1 bg-black/60 backdrop-blur-xs" onClick={() => setMobileMenuOpen(false)} />
         </div>
       )}
 
       {/* Main Content Shell */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0">
-        {/* Top Header */}
-        <header className="h-14 shrink-0 border-b border-[var(--j-border)] px-4 lg:px-6 flex items-center justify-between gap-4 bg-[var(--j-bg-sub)]/90 backdrop-blur-md">
-          <div className="flex items-center gap-3 min-w-0">
+        {/* Clean Breadcrumb Top Header */}
+        <header className="h-12 shrink-0 border-b border-[var(--j-border)] px-3 sm:px-5 flex items-center justify-between gap-4 bg-[var(--j-bg)]">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               onClick={() => setMobileMenuOpen((v) => !v)}
-              className="md:hidden w-9 h-9 flex items-center justify-center rounded-lg bg-[var(--j-surface)] border border-[var(--j-border)] text-[var(--j-text)] shrink-0"
+              className="md:hidden w-8 h-8 flex items-center justify-center rounded-lg border border-[var(--j-border)] text-[var(--j-text)] shrink-0"
               aria-label="Toggle navigation"
             >
               {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
             </button>
-            <div className="flex items-center gap-2 min-w-0">
-              <ActiveTabIcon className="w-4 h-4 text-[var(--j-accent-text)] hidden md:block shrink-0" />
-              <span className="font-display text-sm font-semibold text-[var(--j-text)] whitespace-nowrap">{activeNavLabel}</span>
+            <div className="flex items-center gap-2 min-w-0 text-xs">
+              <span className="hidden sm:inline text-[var(--j-text-faint)] font-medium">OTen</span>
+              <span className="hidden sm:inline text-[var(--j-text-faint)]">/</span>
+              <ActiveTabIcon className="w-3.5 h-3.5 text-[var(--j-accent-text)] shrink-0" />
+              <span className="font-display text-sm font-semibold text-[var(--j-text)] whitespace-nowrap">
+                {activeNavLabel}
+              </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 text-xs text-[var(--j-text-dim)] shrink-0">
+          <div className="flex items-center gap-2 text-xs text-[var(--j-text-dim)] shrink-0">
             <button
               type="button"
               onClick={() => handleSelectTab("plans")}
-              className="px-2.5 py-1 rounded-md text-[10px] font-bold tracking-wide uppercase border whitespace-nowrap inline-flex items-center gap-1 bg-[var(--j-surface)] text-[var(--j-text)] border-[var(--j-border-strong)] hover:bg-[var(--j-surface-hover)]"
+              className="hidden sm:inline-flex items-center gap-1.5 text-xs font-medium text-[var(--j-text-dim)] hover:text-[var(--j-text)] whitespace-nowrap cursor-pointer px-2 py-1 rounded-md hover:bg-[var(--j-surface-hover)]"
             >
-              STANDARD · UNLIMITED
+              <span>{quota.plan === "pro" ? "OTen Pro" : "OTen Standard"}</span>
             </button>
             <span className="hidden">
               {quota.daily_used}/{quota.daily_limit} msg · {formatCompactCount(quota.tokens_used)}/
@@ -963,12 +1147,25 @@ export default function App() {
             </span>
             <button
               type="button"
+              onClick={handleToggleSnow}
+              title={snowEnabled ? "Disable ambient snow" : "Enable ambient snow"}
+              aria-pressed={snowEnabled}
+              className={`w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer transition-colors ${
+                snowEnabled
+                  ? "bg-[var(--j-accent-soft)] text-[var(--j-accent-text)]"
+                  : "text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)]"
+              }`}
+            >
+              <Snowflake className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
               onClick={handleToggleTheme}
               title={theme === "light" ? "Switch to Dark theme" : "Switch to Light theme"}
               aria-label="Toggle theme"
-              className="w-8 h-8 rounded-lg border border-[var(--j-border)] bg-[var(--j-surface)] text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] flex items-center justify-center cursor-pointer"
+              className="w-8 h-8 rounded-lg text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] flex items-center justify-center cursor-pointer"
             >
-              {theme === "light" ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
+              {theme === "light" ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
             </button>
             {!desktop.isDesktop && <PWAInstallButton />}
           </div>
@@ -996,6 +1193,7 @@ export default function App() {
               onWorkspaceMutated={triggerWorkspaceSync}
               onConversationCleared={handleCloudConversationCleared}
               onConversationDeleted={handleCloudConversationDeleted}
+              onAllConversationsCleared={handleAllConversationsCleared}
               onQuotaUpdated={handleQuotaUpdated}
             />
           )}
@@ -1018,6 +1216,14 @@ export default function App() {
             />
           )}
 
+          {activeTab === "plugins" && (
+            <div className="flex-1 overflow-y-auto p-5 lg:p-8 bg-[var(--j-bg)]">
+              <div className="max-w-4xl mx-auto">
+                <PluginsSection />
+              </div>
+            </div>
+          )}
+
           {activeTab === "settings" && (
             <SettingsPanel
               currentUserId={currentUser.id}
@@ -1032,8 +1238,10 @@ export default function App() {
               onTriggerBackupSync={triggerWorkspaceSync}
               onDataCleared={async (scope, mode) => {
                 if (scope === "chats") {
+                  const prevIds = conversations.map((c) => c.id);
                   const latestConvs = await refreshConversations();
                   if (mode === "wipe-all") {
+                    recordHistoryClearedTombstone(currentUser.id, prevIds);
                     await clearWorkspaceSnapshotFromBrowser(currentUser.id);
                     if (firebaseUid) {
                       await deleteAllCloudConversations(firebaseUid).catch(() => {});
@@ -1078,9 +1286,12 @@ export default function App() {
               onUpdateDesktopSettings={desktop.updateDesktopSettings}
               onCheckDesktopUpdates={desktop.checkForUpdates}
               onInstallDesktopUpdate={desktop.installUpdate}
+              cookieConsent={cookieConsent}
+              onUpdateCookieConsent={handleUpdateCookieConsent}
             />
           )}
         </main>
+        {cookieBannerAndModal}
         <OfflineIndicator />
         {isOwnerAdmin && (
           <AdminTerminalModal

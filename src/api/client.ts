@@ -15,21 +15,36 @@ import type {
   ChatMessage,
   CloudRegisteredAccount,
   Conversation,
+  CookieConsentChoice,
+  CookieConsentState,
   GameProject,
   GameScale,
   ModelOption,
   OtexAssistAction,
   OtexAssistResult,
   OtexAuditReport,
+  OtexBinaryInspection,
   OtexChatMessage,
   OtexChatResponse,
+  OtexCommandRun,
+  OtexConversation,
+  OtexDocFormat,
+  OtexFileSnapshot,
+  OtexGeneratedDoc,
+  OtexIntelligenceMode,
+  OtexModeConfig,
+  OtexModelOption,
   OtexProject,
   OtexProjectFile,
+  OtexProjectIntelligence,
   OtexStack,
   OtexStatus,
+  OtexSystemTools,
+  OtexTemplateSummary,
   PricingConfig,
   PricingCurrency,
   QuotaState,
+  SeasonStats,
   SupportMessageRecord,
   UpgradeRequestRecord,
   UploadedDocument,
@@ -135,10 +150,18 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
       noAccountsYet?: boolean;
       upgradeRequired?: boolean;
       status?: number;
+      errorKind?: string;
+      retryable?: boolean;
+      conversation?: unknown;
+      userMessage?: unknown;
     };
     err.status = res.status;
     if (data.no_accounts_yet) err.noAccountsYet = true;
     if (data.upgrade_required) err.upgradeRequired = true;
+    if (typeof data.error_kind === "string") err.errorKind = data.error_kind;
+    if (typeof data.retryable === "boolean") err.retryable = data.retryable;
+    if (data.conversation) err.conversation = data.conversation;
+    if (data.user_message) err.userMessage = data.user_message;
     throw err;
   }
   return data as T;
@@ -148,6 +171,7 @@ export interface AuthLoginSuccess extends QuotaState {
   verification_required?: false;
   token: string;
   user: AuthUser;
+  cookie_consent?: CookieConsentState;
 }
 
 export interface AuthVerificationPending {
@@ -204,6 +228,7 @@ export const api = {
     }>("/api/health"),
 
   getPricing: () => requestJson<{ pricing: PricingConfig }>("/api/pricing"),
+  getSeasonActivity: () => requestJson<SeasonStats>("/api/activity/season"),
   getMyUpgradeRequests: () => requestJson<{ requests: UpgradeRequestRecord[] }>("/api/billing/my-requests"),
   requestProUpgrade: (billingCycle: BillingCycle, note = "", product: BillingProduct = "pro") =>
     requestJson<{ request: UpgradeRequestRecord; requests: UpgradeRequestRecord[] }>("/api/billing/upgrade-request", {
@@ -244,7 +269,13 @@ export const api = {
       body: JSON.stringify({ title }),
     }),
   deleteConversation: (id: number) =>
-    requestJson<{ deleted: boolean }>(`/api/conversations/${id}`, { method: "DELETE" }),
+    requestJson<{ deleted: boolean; deleted_id?: number; remaining_count?: number }>(`/api/conversations/${id}`, {
+      method: "DELETE",
+    }),
+  clearAllConversations: () =>
+    requestJson<{ ok: boolean; cleared: boolean; deleted_conversations: number }>("/api/conversations", {
+      method: "DELETE",
+    }),
 
   getMessages: (conversationId: number) =>
     requestJson<{ messages: ChatMessage[] }>(`/api/conversations/${conversationId}/messages`),
@@ -514,6 +545,12 @@ export const api = {
         method: "DELETE",
         body: JSON.stringify({ confirm }),
       }),
+    getCookieConsent: () => requestJson<CookieConsentState>("/api/privacy/cookie-consent"),
+    setCookieConsent: (choice: CookieConsentChoice) =>
+      requestJson<CookieConsentState & { ok: boolean }>("/api/privacy/cookie-consent", {
+        method: "PUT",
+        body: JSON.stringify({ choice }),
+      }),
   },
 
   memories: {
@@ -772,33 +809,282 @@ export const api = {
         method: "POST",
         body: JSON.stringify(payload),
       }),
-    listChatMessages: (projectId: number | null) =>
-      requestJson<{ messages: OtexChatMessage[] }>(
-        `/api/otex/chat/messages${projectId ? `?project_id=${projectId}` : ""}`
-      ),
-    clearChatMessages: (projectId: number | null) =>
-      requestJson<{ cleared: boolean }>(
-        `/api/otex/chat/messages${projectId ? `?project_id=${projectId}` : ""}`,
-        { method: "DELETE" }
-      ),
-    sendChat: (payload: { message: string; project_id: number | null; file_ids?: number[] }) =>
-      requestJson<OtexChatResponse>("/api/otex/chat", {
+    listConversations: () => requestJson<{ conversations: OtexConversation[] }>("/api/otex/conversations"),
+    createConversation: (payload: { title?: string; project_id?: number | null }) =>
+      requestJson<{ conversation: OtexConversation }>("/api/otex/conversations", {
         method: "POST",
         body: JSON.stringify(payload),
       }),
+    renameConversation: (id: number, payload: { title?: string; project_id?: number | null }) =>
+      requestJson<{ conversation: OtexConversation }>(`/api/otex/conversations/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      }),
+    deleteConversation: (id: number) =>
+      requestJson<{ deleted: boolean; deleted_id: number }>(`/api/otex/conversations/${id}`, {
+        method: "DELETE",
+      }),
+    clearAllConversations: () =>
+      requestJson<{ ok: boolean; cleared: boolean; deleted_conversations: number }>("/api/otex/conversations", {
+        method: "DELETE",
+      }),
+    listConversationMessages: (conversationId: number) =>
+      requestJson<{ messages: OtexChatMessage[] }>(`/api/otex/conversations/${conversationId}/messages`),
+    clearConversationMessages: (conversationId: number) =>
+      requestJson<{ cleared: boolean }>(`/api/otex/conversations/${conversationId}/messages`, {
+        method: "DELETE",
+      }),
+    listChatMessages: (projectId: number | null, conversationId?: number | null) => {
+      const params = new URLSearchParams();
+      if (conversationId) params.set("conversation_id", String(conversationId));
+      else if (projectId) params.set("project_id", String(projectId));
+      const qs = params.toString();
+      return requestJson<{ messages: OtexChatMessage[] }>(`/api/otex/chat/messages${qs ? `?${qs}` : ""}`);
+    },
+    clearChatMessages: (projectId: number | null, conversationId?: number | null) => {
+      const params = new URLSearchParams();
+      if (conversationId) params.set("conversation_id", String(conversationId));
+      else if (projectId) params.set("project_id", String(projectId));
+      const qs = params.toString();
+      return requestJson<{ cleared: boolean }>(`/api/otex/chat/messages${qs ? `?${qs}` : ""}`, {
+        method: "DELETE",
+      });
+    },
+    sendChat: (
+      payload: {
+        message: string;
+        project_id: number | null;
+        conversation_id?: number | null;
+        file_ids?: number[];
+        intelligence_mode?: OtexIntelligenceMode;
+        model?: string;
+        auto_apply?: boolean;
+        request_id?: string;
+      },
+      options?: { signal?: AbortSignal }
+    ) =>
+      requestJson<OtexChatResponse>("/api/otex/chat", {
+        method: "POST",
+        body: JSON.stringify(payload),
+        signal: options?.signal,
+      }),
+    getModels: () =>
+      requestJson<{ configured: boolean; modes: OtexModeConfig[]; models: OtexModelOption[] }>("/api/otex/models"),
     getProject: (projectId: number) =>
       requestJson<{ project: OtexProject; files: OtexProjectFile[] }>(`/api/otex/projects/${projectId}`),
+    updateProject: (
+      projectId: number,
+      payload: { name?: string; description?: string; is_pinned?: boolean; local_path?: string }
+    ) =>
+      requestJson<{ project: OtexProject }>(`/api/otex/projects/${projectId}`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      }),
+    getProjectIntelligence: (projectId: number) =>
+      requestJson<{ intelligence: OtexProjectIntelligence }>(`/api/otex/projects/${projectId}/intelligence`),
     deleteProject: (projectId: number) =>
       requestJson<{ deleted: boolean }>(`/api/otex/projects/${projectId}`, { method: "DELETE" }),
-    saveFile: (projectId: number, path: string, content: string) =>
+    saveFile: (projectId: number, path: string, content: string, snapshotReason?: string) =>
       requestJson<{ file: OtexProjectFile }>(`/api/otex/projects/${projectId}/files`, {
         method: "PUT",
-        body: JSON.stringify({ path, content }),
+        body: JSON.stringify({ path, content, snapshot_reason: snapshotReason }),
+      }),
+    renameFile: (projectId: number, fileId: number, newPath: string) =>
+      requestJson<{ file: OtexProjectFile }>(`/api/otex/projects/${projectId}/files/${fileId}/rename`, {
+        method: "POST",
+        body: JSON.stringify({ path: newPath }),
       }),
     deleteFile: (projectId: number, fileId: number) =>
       requestJson<{ deleted: boolean }>(`/api/otex/projects/${projectId}/files/${fileId}`, {
         method: "DELETE",
       }),
+    listSnapshots: (projectId: number, filePath?: string) => {
+      const qs = filePath ? `?path=${encodeURIComponent(filePath)}` : "";
+      return requestJson<{ snapshots: OtexFileSnapshot[] }>(`/api/otex/projects/${projectId}/snapshots${qs}`);
+    },
+    restoreSnapshot: (projectId: number, snapshotId: number) =>
+      requestJson<{ restored: boolean; file: OtexProjectFile }>(
+        `/api/otex/projects/${projectId}/snapshots/${snapshotId}/restore`,
+        { method: "POST" }
+      ),
+    listTemplates: () => requestJson<{ templates: OtexTemplateSummary[] }>("/api/otex/templates"),
+    applyTemplate: (templateId: string, payload: { name?: string; project_id?: number | null }) =>
+      requestJson<{ project: OtexProject; files: OtexProjectFile[]; template_id: string }>(
+        `/api/otex/templates/${encodeURIComponent(templateId)}/apply`,
+        { method: "POST", body: JSON.stringify(payload) }
+      ),
+    listDocs: () => requestJson<{ docs: OtexGeneratedDoc[] }>("/api/otex/docs"),
+    generateDoc: (payload: { format: OtexDocFormat; title: string; content: string; project_id?: number | null }) =>
+      requestJson<{ doc: OtexGeneratedDoc }>("/api/otex/docs/generate", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+    downloadDoc: async (doc: OtexGeneratedDoc) => {
+      const res = await fetch(resolveApiUrl(`/api/otex/docs/${doc.id}/download`), {
+        credentials: "include",
+        headers: {
+          "X-Requested-With": "XMLHttpRequest",
+          ...(memoryAuthToken ? { Authorization: `Bearer ${memoryAuthToken}` } : {}),
+        },
+      });
+      if (!res.ok) throw new Error(`Download failed (${res.status})`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = doc.filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    },
+    deleteDoc: (docId: number) =>
+      requestJson<{ deleted: boolean }>(`/api/otex/docs/${docId}`, { method: "DELETE" }),
+    inspectBinary: (filename: string, contentBase64: string) =>
+      requestJson<{ report: OtexBinaryInspection }>("/api/otex/inspect/binary", {
+        method: "POST",
+        body: JSON.stringify({ filename, content_base64: contentBase64 }),
+      }),
+    inspectZip: (payload: { content_base64: string; import_as_project?: boolean; name?: string }) =>
+      requestJson<{
+        entries: Array<{ path: string; size: number; is_dir: boolean }>;
+        extractable_count?: number;
+        extractable_preview?: Array<{ path: string; size: number }>;
+        project?: OtexProject;
+        files?: OtexProjectFile[];
+      }>("/api/otex/inspect/zip", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+    inspectSpreadsheet: (contentBase64: string) =>
+      requestJson<{
+        sheets: Array<{ name: string; rows: number; columns: string[]; preview: Array<Record<string, unknown>> }>;
+      }>("/api/otex/inspect/spreadsheet", {
+        method: "POST",
+        body: JSON.stringify({ content_base64: contentBase64 }),
+      }),
+    getSystemTools: () => requestJson<{ tools: OtexSystemTools }>("/api/otex/system/tools"),
+    listCommandRuns: (projectId: number) =>
+      requestJson<{ runs: OtexCommandRun[] }>(`/api/otex/projects/${projectId}/commands`),
+    runCommand: async (
+      projectId: number,
+      command: string,
+      approved = false
+    ): Promise<
+      | { approval_required: true; command: string; reason: string }
+      | { approval_required?: false; run: OtexCommandRun }
+    > => {
+      const res = await fetch(resolveApiUrl(`/api/otex/projects/${projectId}/commands/run`), {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+          ...(memoryAuthToken ? { Authorization: `Bearer ${memoryAuthToken}` } : {}),
+        },
+        body: JSON.stringify({ command, approved }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 409 && data && (data as { approval_required?: boolean }).approval_required) {
+        return data as { approval_required: true; command: string; reason: string };
+      }
+      if (!res.ok) {
+        throw new Error(String((data as { error?: string }).error || `Command failed (${res.status})`));
+      }
+      return data as { run: OtexCommandRun };
+    },
+    stopCommand: (runId: number) =>
+      requestJson<{ stopped: boolean }>(`/api/otex/commands/${runId}/stop`, { method: "POST" }),
+    skills: {
+      list: () => requestJson<{ skills: import("../types").OtexSkill[] }>("/api/otex/skills"),
+      get: (id: number) => requestJson<{ skill: import("../types").OtexSkill }>(`/api/otex/skills/${id}`),
+      create: async (payload: {
+        name?: string;
+        description?: string;
+        category?: string;
+        version?: string;
+        tags?: string[];
+        keywords?: string[];
+        body?: string;
+        skill_md?: string;
+        confirm_warnings?: boolean;
+      }): Promise<
+        | { skill: import("../types").OtexSkill; warnings: string[] }
+        | import("../types").OtexSkillWarningResponse
+      > => {
+        const res = await fetch(resolveApiUrl("/api/otex/skills"), {
+          method: "POST",
+          credentials: "include",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Requested-With": "XMLHttpRequest",
+            ...(memoryAuthToken ? { Authorization: `Bearer ${memoryAuthToken}` } : {}),
+          },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 409 && (data as { warning_required?: boolean }).warning_required) {
+          return data as import("../types").OtexSkillWarningResponse;
+        }
+        if (!res.ok) throw new Error(String((data as { error?: string }).error || `Request failed (${res.status})`));
+        return data as { skill: import("../types").OtexSkill; warnings: string[] };
+      },
+      import: async (payload: {
+        skill_md?: string;
+        filename?: string;
+        content_base64?: string;
+        confirm_warnings?: boolean;
+      }): Promise<
+        | { skill: import("../types").OtexSkill; warnings: string[] }
+        | import("../types").OtexSkillWarningResponse
+      > => {
+        const res = await fetch(resolveApiUrl("/api/otex/skills/import"), {
+          method: "POST",
+          credentials: "include",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Requested-With": "XMLHttpRequest",
+            ...(memoryAuthToken ? { Authorization: `Bearer ${memoryAuthToken}` } : {}),
+          },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 409 && (data as { warning_required?: boolean }).warning_required) {
+          return data as import("../types").OtexSkillWarningResponse;
+        }
+        if (!res.ok) throw new Error(String((data as { error?: string }).error || `Import failed (${res.status})`));
+        return data as { skill: import("../types").OtexSkill; warnings: string[] };
+      },
+      update: (
+        id: number,
+        payload: { skill_md?: string; is_enabled?: boolean; is_installed?: boolean }
+      ) =>
+        requestJson<{ skill: import("../types").OtexSkill; warnings: string[] }>(`/api/otex/skills/${id}`, {
+          method: "PUT",
+          body: JSON.stringify(payload),
+        }),
+      toggle: (id: number, payload?: { is_enabled?: boolean; is_installed?: boolean }) =>
+        requestJson<{ skill: import("../types").OtexSkill }>(`/api/otex/skills/${id}/toggle`, {
+          method: "POST",
+          body: JSON.stringify(payload || {}),
+        }),
+      remove: (id: number) =>
+        requestJson<{ deleted: boolean; uninstalled?: boolean; id: number }>(`/api/otex/skills/${id}`, {
+          method: "DELETE",
+        }),
+      resetBuiltins: () =>
+        requestJson<{ skills: import("../types").OtexSkill[] }>("/api/otex/skills/reset-builtins", {
+          method: "POST",
+        }),
+      match: (payload: { message: string; project_id?: number | null; intelligence_mode?: OtexIntelligenceMode }) =>
+        requestJson<{ loaded_skills: import("../types").OtexLoadedSkillInfo[]; total_chars_used: number }>(
+          "/api/otex/skills/match",
+          {
+            method: "POST",
+            body: JSON.stringify(payload),
+          }
+        ),
+    },
     assist: (
       projectId: number,
       payload: { prompt: string; action: OtexAssistAction; file_ids: number[] }
@@ -835,6 +1121,148 @@ export const api = {
       document.body.removeChild(a);
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     },
+    previewProjectExport: (projectId: number) =>
+      requestJson<{ preview: import("../types").OtexExportPreview }>(
+        `/api/otex/projects/${projectId}/export/preview`
+      ),
+    exportProjectZipBlob: async (projectId: number, fallbackName: string) => {
+      const res = await fetch(resolveApiUrl(`/api/otex/projects/${projectId}/export-zip`), {
+        credentials: "include",
+        headers: {
+          "X-Requested-With": "XMLHttpRequest",
+          ...(memoryAuthToken ? { Authorization: `Bearer ${memoryAuthToken}` } : {}),
+        },
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(String((errBody as { error?: string }).error || `Export failed (${res.status})`));
+      }
+      const slug = fallbackName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "otex-project";
+      const headerFilename = res.headers.get("X-OTEX-Export-Filename");
+      const filename = headerFilename && /^[a-z0-9._-]+\.zip$/i.test(headerFilename) ? headerFilename : `${slug}.zip`;
+      const fileCount = Number(res.headers.get("X-OTEX-Export-Files") || 0);
+      const excludedCount = Number(res.headers.get("X-OTEX-Export-Excluded") || 0);
+      const blob = await res.blob();
+      return { blob, filename, fileCount, excludedCount };
+    },
+  },
+
+  plugins: {
+    getStatus: () =>
+      requestJson<{
+        callback_url: string;
+        providers: Record<
+          "github" | "canva" | "spotify",
+          { configured: boolean; connected: boolean; account_label: string | null; scope?: string | null; updated_at: string | null }
+        >;
+      }>("/api/plugins/status"),
+    getOAuthUrl: (provider: "github" | "canva" | "spotify") =>
+      requestJson<{ url: string }>(`/api/plugins/oauth/url?provider=${encodeURIComponent(provider)}`),
+    disconnect: (provider: "github" | "canva" | "spotify") =>
+      requestJson<{ ok: boolean }>(`/api/plugins/${encodeURIComponent(provider)}/disconnect`, {
+        method: "POST",
+      }),
+    sendGmail: (googleAccessToken: string, payload: { to: string; subject: string; body: string }) =>
+      requestJson<{ ok: boolean; id?: string }>("/api/plugins/gmail/send", {
+        method: "POST",
+        headers: { "X-Google-Access-Token": googleAccessToken },
+        body: JSON.stringify(payload),
+      }),
+    listDriveFiles: (googleAccessToken: string, q = "") =>
+      requestJson<{
+        files: Array<{ id: string; name: string; mimeType: string; modifiedTime?: string; webViewLink?: string }>;
+      }>(`/api/plugins/drive/files${q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ""}`, {
+        headers: { "X-Google-Access-Token": googleAccessToken },
+      }),
+    verifyGithub: () =>
+      requestJson<{ connected: boolean; account_label: string | null; scopes: string }>("/api/plugins/github/verify"),
+    listGithubRepos: () =>
+      requestJson<{
+        account_label?: string | null;
+        scopes?: string;
+        repos: Array<{
+          id: number;
+          name: string;
+          full_name: string;
+          owner?: { login: string };
+          html_url: string;
+          private: boolean;
+          description: string | null;
+          default_branch?: string;
+          language?: string | null;
+          stargazers_count?: number;
+          forks_count?: number;
+          open_issues_count?: number;
+          updated_at: string;
+        }>;
+      }>("/api/plugins/github/repos"),
+    getGithubRepoInfo: (owner: string, repo: string) =>
+      requestJson<{
+        repo: {
+          id: number;
+          name: string;
+          full_name: string;
+          owner: { login: string };
+          private: boolean;
+          visibility: string;
+          description: string | null;
+          default_branch: string;
+          language: string | null;
+          topics: string[];
+          stargazers_count: number;
+          forks_count: number;
+          open_issues_count: number;
+          html_url: string;
+          created_at: string;
+          updated_at: string;
+          pushed_at: string;
+        };
+      }>(`/api/plugins/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`),
+    listGithubBranches: (owner: string, repo: string) =>
+      requestJson<{
+        branches: Array<{ name: string; protected: boolean; commit_sha: string }>;
+      }>(`/api/plugins/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches`),
+    listGithubCommits: (owner: string, repo: string, branch?: string) =>
+      requestJson<{
+        commits: Array<{
+          sha: string;
+          short_sha: string;
+          message: string;
+          author_name: string;
+          author_login: string | null;
+          date: string;
+          html_url: string;
+        }>;
+      }>(
+        `/api/plugins/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits${
+          branch?.trim() ? `?branch=${encodeURIComponent(branch.trim())}` : ""
+        }`
+      ),
+    listGithubIssues: (owner: string, repo: string, state: "open" | "closed" | "all" = "open") =>
+      requestJson<{
+        issues: Array<{
+          id: number;
+          number: number;
+          title: string;
+          state: string;
+          author_login: string | null;
+          comments: number;
+          labels: string[];
+          created_at: string;
+          updated_at: string;
+          html_url: string;
+        }>;
+      }>(`/api/plugins/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues?state=${state}`),
+
+    listCanvaDesigns: () =>
+      requestJson<{
+        designs: Array<{ id: string; title: string; updated_at?: number; urls?: { view_url?: string } }>;
+      }>("/api/plugins/canva/designs"),
+    getSpotifyRecent: () =>
+      requestJson<{
+        tracks: Array<{ id: string; name: string; artist: string; album: string; played_at: string; url?: string }>;
+      }>("/api/plugins/spotify/recent"),
   },
 };
+
 

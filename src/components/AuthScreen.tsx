@@ -1,5 +1,5 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { signInWithPopup } from "firebase/auth";
+import { sendPasswordResetEmail, signInWithPopup } from "firebase/auth";
 import { ArrowLeft, ArrowRight, Crown, Eye, EyeOff, KeyRound, Lock, Mail, RefreshCw, Snowflake, User, X } from "lucide-react";
 import { api } from "../api/client";
 import { auth, googleProvider } from "../firebase";
@@ -48,6 +48,7 @@ export function AuthScreen({
   const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [oauthProviderLoading, setOauthProviderLoading] = useState<"github" | "discord" | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [resetSending, setResetSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [legalOpen, setLegalOpen] = useState(false);
@@ -170,7 +171,7 @@ export function AuthScreen({
         return;
       }
       const cred = await signInWithPopup(auth, googleProvider);
-      await ensureCloudUserProfile(cred.user);
+      await ensureCloudUserProfile(cred.user).catch(() => null);
       const idToken = await cred.user.getIdToken();
       const res = await api.loginWithFirebaseToken(idToken);
       onAuthenticated({ ...res, firebaseUid: cred.user.uid });
@@ -349,7 +350,7 @@ export function AuthScreen({
 
         <div className="flex items-center gap-2.5">
           <a
-            href="https://discord.gg/GsEdXbnPG"
+            href="https://discord.gg/NwC38kt4mu"
             target="_blank"
             rel="noopener noreferrer"
             className="h-9 px-3 rounded-lg bg-[var(--j-surface)] border border-[var(--j-border)] text-xs font-medium text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:border-[var(--j-border-strong)] inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
@@ -674,9 +675,40 @@ export function AuthScreen({
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="block text-xs font-medium text-[var(--j-text-dim)]" htmlFor="auth-password">
-                    Password
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-medium text-[var(--j-text-dim)]" htmlFor="auth-password">
+                      Password
+                    </label>
+                    {mode === "login" && (
+                      <button
+                        type="button"
+                        disabled={resetSending || submitting}
+                        onClick={async () => {
+                          const targetEmail = email.trim();
+                          setError(null);
+                          setInfo(null);
+                          if (!targetEmail || !targetEmail.includes("@")) {
+                            setError("Enter your email address first, then click Forgot password.");
+                            return;
+                          }
+                          setResetSending(true);
+                          try {
+                            await sendPasswordResetEmail(auth, targetEmail);
+                            setInfo(`Password reset link sent to ${targetEmail}. Check your inbox and spam folder.`);
+                          } catch (err: unknown) {
+                            const message =
+                              err instanceof Error ? err.message : "Could not send password reset email.";
+                            setError(message.replace(/^Firebase:\s*/i, ""));
+                          } finally {
+                            setResetSending(false);
+                          }
+                        }}
+                        className="text-[11px] font-medium text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:underline underline-offset-4 disabled:opacity-50 cursor-pointer"
+                      >
+                        {resetSending ? "Sending link..." : "Forgot password?"}
+                      </button>
+                    )}
+                  </div>
                   <div className="relative">
                     <Lock className="w-4 h-4 text-[var(--j-text-faint)] absolute left-3.5 top-1/2 -translate-y-1/2" />
                     <input

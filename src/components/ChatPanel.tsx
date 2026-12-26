@@ -9,6 +9,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FileDown,
   FileText,
   Globe,
   HelpCircle,
@@ -19,6 +20,8 @@ import {
   MessageSquare,
   Mic,
   MicOff,
+  PanelLeftClose,
+  PanelLeftOpen,
   Paperclip,
   Plus,
   Radar,
@@ -40,6 +43,7 @@ import {
 import { api } from "../api/client";
 import { sendDesktopNotification } from "../hooks/useDesktop";
 import { MermaidDiagramCard } from "./MermaidDiagramCard";
+import { SessionsHeatmap } from "./SessionsHeatmap";
 import type {
   ChatMessage,
   Conversation,
@@ -57,6 +61,7 @@ import {
   type SlashShortcutDef,
   type SlashShortcutId,
 } from "../utils/slashShortcuts";
+import { hasOptionalCookieConsent } from "../utils/cookieConsent";
 import { loadUiState, saveUiState } from "../utils/workspaceSync";
 
 function ShortcutIcon({ id, className = "w-3.5 h-3.5" }: { id: SlashShortcutId; className?: string }) {
@@ -89,6 +94,8 @@ function ShortcutIcon({ id, className = "w-3.5 h-3.5" }: { id: SlashShortcutId; 
       return <ListChecks className={className} />;
     case "compare":
       return <Scale className={className} />;
+    case "clear":
+      return <Trash2 className={className} />;
     case "help":
       return <Slash className={className} />;
   }
@@ -119,6 +126,7 @@ interface ChatPanelProps {
   onWorkspaceMutated?: () => Promise<void>;
   onConversationCleared?: (id: number) => Promise<void>;
   onConversationDeleted?: (id: number) => Promise<void>;
+  onAllConversationsCleared?: () => Promise<void>;
   onQuotaUpdated?: (quota: Partial<QuotaState>) => void;
 }
 
@@ -462,10 +470,11 @@ export function ChatPanel({
   onWorkspaceMutated,
   onConversationCleared,
   onConversationDeleted,
+  onAllConversationsCleared,
   onQuotaUpdated,
 }: ChatPanelProps) {
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [input, setInput] = useState(() => loadUiState().chatDraft || "");
+  const [messages, setMessages] = useState<ChatMessage[]>(() => []);
+  const [input, setInput] = useState(() => (hasOptionalCookieConsent() ? loadUiState().chatDraft || "" : ""));
   const language = defaultLanguage;
   const [ttsEnabled, setTtsEnabled] = useState(defaultTts);
   const [attachedDocIds, setAttachedDocIds] = useState<number[]>([]);
@@ -482,6 +491,11 @@ export function ChatPanel({
   const [analyzingImage, setAnalyzingImage] = useState(false);
   const [expandedTools, setExpandedTools] = useState<Record<number, boolean>>({});
   const [copiedMsgId, setCopiedMsgId] = useState<number | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(true);
+  const [historySearch, setHistorySearch] = useState("");
+  const [sessionsHidden, setSessionsHidden] = useState(false);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [clearingAll, setClearingAll] = useState(false);
 
   const handleCopyMessage = async (msgId: number, content: string) => {
     try {
@@ -550,6 +564,12 @@ export function ChatPanel({
       triggerProImageAnalysis();
       return;
     }
+    if (def.clientAction === "clear_chat") {
+      setInput("");
+      saveUiState({ chatDraft: "" });
+      void handleClearConversation();
+      return;
+    }
     if (def.id === "help") {
       setInput("");
       saveUiState({ chatDraft: "" });
@@ -579,7 +599,10 @@ export function ChatPanel({
   };
 
   useEffect(() => {
-    if (!activeConversationId) return;
+    if (!activeConversationId) {
+      setMessages([]);
+      return;
+    }
     let active = true;
     api
       .getMessages(activeConversationId)
@@ -634,9 +657,29 @@ export function ChatPanel({
     }
   };
 
+  const ensureTargetConversationId = async (initialTitle = "New Chat"): Promise<number> => {
+    if (activeConversationId) return activeConversationId;
+    const created = await api.createConversation(initialTitle.slice(0, 48) || "New Chat");
+    await onRefreshConversations();
+    onSelectConversation(created.conversation.id);
+    return created.conversation.id;
+  };
+
   const handleSend = async (overrideText?: string) => {
     const text = (overrideText ?? input).trim();
-    if (!text || !activeConversationId || sending) return;
+    if (!text || sending) return;
+
+    if (/^\/(clear|cls|clearhistory)$/i.test(text)) {
+      setVoiceNotice(null);
+      if (!overrideText) {
+        setInput("");
+        saveUiState({ chatDraft: "" });
+      }
+      setShowAttachMenu(false);
+      setSlashDismissed(false);
+      await handleClearConversation();
+      return;
+    }
 
     setVoiceNotice(null);
     if (!overrideText) {
@@ -648,13 +691,26 @@ export function ChatPanel({
     setSending(true);
     setStreamHasTokens(false);
 
+    let targetConversationId: number;
+    try {
+      targetConversationId = await ensureTargetConversationId(text.replace(/\s+/g, " "));
+    } catch (err) {
+      setSending(false);
+      if (!overrideText) {
+        setInput(text);
+        saveUiState({ chatDraft: text });
+      }
+      setVoiceNotice(err instanceof Error ? err.message : "Failed to create conversation.");
+      return;
+    }
+
     const docsSnapshot = Array.from(new Set(attachedDocIds));
     const baseTemp = Date.now() * 1000 + Math.floor(Math.random() * 1000);
     const tempUserId = -baseTemp;
     const tempAssistantId = -(baseTemp + 1);
     const optimisticUser: ChatMessage = {
       id: tempUserId,
-      conversation_id: activeConversationId,
+      conversation_id: targetConversationId,
       role: "user",
       content: text,
       language,
@@ -671,7 +727,7 @@ export function ChatPanel({
     let receivedDoneOrError = false;
 
     try {
-      await api.sendChatStream(activeConversationId, text, language, docsSnapshot, {
+      await api.sendChatStream(targetConversationId, text, language, docsSnapshot, {
         onStart: ({ user_message }) => {
           serverUserId = user_message.id;
           setMessages((prev) =>
@@ -685,7 +741,7 @@ export function ChatPanel({
             if (idx === -1) {
               const draftAssistant: ChatMessage = {
                 id: tempAssistantId,
-                conversation_id: activeConversationId,
+                conversation_id: targetConversationId,
                 role: "assistant",
                 content: delta,
                 language,
@@ -750,7 +806,7 @@ export function ChatPanel({
 
   const handleGenerateVisual = async () => {
     const prompt = input.trim();
-    if (!prompt || !activeConversationId || sending) return;
+    if (!prompt || sending) return;
 
     setVoiceNotice(null);
     setInput("");
@@ -758,10 +814,21 @@ export function ChatPanel({
     setShowAttachMenu(false);
     setSending(true);
 
+    let targetConversationId: number;
+    try {
+      targetConversationId = await ensureTargetConversationId(prompt.replace(/\s+/g, " "));
+    } catch (err) {
+      setSending(false);
+      setInput(prompt);
+      saveUiState({ chatDraft: prompt });
+      setVoiceNotice(err instanceof Error ? err.message : "Failed to create conversation.");
+      return;
+    }
+
     const tempId = -(Date.now() * 1000 + Math.floor(Math.random() * 1000));
     const optimisticUser: ChatMessage = {
       id: tempId,
-      conversation_id: activeConversationId,
+      conversation_id: targetConversationId,
       role: "user",
       content: `Visual: ${prompt}`,
       language,
@@ -772,7 +839,7 @@ export function ChatPanel({
     setMessages((prev) => dedupeMessages([...prev, optimisticUser]));
 
     try {
-      const res = await api.generateVisual(activeConversationId, prompt, language);
+      const res = await api.generateVisual(targetConversationId, prompt, language);
       onQuotaUpdated?.(res);
       setMessages((prev) => {
         const withoutOptimistic = prev.filter((m) => m.id !== optimisticUser.id);
@@ -843,7 +910,7 @@ export function ChatPanel({
       setVoiceNotice("Image Analysis is only available in OTen Pro. Switch to OTen Pro first.");
       return;
     }
-    if (!activeConversationId || sending || analyzingImage) return;
+    if (sending || analyzingImage) return;
     setVoiceNotice(null);
     setShowSpeedMenu(false);
     setShowAttachMenu(false);
@@ -855,10 +922,20 @@ export function ChatPanel({
       saveUiState({ chatDraft: "" });
     }
 
+    let targetConversationId: number;
+    try {
+      targetConversationId = await ensureTargetConversationId(`Image: ${filenameLabel}`);
+    } catch (err) {
+      setAnalyzingImage(false);
+      setSending(false);
+      setVoiceNotice(err instanceof Error ? err.message : "Failed to create conversation.");
+      return;
+    }
+
     const tempId = -(Date.now() * 1000 + Math.floor(Math.random() * 1000));
     const optimisticUser: ChatMessage = {
       id: tempId,
-      conversation_id: activeConversationId,
+      conversation_id: targetConversationId,
       role: "user",
       content: extraPrompt
         ? `Pro Image Analysis (${filenameLabel}): ${extraPrompt}`
@@ -875,7 +952,7 @@ export function ChatPanel({
         await api.updateSettings({ ai_model: "oten-pro" });
         await onSettingsUpdated?.();
       }
-      const res = await api.analyzeImage(activeConversationId, docId, language, extraPrompt);
+      const res = await api.analyzeImage(targetConversationId, docId, language, extraPrompt);
       onQuotaUpdated?.(res);
       setMessages((prev) => {
         const cleaned = prev.filter((m) => m.id !== optimisticUser.id);
@@ -1028,12 +1105,39 @@ export function ChatPanel({
   };
 
   const handleDeleteConversation = async (id: number) => {
-    await api.deleteConversation(id);
-    await onRefreshConversations();
-    if (onConversationDeleted) {
-      await onConversationDeleted(id);
-    } else {
-      await onWorkspaceMutated?.();
+    try {
+      await api.deleteConversation(id);
+      if (id === activeConversationId) {
+        setMessages([]);
+      }
+      await onRefreshConversations();
+      if (onConversationDeleted) {
+        await onConversationDeleted(id);
+      } else {
+        await onWorkspaceMutated?.();
+      }
+    } catch (err) {
+      setVoiceNotice(err instanceof Error ? err.message : "Failed to delete conversation.");
+    }
+  };
+
+  const handleClearAllConversations = async () => {
+    setClearingAll(true);
+    setVoiceNotice(null);
+    try {
+      await api.clearAllConversations();
+      setConfirmClearAll(false);
+      setMessages([]);
+      await onRefreshConversations();
+      if (onAllConversationsCleared) {
+        await onAllConversationsCleared();
+      } else {
+        await onWorkspaceMutated?.();
+      }
+    } catch (err) {
+      setVoiceNotice(err instanceof Error ? err.message : "Failed to clear chat history.");
+    } finally {
+      setClearingAll(false);
     }
   };
 
@@ -1041,110 +1145,275 @@ export function ChatPanel({
     setAttachedDocIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
+  const activeConversation = conversations.find((c) => c.id === activeConversationId);
+  const filteredConversations = conversations.filter((conv) =>
+    conv.title.toLowerCase().includes(historySearch.trim().toLowerCase())
+  );
+
+  const handleExportMarkdown = () => {
+    if (messages.length === 0) return;
+    const title = activeConversation?.title || "OTen Chat";
+    const lines = [
+      `# ${title}`,
+      "",
+      ...messages.flatMap((m) => [
+        `### ${m.role === "user" ? "You" : "OTen"} · ${m.timestamp}`,
+        "",
+        m.content,
+        "",
+      ]),
+    ];
+    const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "oten-chat"}.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const quickPrompts = [
+    {
+      title: "Review & fix code",
+      desc: "Find bugs, edge cases, and clean refactors",
+      prompt: "Review this code carefully, list any bugs or security issues, and provide a clean fixed version:\n\n",
+      icon: Code2,
+    },
+    {
+      title: "Draw a diagram",
+      desc: "Create an interactive Mermaid flowchart",
+      prompt: "Create a clear Mermaid flowchart explaining how authentication and API sessions work in a web app.",
+      icon: ListChecks,
+    },
+    {
+      title: "Summarize & plan",
+      desc: "Turn ideas into clear actionable steps",
+      prompt: "Help me create a concise, step-by-step action plan for: ",
+      icon: FileText,
+    },
+    {
+      title: "Translate naturally",
+      desc: "Arabic, French, English, Spanish or Russian",
+      prompt: "Translate this clearly while keeping natural tone:\n\n",
+      icon: Languages,
+    },
+  ];
+
   return (
     <div className="flex flex-1 min-h-0 flex-col lg:flex-row">
-      {/* Conversation History Rail */}
-      <div className="lg:w-64 shrink-0 border-b lg:border-b-0 lg:border-e border-[var(--j-border)] bg-[var(--j-bg-sub)] flex flex-col">
-        <div className="px-3.5 h-12 border-b border-[var(--j-border)] flex items-center justify-between gap-2 shrink-0">
-          <span className="text-xs font-semibold text-[var(--j-text-dim)]">{uiCopy.chat.conversations}</span>
-          <button
-            onClick={handleNewConversation}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--j-surface)] border border-[var(--j-border-strong)] text-xs font-medium text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] transition-colors whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5 text-[var(--j-accent-text)]" />
-            <span>{uiCopy.chat.newChat}</span>
-          </button>
-        </div>
+      {/* Collapsible & Searchable Conversation History Rail */}
+      {historyOpen && (
+        <div className="lg:w-[232px] shrink-0 border-b lg:border-b-0 lg:border-e border-[var(--j-border)] bg-[var(--j-bg-sub)]/70 flex flex-col">
+          <div className="px-3 h-11 border-b border-[var(--j-border)] flex items-center justify-between gap-2 shrink-0">
+            <span className="text-[11px] font-semibold text-[var(--j-text-dim)]">{uiCopy.chat.conversations}</span>
+            <button
+              type="button"
+              onClick={handleNewConversation}
+              className="h-7 inline-flex items-center gap-1 px-2.5 rounded-md bg-[var(--j-accent)] text-[var(--j-accent-fg)] text-[11px] font-semibold hover:bg-[var(--j-accent-hover)] transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Plus className="w-3 h-3" />
+              <span>{uiCopy.chat.newChat}</span>
+            </button>
+          </div>
 
-        <div className="flex lg:flex-col gap-1 p-2 overflow-x-auto lg:overflow-y-auto lg:flex-1">
-          {conversations.map((conv) => {
-            const active = conv.id === activeConversationId;
-            return (
-              <div
-                key={conv.id}
-                className={`group flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs cursor-pointer shrink-0 lg:shrink transition-colors ${
-                  active
-                    ? "bg-[var(--j-surface-active)] text-[var(--j-text)] font-medium border border-[var(--j-border-strong)]"
-                    : "text-[var(--j-text-dim)] hover:bg-[var(--j-surface-hover)] hover:text-[var(--j-text)] border border-transparent"
-                }`}
-                onClick={() => onSelectConversation(conv.id)}
-              >
-                <span className="flex items-center gap-2 min-w-0">
-                  <MessageSquare className="w-3.5 h-3.5 shrink-0 text-[var(--j-text-faint)]" />
-                  <span className="truncate max-w-[150px] lg:max-w-none">{conv.title}</span>
-                </span>
-                {conversations.length > 1 && (
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleDeleteConversation(conv.id);
-                    }}
-                    className="opacity-50 group-hover:opacity-100 text-[var(--j-text-faint)] hover:text-red-400 transition-opacity shrink-0"
-                    aria-label="Delete conversation"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
+          <div className="px-2.5 pt-2 pb-1 shrink-0 hidden lg:block">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-[var(--j-text-faint)] absolute start-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={historySearch}
+                onChange={(e) => setHistorySearch(e.target.value)}
+                placeholder="Search chats..."
+                className="w-full h-8 ps-8 pe-2.5 rounded-lg bg-[var(--j-surface)] border border-[var(--j-border)] text-xs text-[var(--j-text)] placeholder-[var(--j-text-faint)] focus:outline-none focus:border-[var(--j-border-strong)]"
+              />
+            </div>
+          </div>
+
+          <div className="flex lg:flex-col gap-0.5 p-2 overflow-x-auto lg:overflow-y-auto lg:flex-1">
+            {filteredConversations.length === 0 ? (
+              <div className="px-2.5 py-3 text-[11px] text-[var(--j-text-faint)]">
+                {conversations.length === 0 ? "No conversations yet." : "No matching chats."}
               </div>
-            );
-          })}
+            ) : (
+              filteredConversations.map((conv) => {
+                const active = conv.id === activeConversationId;
+                return (
+                  <div
+                    key={conv.id}
+                    className={`group flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs cursor-pointer shrink-0 lg:shrink transition-colors ${
+                      active
+                        ? "bg-[var(--j-surface-active)] text-[var(--j-text)] font-medium"
+                        : "text-[var(--j-text-dim)] hover:bg-[var(--j-surface-hover)] hover:text-[var(--j-text)]"
+                    }`}
+                    onClick={() => onSelectConversation(conv.id)}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <MessageSquare
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          active ? "text-[var(--j-accent-text)]" : "text-[var(--j-text-faint)]"
+                        }`}
+                      />
+                      <span className="truncate max-w-[140px] lg:max-w-none">{conv.title}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleDeleteConversation(conv.id);
+                      }}
+                      className="opacity-50 group-hover:opacity-100 text-[var(--j-text-faint)] hover:text-red-500 transition-opacity shrink-0 cursor-pointer"
+                      aria-label={`Delete conversation ${conv.title}`}
+                      title="Delete conversation"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {conversations.length > 0 && (
+            <div className="p-2 border-t border-[var(--j-border)] shrink-0">
+              {confirmClearAll ? (
+                <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 p-2 space-y-1.5">
+                  <div className="text-[11px] font-medium text-rose-300">Permanently delete all chats?</div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={clearingAll}
+                      onClick={() => setConfirmClearAll(false)}
+                      className="flex-1 h-7 rounded-md border border-[var(--j-border)] bg-[var(--j-surface)] text-[11px] text-[var(--j-text-dim)] hover:text-[var(--j-text)] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={clearingAll}
+                      onClick={() => void handleClearAllConversations()}
+                      className="flex-1 h-7 rounded-md bg-rose-600 text-[11px] font-semibold text-white hover:bg-rose-500 disabled:opacity-50 cursor-pointer"
+                    >
+                      {clearingAll ? "Clearing..." : "Confirm"}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearAll(true)}
+                  className="w-full h-7 rounded-lg text-[11px] font-medium text-[var(--j-text-dim)] hover:text-rose-400 hover:bg-rose-500/10 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>Clear All History</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
-      </div>
+      )}
 
       {/* Main Conversation Workspace */}
       <div className="flex-1 flex flex-col min-h-0 bg-[var(--j-bg)]">
-        {/* Toolbar */}
-        <div className="px-4 lg:px-6 h-12 shrink-0 border-b border-[var(--j-border)] flex items-center justify-between gap-3 bg-[var(--j-bg-sub)]/60">
-          <div className="flex items-center gap-2.5 min-w-0">
+        {/* Clean Feature-Rich Toolbar */}
+        <div className="px-3 lg:px-5 h-11 shrink-0 border-b border-[var(--j-border)] flex items-center justify-between gap-2 bg-[var(--j-bg)]">
+          <div className="flex items-center gap-2 min-w-0">
             <button
+              type="button"
+              onClick={() => setHistoryOpen((v) => !v)}
+              title={historyOpen ? "Hide chat history" : "Show chat history"}
+              aria-label={historyOpen ? "Hide chat history" : "Show chat history"}
+              className="w-7 h-7 rounded-md flex items-center justify-center text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] shrink-0 cursor-pointer"
+            >
+              {historyOpen ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}
+            </button>
+            <span className="text-xs font-medium text-[var(--j-text)] truncate">
+              {activeConversation?.title || uiCopy.chat.conversations}
+            </span>
+            {messages.length > 0 && (
+              <span className="hidden sm:inline text-[11px] font-mono tabular-nums text-[var(--j-text-faint)] shrink-0">
+                · {messages.length}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
               onClick={() => {
                 if (ttsEnabled) stopSpeaking();
                 setTtsEnabled((v) => !v);
               }}
-              className={`h-8 inline-flex items-center gap-1.5 px-2.5 rounded-lg border text-xs transition-colors whitespace-nowrap shrink-0 ${
+              className={`h-7 inline-flex items-center gap-1.5 px-2 rounded-md text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 ttsEnabled
-                  ? "bg-[var(--j-accent-soft)] border-[var(--j-border-strong)] text-[var(--j-text)]"
-                  : "bg-[var(--j-surface)] border-[var(--j-border)] text-[var(--j-text-dim)] hover:text-[var(--j-text)]"
+                  ? "bg-[var(--j-accent-soft)] text-[var(--j-accent-text)] font-medium"
+                  : "text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)]"
               }`}
             >
               {ttsEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-              <span>{ttsEnabled ? uiCopy.chat.voiceOn : uiCopy.chat.voiceOff}</span>
+              <span className="hidden sm:inline">{ttsEnabled ? uiCopy.chat.voiceOn : uiCopy.chat.voiceOff}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleClearConversation}
+              title={uiCopy.chat.clearHistory}
+              className="h-7 inline-flex items-center gap-1.5 px-2 rounded-md text-xs text-[var(--j-text-dim)] hover:text-red-500 hover:bg-red-500/10 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{uiCopy.chat.clearHistory}</span>
             </button>
           </div>
-
-          <button
-            onClick={handleClearConversation}
-            className="h-8 inline-flex items-center gap-1.5 text-xs text-[var(--j-text-dim)] hover:text-[var(--j-text)] px-2.5 rounded-lg border border-[var(--j-border)] bg-[var(--j-surface)] hover:bg-[var(--j-surface-hover)] transition-colors whitespace-nowrap shrink-0"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span>{uiCopy.chat.clearHistory}</span>
-          </button>
         </div>
 
         {/* Notice banner */}
         {voiceNotice && (
-          <div className="mx-4 lg:mx-6 mt-3 px-3.5 py-2.5 rounded-xl bg-[var(--j-surface)] border border-[var(--j-border-strong)] flex items-center justify-between gap-3 text-xs text-[var(--j-text)]">
+          <div className="mx-4 lg:mx-6 mt-3 px-3.5 py-2 rounded-lg bg-[var(--j-surface)] border border-[var(--j-border-strong)] flex items-center justify-between gap-3 text-xs text-[var(--j-text)]">
             <span>{voiceNotice}</span>
-            <button onClick={() => setVoiceNotice(null)} className="text-[var(--j-text-dim)] hover:text-[var(--j-text)]">
+            <button onClick={() => setVoiceNotice(null)} className="text-[var(--j-text-dim)] hover:text-[var(--j-text)] cursor-pointer">
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
         )}
 
         {/* Messages */}
-        <div className="flex-1 overflow-y-auto px-4 lg:px-6 py-6 space-y-6">
+        <div
+          className={
+            messages.length === 0
+              ? "flex-1 flex items-center justify-center overflow-y-auto px-4 lg:px-6 py-6"
+              : "flex-1 overflow-y-auto px-4 lg:px-6 py-6 space-y-5"
+          }
+        >
           {messages.length === 0 ? (
-            <div className="max-w-2xl mx-auto py-8 sm:py-10 space-y-6">
-              <div className="space-y-2.5">
-                <span className="oten-logo-wrap w-8 h-8 mb-3">
-                  <img
-                    src="/assets/oten-logo-transparent.png"
-                    alt="OTen"
-                    className="oten-logo-img w-9 h-9 object-contain select-none"
-                  />
-                </span>
-                <h2 className="font-display text-2xl font-semibold tracking-tight text-[var(--j-text)]">{uiCopy.chat.readyTitle}</h2>
-                <p className="text-sm text-[var(--j-text-dim)] leading-relaxed">{uiCopy.chat.readySubtitle}</p>
+            <div className="flex flex-col items-center justify-center text-center gap-6 py-8">
+              <div className="oten-ready-icon-stage">
+                <span aria-hidden="true" className="oten-ready-ring-outer" />
+                <span aria-hidden="true" className="oten-ready-ring-inner" />
+                <img
+                  src="/assets/oten-logo-transparent.png"
+                  alt="OTen"
+                  className="relative z-10 w-14 h-14 sm:w-16 sm:h-16 object-contain select-none dark:brightness-100 brightness-0 transition-transform duration-300 hover:scale-110"
+                />
+              </div>
+
+              <div className="flex flex-col items-center gap-3.5">
+                <h2 className="font-display text-3xl sm:text-4xl md:text-5xl font-semibold tracking-[-0.025em] leading-[1.15] text-[var(--j-text)] select-none flex flex-wrap items-baseline justify-center gap-x-[0.26em] gap-y-1">
+                  {["Are", "You", "Ready", "with", "OTen"].map((word) => (
+                    <span key={word} className="oten-ready-word-mask">
+                      <span
+                        className={`oten-ready-word ${
+                          word === "OTen"
+                            ? "font-bold text-[var(--j-text)]"
+                            : "font-medium text-[var(--j-text-dim)]"
+                        }`}
+                      >
+                        {word}
+                      </span>
+                    </span>
+                  ))}
+                </h2>
+                <span aria-hidden="true" className="oten-ready-beam" />
               </div>
             </div>
           ) : (
@@ -1212,19 +1481,19 @@ export function ChatPanel({
               if (isUser) {
                 return (
                   <div key={msg.id} className="max-w-3xl mx-auto flex justify-end">
-                    <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-[#0d1b36] border border-[#1e3a6e]/80 px-4 py-3 space-y-2 shadow-sm">
+                    <div className="max-w-[82%] rounded-2xl rounded-br-sm bg-[var(--j-surface-active)] border border-[var(--j-border-strong)] px-4 py-2.5 space-y-1.5">
                       {msg.attachments && msg.attachments.length > 0 && (
-                        <div className="text-[11px] text-[#9fb5de] font-mono">
+                        <div className="text-[11px] text-[var(--j-text-dim)] font-mono">
                           Attached: {msg.attachments.map((a) => a.filename).join(", ")}
                         </div>
                       )}
                       <div
                         dir={isRtl ? "auto" : "ltr"}
-                        className="text-sm text-[#eef3ff] whitespace-pre-wrap leading-relaxed"
+                        className="text-sm text-[var(--j-text)] whitespace-pre-wrap leading-relaxed"
                       >
-                        {renderFormattedText(msg.content, "user")}
+                        {renderFormattedText(msg.content, "assistant")}
                       </div>
-                      <div className="text-[10px] font-mono tabular-nums text-[#8da4cf] text-end">
+                      <div className="text-[10px] font-mono tabular-nums text-[var(--j-text-faint)] text-end">
                         {msg.timestamp}
                       </div>
                     </div>
@@ -1819,7 +2088,7 @@ export function ChatPanel({
                 </div>
               )}
 
-              {isFastModel && activeSlash.isSlash && (
+              {isFastModel && activeSlash.isSlash && activeSlash.shortcut?.id !== "clear" && (
                 <div className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 text-[11px] border-b border-[var(--j-border)]/60 text-[var(--j-text-dim)]">
                   <span>
                     <span className="font-mono font-semibold text-[var(--j-text)]">
@@ -1925,9 +2194,12 @@ export function ChatPanel({
                 ref={inputRef}
                 rows={2}
                 value={input}
+                onFocus={() => setSessionsHidden(true)}
+                onClick={() => setSessionsHidden(true)}
                 onChange={(e) => {
                   const val = e.target.value;
                   setInput(val);
+                  if (val.length > 0) setSessionsHidden(true);
                   setSlashDismissed(false);
                   setSlashSelectedIndex(0);
                   saveUiState({ chatDraft: val });
@@ -2001,18 +2273,21 @@ export function ChatPanel({
                     <Paperclip className="w-4 h-4" />
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={handleVoiceToggle}
-                    className={`w-8 h-8 flex items-center justify-center rounded-lg shrink-0 ${
-                      listening
-                        ? "bg-red-950/70 text-red-200 border border-red-500/40"
-                        : "text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)]"
-                    }`}
-                    title={listening ? "Stop voice capture" : "Push to talk"}
-                  >
-                    {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-                  </button>
+                  {!isFastModel && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInput("/");
+                        setSlashDismissed(false);
+                        setSlashSelectedIndex(0);
+                        inputRef.current?.focus();
+                      }}
+                      className="w-8 h-8 flex items-center justify-center rounded-lg text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] shrink-0 cursor-pointer"
+                      title="Open slash commands (/)"
+                    >
+                      <Slash className="w-3.5 h-3.5" />
+                    </button>
+                  )}
 
                   <span className="h-4 w-px bg-[var(--j-border)] mx-0.5 shrink-0" />
 

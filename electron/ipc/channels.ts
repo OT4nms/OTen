@@ -19,6 +19,9 @@ export const IPC_CHANNELS = {
   UPDATER_INSTALL: "oten:updater:install",
   UPDATER_STATE: "oten:updater:state",
   MENU_ACTION: "oten:menu:action",
+  PROJECT_OPEN_FOLDER: "oten:project:open-folder",
+  PROJECT_REVEAL_FOLDER: "oten:project:reveal-folder",
+  PROJECT_SAVE_EXPORT_ZIP: "oten:project:save-export-zip",
 } as const;
 
 export type DesktopTheme = "charcoal" | "light";

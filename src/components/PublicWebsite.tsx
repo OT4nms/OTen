@@ -1,47 +1,46 @@
-import { FormEvent, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
+import { sendPasswordResetEmail } from "firebase/auth";
 import {
   ArrowRight,
   ArrowUp,
-  Bot,
   Check,
   ChevronDown,
-  Code2,
-  Crown,
   ExternalLink,
-  FileText,
-  Globe,
+  LogOut,
   Mail,
   Menu,
-  MessageSquare,
   Moon,
-  Paperclip,
-  Plus,
-  Settings,
+  ShieldCheck,
   Snowflake,
   Sun,
-  Terminal,
-  Volume2,
+  User,
   X,
 } from "lucide-react";
 import { api } from "../api/client";
-import type { PricingConfig, PricingCurrency } from "../types";
+import { auth } from "../firebase";
+import type { PricingConfig, PricingCurrency, UserPlan } from "../types";
 import { LEGAL_PAGES, LegalModal, SUPPORT_EMAIL, type LegalPageId } from "./LegalModal";
+import { SessionsHeatmap } from "./SessionsHeatmap";
 
 interface PublicWebsiteProps {
   aiOnline: boolean;
   isAuthenticated?: boolean;
+  userName?: string;
+  userEmail?: string;
+  userPlan?: UserPlan;
   theme: "charcoal" | "light";
   snowEnabled: boolean;
   onToggleTheme: () => void;
   onToggleSnow: () => void;
   onOpenAuth: (mode: "login" | "register") => void;
   onOpenWorkspace?: () => void;
+  onLogout?: () => void | Promise<void>;
 }
 
 type SiteLang = "en" | "ar" | "fr";
-type WindowView = "chat" | "code" | "settings";
+type SitePage = "home" | "product" | "pricing" | "faq" | "dashboard";
 
-const DISCORD_URL = "https://discord.gg/GsEdXbnPG";
+const DISCORD_URL = "https://discord.gg/NwC38kt4mu";
 
 const FALLBACK_PRICING: PricingConfig = {
   currency: "USD",
@@ -80,330 +79,716 @@ function formatCurrency(amount: number, currency: PricingCurrency): string {
   return `${clean} MAD`;
 }
 
-const SITE_COPY: Record<
-  SiteLang,
-  {
-    dir: "ltr" | "rtl";
-    nav: {
-      capabilities: string;
-      browser: string;
-      plans: string;
-      faq: string;
-      signIn: string;
-      createAccount: string;
-    };
-    hero: {
-      kicker: string;
-      headline: string;
-      sideSummary: string;
-      primaryCta: string;
-      signInCta: string;
-    };
-    below: {
-      statement: string;
-      statementSub: string;
-      capTitle: string;
-      capSubtitle: string;
-      platformTitle: string;
-      platformSubtitle: string;
-      plansTitle: string;
-      plansSubtitle: string;
-      faqTitle: string;
-      faqSubtitle: string;
-      supportTitle: string;
-      supportSubtitle: string;
-      contactBtn: string;
-    };
-    capabilities: Array<{ num: string; title: string; desc: string; detail: string }>;
-    faq: Array<{ q: string; a: string }>;
-    footerNote: string;
-  }
-> = {
+function getInitials(name?: string, email?: string): string {
+  const source = (name || email || "O").trim();
+  const parts = source.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  return source.slice(0, 2).toUpperCase();
+}
+
+interface SiteCopy {
+  dir: "ltr" | "rtl";
+  nav: {
+    product: string;
+    pricing: string;
+    faq: string;
+    dashboard: string;
+    signIn: string;
+    createAcc: string;
+    openWorkspace: string;
+    signOut: string;
+  };
+  hero: {
+    title: string;
+    subtitle: string;
+    primaryCta: string;
+    secondaryCta: string;
+    composerPlaceholder: string;
+    composerHint: string;
+  };
+  capabilitiesTitle: string;
+  capabilitiesIntro: string;
+  capabilities: Array<{ num: string; title: string; detail: string; note: string }>;
+  trust: {
+    title: string;
+    body: string;
+    points: Array<{ title: string; detail: string }>;
+  };
+  productPage: {
+    title: string;
+    subtitle: string;
+    modules: Array<{ num: string; title: string; body: string; list: string[] }>;
+  };
+  pricing: {
+    title: string;
+    subtitle: string;
+    standardTitle: string;
+    standardDesc: string;
+    standardActive: string;
+    standardFeatures: string[];
+    proTitle: string;
+    proDesc: string;
+    proSoon: string;
+    proFeatures: string[];
+    ctaStandard: string;
+    ctaPro: string;
+  };
+  faqTitle: string;
+  faqSubtitle: string;
+  faqs: Array<{ q: string; a: string }>;
+  supportHeading: string;
+  supportBody: string;
+  supportAction: string;
+  dashboard: {
+    title: string;
+    subtitle: string;
+    profileTitle: string;
+    planLabel: string;
+    sessionsTitle: string;
+    preferencesTitle: string;
+    langLabel: string;
+    themeLabel: string;
+    snowLabel: string;
+    securityTitle: string;
+    resetPasswordBtn: string;
+    resetSending: string;
+    resetSentPrefix: string;
+  };
+  footer: {
+    tagline: string;
+    productCol: string;
+    communityCol: string;
+    legalCol: string;
+    copyright: string;
+  };
+  finalCta: {
+    title: string;
+    subtitle: string;
+    button: string;
+  };
+}
+
+const COPY: Record<SiteLang, SiteCopy> = {
   en: {
     dir: "ltr",
     nav: {
-      capabilities: "Capabilities",
-      browser: "Web Workspace",
-      plans: "Pricing",
+      product: "Product",
+      pricing: "Pricing",
       faq: "FAQ",
+      dashboard: "Account",
       signIn: "Sign in",
-      createAccount: "Create Account",
+      createAcc: "Create account",
+      openWorkspace: "Open Workspace",
+      signOut: "Sign out",
     },
     hero: {
-      kicker: "OTen Platform · Browser AI Workspace",
-      headline: "The New OTen: Multilingual AI Workspace for Everyone",
-      sideSummary:
-        "Chat in Arabic, French, or English, inspect code, and analyze documents—right in your browser.",
-      primaryCta: "Start in Browser",
-      signInCta: "Sign in",
+      title: "Private intelligence for everyday work and code.",
+      subtitle:
+        "OTen AI combines multilingual conversation, OTEX Code engineering, security auditing, and document analysis inside one focused workspace.",
+      primaryCta: "Create free account",
+      secondaryCta: "Explore product",
+      composerPlaceholder: "Ask OTen a question or describe a project...",
+      composerHint: "Opens directly in your OTen AI workspace.",
     },
-    below: {
-      statement: "Build Your Way with OTen",
-      statementSub: "Create a free account in seconds and start working directly from your web browser.",
-      capTitle: "Everything inside one focused workspace",
-      capSubtitle: "Designed for daily chatting, coding, and document inspection.",
-      platformTitle: "Run directly in your browser",
-      platformSubtitle: "Start right away on Chrome, Edge, Firefox, or Safari with instant account access.",
-      plansTitle: "Simple plans with unlimited standard access",
-      plansSubtitle: "OTen Standard is active and unlimited for everyone. OTen Pro is marked Is Coming until launch.",
-      faqTitle: "Frequently asked questions",
-      faqSubtitle: "Clear answers about accounts, browser usage, and your privacy.",
-      supportTitle: "Need help or want to reach the developer?",
-      supportSubtitle:
-        "Send a message directly through our support form or email us anytime without creating an account.",
-      contactBtn: "Open Support Form",
-    },
+    capabilitiesTitle: "What OTen builds with you",
+    capabilitiesIntro:
+      "Designed for clarity and speed across languages, repositories, and technical documents.",
     capabilities: [
       {
         num: "01",
-        title: "Multilingual chat & voice",
-        desc: "Switch naturally between Arabic (full RTL), English, French, Spanish, and Russian with voice dictation and spoken audio responses.",
-        detail: "العربية · English · Français · Español · Русский",
+        title: "Multilingual Chat & Voice",
+        detail: "Converse naturally in English, Arabic, French, Spanish, or Russian with structured formatting and voice input.",
+        note: "Web & Desktop",
       },
       {
         num: "02",
-        title: "Code inspection & interactive Mermaid diagrams",
-        desc: "Review code, catch security gaps, and convert architecture prompts into flowcharts, sequence diagrams, and schema graphs.",
-        detail: "Live Diagrams · Code Analysis · Copy & Export",
+        title: "OTEX Code & Security Audits",
+        detail: "Generate full project structures, edit specific files in context, and inspect code for vulnerabilities before deployment.",
+        note: "OTen Pro",
       },
       {
         num: "03",
-        title: "PDF, codebase & image understanding",
-        desc: "Upload PDFs, source files, logs, or screenshots into isolated per-account storage to summarize, extract, and troubleshoot.",
-        detail: "Account-Isolated Uploads · PDF & Code Parsing",
+        title: "Document & File Analysis",
+        detail: "Upload PDFs, source files, and notes to summarize findings, extract structure, and answer grounded questions.",
+        note: "Isolated per account",
+      },
+      {
+        num: "04",
+        title: "Mermaid Architecture Diagrams",
+        detail: "Turn written ideas into flowcharts, sequence diagrams, and system schemas rendered directly inside the conversation.",
+        note: "Instant export",
       },
     ],
-    faq: [
+    trust: {
+      title: "Built with privacy and restraint",
+      body: "No clutter, no shared workspaces, and no hidden telemetry. Every conversation, file, and session stays bound strictly to your account.",
+      points: [
+        {
+          title: "Persistent secure sessions",
+          detail: "Stay signed in cleanly across visits using Google, GitHub, Discord, or verified email authentication.",
+        },
+        {
+          title: "Per-account data isolation",
+          detail: "Conversations, uploaded files, and OTEX Code projects are strictly scoped to your authenticated user profile.",
+        },
+        {
+          title: "Consistent Light & Noir themes",
+          detail: "Your preferred appearance and language are saved automatically and applied whenever you return.",
+        },
+        {
+          title: "Direct password recovery",
+          detail: "Reset access anytime from the sign-in screen or your account settings with an automated verification email.",
+        },
+      ],
+    },
+    productPage: {
+      title: "The OTen AI platform",
+      subtitle: "Four focused instruments engineered to work together without switching tabs or losing context.",
+      modules: [
+        {
+          num: "01",
+          title: "OTen Chat Workspace",
+          body: "Fast, structured conversation with streaming answers, searchable conversation history, Markdown export, and slash shortcuts.",
+          list: ["Multilingual responses (AR, EN, FR, ES, RU)", "Voice input & read-aloud support", "Local Markdown conversation export"],
+        },
+        {
+          num: "02",
+          title: "OTEX Code Environment",
+          body: "Dedicated engineering mode for creating projects, targeting individual files, applying edits, and reviewing security risks.",
+          list: ["Project file tree with targeted file context", "Automated vulnerability & CWE audit reports", "Bundle export for local development"],
+        },
+        {
+          num: "03",
+          title: "Document & Visual Intelligence",
+          body: "Analyze technical specs, PDFs, and code files side by side with inline Mermaid system diagrams.",
+          list: ["Account-scoped file storage", "Automatic architecture diagram rendering", "Clean printable and copyable outputs"],
+        },
+        {
+          num: "04",
+          title: "Activity & Sessions Tracking",
+          body: "Review daily coding and chat momentum right inside your workspace and account dashboard.",
+          list: ["Daily contribution grid across chat and OTEX Code", "Quiet empty-state display that hides when typing", "Private to your signed-in account"],
+        },
+      ],
+    },
+    pricing: {
+      title: "Straightforward plans",
+      subtitle: "Start free with the complete core workspace. Upgrade when you are ready for OTEX Code.",
+      standardTitle: "Standard",
+      standardDesc: "Everything needed for daily multilingual chat, files, and diagrams.",
+      standardActive: "Available now",
+      standardFeatures: [
+        "Multilingual AI chat & voice input",
+        "PDF, code, and document uploads",
+        "Mermaid diagrams & Markdown export",
+        "Personal Sessions activity tracking",
+        "Light & Noir themes saved to your browser",
+      ],
+      proTitle: "Pro",
+      proDesc: "Built for developers and teams who want full OTEX Code workflows.",
+      proSoon: "Coming soon",
+      proFeatures: [
+        "Full OTEX Code project workspace",
+        "Targeted multi-file editing & generation",
+        "Automated security & vulnerability audits",
+        "Priority workspace capacity",
+        "Dedicated desktop & web sync",
+      ],
+      ctaStandard: "Start with Standard",
+      ctaPro: "Create account for updates",
+    },
+    faqTitle: "Frequently asked questions",
+    faqSubtitle: "Clear answers on accounts, privacy, OTEX Code, and how OTen AI runs.",
+    faqs: [
       {
-        q: "Can I create an account and use OTen directly from my browser?",
-        a: "Yes. Click Start in Browser or Create Account using Google, GitHub, Discord, or email verification. Once signed in, the full workspace runs straight in your browser.",
+        q: "Do I need to install anything to use OTen AI?",
+        a: "No. OTen AI runs directly in your modern web browser, and a desktop build is also supported with the same account.",
       },
       {
-        q: "Which languages does OTen support?",
-        a: "OTen supports Arabic with full RTL alignment, French, English, Spanish, and Russian.",
+        q: "Does OTen keep me signed in when I return?",
+        a: "Yes. Your authenticated session persists securely across browser refreshes and return visits until you choose to sign out.",
       },
       {
-        q: "How is my data kept private?",
-        a: "Every user's conversations and uploaded files are isolated per account, server API secrets never reach the browser, and Settings gives you 24-hour temporary upload and instant deletion controls.",
+        q: "What if I forget my password?",
+        a: "Click Forgot password on the Sign In screen or inside your Account page to receive a password reset link by email.",
+      },
+      {
+        q: "What is OTEX Code?",
+        a: "OTEX Code is the engineering workspace inside OTen AI for generating projects, working on selected files, and running structured security audits.",
+      },
+      {
+        q: "How is my data protected?",
+        a: "Every user account is isolated. Conversations, files, and activity metrics are scoped exclusively to your account, with instant deletion controls inside Settings.",
+      },
+      {
+        q: "Can I switch between Light and Noir themes?",
+        a: "Yes. Use the theme switcher in the navigation bar or inside Account Settings. Your preference is saved automatically.",
       },
     ],
-    footerNote: "Private AI workspace for your browser.",
+    supportHeading: "Need direct assistance?",
+    supportBody: "Reach our support team regarding your account, billing questions, or technical feedback.",
+    supportAction: "Contact support",
+    dashboard: {
+      title: "Account & settings",
+      subtitle: "Manage your profile, activity, appearance, and sign-in security.",
+      profileTitle: "Profile",
+      planLabel: "Current plan",
+      sessionsTitle: "Sessions activity",
+      preferencesTitle: "Appearance & language",
+      langLabel: "Interface language",
+      themeLabel: "Theme mode",
+      snowLabel: "Ambient snowfall",
+      securityTitle: "Session & password",
+      resetPasswordBtn: "Send password reset email",
+      resetSending: "Sending reset email...",
+      resetSentPrefix: "Password reset email sent to",
+    },
+    footer: {
+      tagline: "Focused AI workspace for multilingual conversation, code engineering, and private document analysis.",
+      productCol: "Platform",
+      communityCol: "Community",
+      legalCol: "Legal",
+      copyright: "OTen AI. All rights reserved.",
+    },
+    finalCta: {
+      title: "Ready to open your workspace?",
+      subtitle: "Create a free account in seconds and start working in Light or Noir mode.",
+      button: "Create free account",
+    },
   },
   ar: {
     dir: "rtl",
     nav: {
-      capabilities: "المميزات",
-      browser: "مساحة المتصفح",
-      plans: "الخطط",
+      product: "المنتج",
+      pricing: "الأسعار",
       faq: "الأسئلة",
+      dashboard: "الحساب",
       signIn: "تسجيل الدخول",
-      createAccount: "إنشاء حساب",
+      createAcc: "إنشاء حساب",
+      openWorkspace: "فتح المساحة",
+      signOut: "خروج",
     },
     hero: {
-      kicker: "منصة OTen · مساحة عمل بالمتصفح",
-      headline: "OTen الجديد: مساحة الذكاء الاصطناعي للجميع",
-      sideSummary: "تحدث بالعربية، الفرنسية أو الإنجليزية، وراجع الكود والملفات مباشرة من المتصفح.",
-      primaryCta: "ابدأ من المتصفح",
-      signInCta: "تسجيل الدخول",
+      title: "ذكاء اصطناعي خاص للعمل اليومي والبرمجة.",
+      subtitle:
+        "يجمع OTen AI بين المحادثة متعددة اللغات وبيئة OTEX Code وفحص الأمان وتحليل الملفات داخل مساحة عمل واحدة هادئة ومنظمة.",
+      primaryCta: "أنشئ حساباً مجانياً",
+      secondaryCta: "استكشف المنتج",
+      composerPlaceholder: "اسأل OTen أو صف المشروع الذي تريد بناءه...",
+      composerHint: "يفتح مباشرة داخل مساحة OTen AI.",
     },
-    below: {
-      statement: "صمّم وأنجز بطريقتك مع OTen",
-      statementSub: "أنشئ حساباً مجانياً في ثوانٍ واشتغل مباشرة من متصفحك.",
-      capTitle: "كل أدواتك في مساحة عمل واحدة واضحة",
-      capSubtitle: "مصمم للدردشة اليومية، البرمجة، وقراءة الوثائق والملفات.",
-      platformTitle: "اشتغل من المتصفح الآن",
-      platformSubtitle: "ابدأ مباشرة من Chrome أو Edge أو Safari أو الهاتف بكل سهولة.",
-      plansTitle: "خطط بسيطة مع وصول قياسي غير محدود",
-      plansSubtitle: "باقة OTen Standard مجانية ومفتوحة للجميع حالياً، وباقة OTen Pro قيد التحضير.",
-      faqTitle: "الأسئلة الشائعة",
-      faqSubtitle: "أجوبة واضحة حول الحسابات، العمل على المتصفح، والخصوصية.",
-      supportTitle: "عندك سؤال أو تحتاج مساعدة؟",
-      supportSubtitle: "تواصل معنا عبر نموذج الدعم مباشرة أو عبر البريد الرسمي في أي وقت.",
-      contactBtn: "فتح نموذج الدعم",
-    },
+    capabilitiesTitle: "ماذا يمكنك بناؤه مع OTen",
+    capabilitiesIntro: "مصمم للوضوح والسرعة عبر اللغات والمشاريع البرمجية والمستندات التقنية.",
     capabilities: [
       {
         num: "01",
-        title: "دردشة متعددة اللغات مع الصوت",
-        desc: "تواصل بالعربية الفصحى مع دعم RTL، الإنجليزية، الفرنسية، الإسبانية والروسية مع الميكروفون والقراءة الصوتية.",
-        detail: "العربية · English · Français · Español · Русский",
+        title: "دردشة وصوت بعدة لغات",
+        detail: "تواصل بشكل طبيعي بالعربية أو الإنجليزية أو الفرنسية أو الإسبانية أو الروسية مع دعم الإدخال الصوتي.",
+        note: "ويب وسطح المكتب",
       },
       {
         num: "02",
-        title: "فحص الكود ومخططات Mermaid التفاعلية",
-        desc: "افحص الشيفرة البرمجية، راجع الثغرات الأمنية، وحوّل الأفكار إلى مخططات تدفق وهندسة أنظمة واضحة.",
-        detail: "مخططات حية · تحليل الكود · نسخ وتصدير",
+        title: "OTEX Code وفحص الثغرات",
+        detail: "أنشئ هياكل مشاريع كاملة، وعدّل الملفات المحددة بدقة، وافحص الكود بحثاً عن المشاكل الأمنية.",
+        note: "OTen Pro",
       },
       {
         num: "03",
-        title: "فهم ملفات PDF، مشاريع الكود والصور",
-        desc: "ارفع ملفات PDF أو الكود أو لقطات الشاشة داخل مساحة معزولة لحسابك لاستخراج الملخصات والإجابات فوراً.",
-        detail: "ملفات معزولة · قراءة PDF والكود",
+        title: "تحليل الملفات والمستندات",
+        detail: "ارفع ملفات PDF والملفات البرمجية لتلخيص المحتوى واستخراج الأفكار والإجابة بدقة من ملفاتك.",
+        note: "خاص بكل حساب",
+      },
+      {
+        num: "04",
+        title: "مخططات Mermaid المعمارية",
+        detail: "حوّل أفكارك النصية إلى مخططات تدفق وهياكل أنظمة تُرسم مباشرة داخل المحادثة.",
+        note: "تصدير فوري",
       },
     ],
-    faq: [
+    trust: {
+      title: "مبني على الخصوصية والبساطة",
+      body: "بدون ازدحام أو بيانات مشتركة. كل محادثة وملف وسجل نشاط مرتبط بحسابك فقط.",
+      points: [
+        {
+          title: "جلسات دخول آمنة ومستمرة",
+          detail: "ابق مسجلاً للدخول بأمان عبر Google أو GitHub أو Discord أو البريد الإلكتروني الموثق.",
+        },
+        {
+          title: "عزل كامل لبيانات الحساب",
+          detail: "المحادثات والملفات ومشاريع OTEX Code منفصلة تماماً لكل مستخدم.",
+        },
+        {
+          title: "وضع Light و Noir محفوظ تلقائياً",
+          detail: "يتم حفظ المظهر واللغة المفضلين لديك وتطبيقهما فور عودتك.",
+        },
+        {
+          title: "استعادة كلمة المرور بسهولة",
+          detail: "أعد تعيين كلمة المرور من شاشة الدخول أو من صفحة الحساب عبر رسالة بريد فورية.",
+        },
+      ],
+    },
+    productPage: {
+      title: "منصة OTen AI",
+      subtitle: "أربع أدوات متكاملة تعمل معاً داخل واجهة واحدة متزنة.",
+      modules: [
+        {
+          num: "01",
+          title: "مساحة دردشة OTen",
+          body: "محادثة سريعة ومنظمة مع بث مباشر للإجابات، وبحث في السجل، وتصدير Markdown واختصارات.",
+          list: ["ردود متعددة اللغات (عربي، إنجليزي، فرنسي...)", "إدخال صوتي وقراءة للردود", "تصدير المحادثات بصيغة Markdown"],
+        },
+        {
+          num: "02",
+          title: "بيئة OTEX Code",
+          body: "وضع مخصص للبرمجة لإنشاء المشاريع، واختيار الملفات، وتعديلها، وفحص الأمان.",
+          list: ["شجرة ملفات المشروع مع سياق دقيق", "تقارير تدقيق أمني وثغرات CWE", "تصدير المشروع للعمل المحلي"],
+        },
+        {
+          num: "03",
+          title: "تحليل المستندات والمخططات",
+          body: "راجع المواصفات وملفات PDF والأكواد إلى جانب مخططات Mermaid التوضيحية.",
+          list: ["تخزين ملفات خاص بكل حساب", "رسم تلقائي لمخططات البنية", "مخرجات نظيفة قابلة للنسخ"],
+        },
+        {
+          num: "04",
+          title: "تتبع النشاط و Sessions",
+          body: "تابع أيام نشاطك في الدردشة والكود عبر خريطة خضراء هادئة داخل حسابك.",
+          list: ["سجل يومي يجمع الشات و OTEX Code", "تختفي تلقائياً بمجرد البدء في الكتابة", "مرئية لحسابك فقط"],
+        },
+      ],
+    },
+    pricing: {
+      title: "خطط واضحة وبسيطة",
+      subtitle: "ابدأ مجاناً بمساحة العمل الأساسية، وقم بالترقية عندما تتوفر خطة Pro.",
+      standardTitle: "Standard",
+      standardDesc: "كل ما تحتاجه للدردشة اليومية متعددة اللغات وتحليل الملفات والمخططات.",
+      standardActive: "متاحة الآن",
+      standardFeatures: [
+        "دردشة ذكية متعددة اللغات وصوت",
+        "رفع ملفات PDF والأكواد والمستندات",
+        "مخططات Mermaid وتصدير Markdown",
+        "تتبع نشاط Sessions الشخصي",
+        "وضع Light و Noir محفوظ تلقائياً",
+      ],
+      proTitle: "Pro",
+      proDesc: "للمطورين والفرق الذين يحتاجون إلى بيئة OTEX Code الكاملة.",
+      proSoon: "قريباً",
+      proFeatures: [
+        "مساحة مشاريع OTEX Code الكاملة",
+        "توليد وتعديل عدة ملفات بسياق دقيق",
+        "فحص أمني آلي للثغرات",
+        "أولوية في السعة والاستجابة",
+        "مزامنة الويب وسطح المكتب",
+      ],
+      ctaStandard: "ابدأ بالخطة المجانية",
+      ctaPro: "أنشئ حساباً لمتابعة الإطلاق",
+    },
+    faqTitle: "الأسئلة الشائعة",
+    faqSubtitle: "إجابات واضحة حول الحسابات، الخصوصية، وبيئة OTEX Code.",
+    faqs: [
       {
-        q: "هل يمكنني إنشاء حساب واستخدام OTen مباشرة من المتصفح؟",
-        a: "نعم، اضغط على ابدأ من المتصفح أو إنشاء حساب باستخدام Google أو GitHub أو Discord أو البريد الإلكتروني، وستدخل مباشرة للعمل من المتصفح.",
+        q: "هل أحتاج لتثبيت أي برنامج؟",
+        a: "لا، يعمل OTen AI مباشرة من المتصفح، مع توفر نسخة سطح المكتب بنفس الحساب.",
       },
       {
-        q: "ما هي اللغات التي يدعمها OTen؟",
-        a: "يدعم OTen العربية الفصحى مع دعم RTL والفرنسية والإنجليزية والإسبانية والروسية.",
+        q: "هل يبقى الحساب مسجلاً عند العودة؟",
+        a: "نعم، تستمر جلستك الآمنة حتى تختار تسجيل الخروج بنفسك.",
       },
       {
-        q: "كيف تتم حماية خصوصية ملفاتي ومحادثاتي؟",
-        a: "بيانات كل حساب معزولة تماماً، ولا يتم كشف أي مفاتيح خادم في المتصفح، مع خيارات حذف فوري في الإعدادات.",
+        q: "ماذا أفعل إذا نسيت كلمة المرور؟",
+        a: "اضغط على Forgot password في شاشة تسجيل الدخول أو داخل صفحة الحساب لتصلك رسالة إعادة التعيين.",
+      },
+      {
+        q: "ما هو OTEX Code؟",
+        a: "بيئة برمجة متكاملة داخل OTen لإنشاء المشاريع، وتعديل الملفات المحددة، وفحص الأمان.",
+      },
+      {
+        q: "كيف تتم حماية بياناتي؟",
+        a: "كل حساب معزول تماماً. المحادثات والملفات وسجل النشاط خاصة بك مع إمكانية الحذف الفوري.",
+      },
+      {
+        q: "هل يمكن التبديل بين Light و Noir؟",
+        a: "نعم، من الشريط العلوي أو من إعدادات الحساب، ويُحفظ اختيارك تلقائياً.",
       },
     ],
-    footerNote: "مساحة ذكاء اصطناعي خاصة للمتصفح.",
+    supportHeading: "تحتاج مساعدة مباشرة؟",
+    supportBody: "تواصل مع فريق الدعم بخصوص حسابك أو استفساراتك التقنية.",
+    supportAction: "تواصل مع الدعم",
+    dashboard: {
+      title: "الحساب والإعدادات",
+      subtitle: "تحكم في ملفك الشخصي ونشاطك والمظهر وأمان الدخول.",
+      profileTitle: "الملف الشخصي",
+      planLabel: "الخطة الحالية",
+      sessionsTitle: "نشاط Sessions",
+      preferencesTitle: "المظهر واللغة",
+      langLabel: "لغة الواجهة",
+      themeLabel: "المظهر",
+      snowLabel: "الثلج الخفيف",
+      securityTitle: "الجلسة وكلمة المرور",
+      resetPasswordBtn: "إرسال رابط إعادة تعيين كلمة المرور",
+      resetSending: "جاري الإرسال...",
+      resetSentPrefix: "تم إرسال رابط التعيين إلى",
+    },
+    footer: {
+      tagline: "مساحة عمل ذكية للدردشة متعددة اللغات والبرمجة وتحليل المستندات بخصوصية.",
+      productCol: "المنصة",
+      communityCol: "المجتمع",
+      legalCol: "قانوني",
+      copyright: "OTen AI. جميع الحقوق محفوظة.",
+    },
+    finalCta: {
+      title: "جاهز لفتح مساحة عملك؟",
+      subtitle: "أنشئ حساباً مجانياً خلال ثوانٍ وابدأ العمل بوضع Light أو Noir.",
+      button: "أنشئ حساباً مجانياً",
+    },
   },
   fr: {
     dir: "ltr",
     nav: {
-      capabilities: "Capacités",
-      browser: "Espace Web",
-      plans: "Tarifs",
+      product: "Produit",
+      pricing: "Tarifs",
       faq: "FAQ",
+      dashboard: "Compte",
       signIn: "Connexion",
-      createAccount: "Créer un compte",
+      createAcc: "Créer un compte",
+      openWorkspace: "Ouvrir l'espace",
+      signOut: "Déconnexion",
     },
     hero: {
-      kicker: "Plateforme OTen · Espace IA Web",
-      headline: "Le Nouvel OTen : L'espace IA multilingue pour tous",
-      sideSummary:
-        "Échangez en arabe, français ou anglais, auditez du code et analysez vos documents directement depuis le navigateur.",
-      primaryCta: "Ouvrir dans le navigateur",
-      signInCta: "Connexion",
+      title: "Une intelligence privée pour le quotidien et le code.",
+      subtitle:
+        "OTen AI réunit chat multilingue, ingénierie OTEX Code, audits de sécurité et analyse de documents dans un seul espace sobre.",
+      primaryCta: "Créer un compte gratuit",
+      secondaryCta: "Découvrir le produit",
+      composerPlaceholder: "Posez une question à OTen ou décrivez un projet...",
+      composerHint: "S'ouvre directement dans votre espace OTen AI.",
     },
-    below: {
-      statement: "Construisez à votre façon avec OTen",
-      statementSub: "Créez un compte gratuit en quelques secondes et travaillez directement depuis votre navigateur.",
-      capTitle: "Tous vos outils dans un espace clair",
-      capSubtitle: "Conçu pour le chat quotidien, le développement et l'analyse de documents.",
-      platformTitle: "Utilisez OTen directement dans le navigateur",
-      platformSubtitle: "Démarrez immédiatement sur Chrome, Edge, Firefox ou Safari.",
-      plansTitle: "Offre claire avec accès Standard illimité",
-      plansSubtitle: "OTen Standard est actif gratuitement pour tous. OTen Pro arrive prochainement.",
-      faqTitle: "Questions fréquentes",
-      faqSubtitle: "Réponses sur les comptes, l'usage navigateur et la confidentialité.",
-      supportTitle: "Besoin d'aide ou d'un retour ?",
-      supportSubtitle: "Contactez notre équipe via le formulaire de support sans quitter la page.",
-      contactBtn: "Ouvrir le support",
-    },
+    capabilitiesTitle: "Ce que vous construisez avec OTen",
+    capabilitiesIntro: "Pensé pour la clarté et la rapidité à travers les langues, projets et documents techniques.",
     capabilities: [
       {
         num: "01",
-        title: "Chat multilingue & voix",
-        desc: "Passez naturellement de l'arabe (RTL) au français, anglais, espagnol et russe avec dictée vocale et synthèse audio.",
-        detail: "Arabe · Français · English · Español · Русский",
+        title: "Chat & Voix multilingue",
+        detail: "Échangez en français, anglais, arabe, espagnol ou russe avec mise en forme claire et saisie vocale.",
+        note: "Web & Bureau",
       },
       {
         num: "02",
-        title: "Inspection de code & diagrammes Mermaid",
-        desc: "Analysez vos fichiers sources, vérifiez la sécurité et générez des diagrammes d'architecture et de séquence.",
-        detail: "Diagrammes interactifs · Analyse · Export",
+        title: "OTEX Code & Audits sécurité",
+        detail: "Générez des projets, éditez vos fichiers ciblés et analysez les failles avant la mise en ligne.",
+        note: "OTen Pro",
       },
       {
         num: "03",
-        title: "Documents PDF, dépôts & vision",
-        desc: "Importez des PDF, extraits de code ou captures d'écran dans un espace isolé pour extraire des synthèses fiables.",
-        detail: "Stockage isolé · Lecture PDF & Code",
+        title: "Analyse de documents & PDF",
+        detail: "Importez PDF et fichiers source pour résumer, structurer et interroger vos propres contenus.",
+        note: "Isolé par compte",
+      },
+      {
+        num: "04",
+        title: "Diagrammes Mermaid",
+        detail: "Transformez vos idées en schémas de flux et architectures rendus directement dans le fil.",
+        note: "Export instantané",
       },
     ],
-    faq: [
+    trust: {
+      title: "Conçu avec sobriété et confidentialité",
+      body: "Pas de surcharge ni de télémétrie cachée. Chaque conversation, fichier et session reste lié à votre compte.",
+      points: [
+        {
+          title: "Sessions persistantes sécurisées",
+          detail: "Restez connecté proprement avec Google, GitHub, Discord ou email vérifié.",
+        },
+        {
+          title: "Isolation stricte des comptes",
+          detail: "Vos discussions, fichiers et projets OTEX Code sont strictement privés.",
+        },
+        {
+          title: "Thèmes Light & Noir mémorisés",
+          detail: "Votre thème et votre langue sont enregistrés automatiquement à chaque visite.",
+        },
+        {
+          title: "Récupération de mot de passe",
+          detail: "Réinitialisez votre accès à tout moment depuis la connexion ou votre page compte.",
+        },
+      ],
+    },
+    productPage: {
+      title: "La plateforme OTen AI",
+      subtitle: "Quatre outils précis conçus pour travailler ensemble sans friction.",
+      modules: [
+        {
+          num: "01",
+          title: "Espace Chat OTen",
+          body: "Réponses fluides en streaming, historique consultable, export Markdown et raccourcis slash.",
+          list: ["Multilingue (FR, EN, AR, ES, RU)", "Saisie vocale et synthèse audio", "Export local Markdown"],
+        },
+        {
+          num: "02",
+          title: "Environnement OTEX Code",
+          body: "Mode dédié pour créer vos projets, cibler des fichiers précis et auditer la sécurité.",
+          list: ["Arborescence projet avec contexte ciblé", "Rapports de vulnérabilités et CWE", "Export du bundle projet"],
+        },
+        {
+          num: "03",
+          title: "Documents & Visualisation",
+          body: "Exploitez spécifications, PDF et code source avec schémas Mermaid intégrés.",
+          list: ["Stockage isolé par compte", "Rendu automatique des diagrammes", "Sorties propres et copiables"],
+        },
+        {
+          num: "04",
+          title: "Suivi d'activité Sessions",
+          body: "Visualisez votre régularité quotidienne en chat et code depuis votre espace.",
+          list: ["Grille quotidienne chat & OTEX Code", "Se masque dès que vous écrivez", "Privé pour votre compte"],
+        },
+      ],
+    },
+    pricing: {
+      title: "Des offres transparentes",
+      subtitle: "Commencez gratuitement avec l'espace complet. Passez à Pro dès que vous en avez besoin.",
+      standardTitle: "Standard",
+      standardDesc: "Tout l'essentiel pour le chat multilingue, les fichiers et les diagrammes.",
+      standardActive: "Disponible",
+      standardFeatures: [
+        "Chat IA multilingue & voix",
+        "Import PDF, code et documents",
+        "Diagrammes Mermaid & export Markdown",
+        "Suivi personnel Sessions",
+        "Thèmes Light & Noir mémorisés",
+      ],
+      proTitle: "Pro",
+      proDesc: "Conçu pour les développeurs souhaitant la suite complète OTEX Code.",
+      proSoon: "Bientôt",
+      proFeatures: [
+        "Espace projet OTEX Code complet",
+        "Édition et génération multi-fichiers",
+        "Audits automatisés de vulnérabilités",
+        "Capacité prioritaire",
+        "Synchronisation web & bureau",
+      ],
+      ctaStandard: "Commencer avec Standard",
+      ctaPro: "Créer un compte",
+    },
+    faqTitle: "Questions fréquentes",
+    faqSubtitle: "Réponses claires sur les comptes, la confidentialité et OTEX Code.",
+    faqs: [
       {
-        q: "Puis-je créer un compte et travailler directement dans le navigateur ?",
-        a: "Oui. Cliquez sur Ouvrir dans le navigateur ou Créer un compte avec Google, GitHub, Discord ou email pour accéder à tout l'espace OTen.",
+        q: "Faut-il installer un logiciel ?",
+        a: "Non. OTen AI fonctionne dans le navigateur, et une version bureau est également prise en charge.",
       },
       {
-        q: "Quelles langues sont prises en charge par OTen ?",
-        a: "OTen prend en charge l'arabe (RTL), le français, l'anglais, l'espagnol et le russe.",
+        q: "Ma session reste-t-elle ouverte ?",
+        a: "Oui. Vous restez connecté entre deux visites jusqu'à ce que vous vous déconnectiez.",
       },
       {
-        q: "Comment mes données sont-elles protégées ?",
-        a: "Chaque compte est isolé, aucune clé API serveur n'est exposée au navigateur et vous contrôlez la suppression totale.",
+        q: "Mot de passe oublié ?",
+        a: "Utilisez Forgot password sur l'écran de connexion ou dans votre page Compte.",
+      },
+      {
+        q: "Qu'est-ce qu'OTEX Code ?",
+        a: "L'espace d'ingénierie intégré à OTen pour créer des projets et réaliser des audits de sécurité.",
+      },
+      {
+        q: "Mes données sont-elles privées ?",
+        a: "Oui, chaque compte est strictement isolé avec options de suppression immédiate.",
+      },
+      {
+        q: "Puis-je passer du mode Light au mode Noir ?",
+        a: "Oui, depuis la barre supérieure ou les réglages de votre compte. Votre choix est sauvegardé.",
       },
     ],
-    footerNote: "Espace IA privé pour votre navigateur.",
+    supportHeading: "Besoin d'aide directe ?",
+    supportBody: "Écrivez à notre équipe pour toute question sur votre compte ou la plateforme.",
+    supportAction: "Contacter le support",
+    dashboard: {
+      title: "Compte et réglages",
+      subtitle: "Gérez votre profil, votre activité, le thème et la sécurité.",
+      profileTitle: "Profil",
+      planLabel: "Offre actuelle",
+      sessionsTitle: "Activité Sessions",
+      preferencesTitle: "Apparence et langue",
+      langLabel: "Langue de l'interface",
+      themeLabel: "Mode d'affichage",
+      snowLabel: "Neige ambiante",
+      securityTitle: "Session et mot de passe",
+      resetPasswordBtn: "Envoyer un lien de réinitialisation",
+      resetSending: "Envoi en cours...",
+      resetSentPrefix: "Lien envoyé à",
+    },
+    footer: {
+      tagline: "Espace IA sobre pour le chat multilingue, l'ingénierie logicielle et l'analyse de documents.",
+      productCol: "Plateforme",
+      communityCol: "Communauté",
+      legalCol: "Légal",
+      copyright: "OTen AI. Tous droits réservés.",
+    },
+    finalCta: {
+      title: "Prêt à ouvrir votre espace ?",
+      subtitle: "Créez un compte gratuit en quelques secondes en mode Light ou Noir.",
+      button: "Créer un compte gratuit",
+    },
   },
 };
 
-const SAVED_WORKSPACE_DEMOS = [
-  {
-    id: "api-security",
-    folder: "Cloud Workspaces",
-    title: "API Security Audit",
-    prompt: "Review this Express route and explain how to secure the OAuth callback.",
-    reply: [
-      "Three essentials to secure an Express OAuth callback:",
-      "1. Generate a random state with a PKCE verifier tied to the session.",
-      "2. Validate state with timingSafeEqual before exchanging the code.",
-      "3. Store session tokens safely in HttpOnly cookies.",
-    ],
-  },
-  {
-    id: "web-portal",
-    folder: "oten-web",
-    title: "Browser Auth & Cloud Sync",
-    prompt: "Verify Firebase ID token refresh and session cleanup on logout.",
-    reply: [
-      "Session cleanup & sync checklist verified:",
-      "1. Refresh Firebase ID token on startup to keep your browser session active.",
-      "2. Clear session tokens automatically on 401 or manual logout.",
-      "3. Restore latest conversation snapshots cleanly in your browser.",
-    ],
-  },
-  {
-    id: "docs-summary",
-    folder: "docs",
-    title: "PDF & Code Summary",
-    prompt: "Summarize this uploaded architecture PDF and list the key endpoints.",
-    reply: [
-      "Ready inside your workspace:",
-      "• Extracts routes, auth requirements, and schema highlights.",
-      "• Highlights potential edge cases and security improvements.",
-      "• Click Start in Browser above to upload your own files.",
-    ],
-  },
-];
-
 export function PublicWebsite({
-  aiOnline,
   isAuthenticated = false,
+  userName,
+  userEmail,
+  userPlan = "free",
+  theme,
   snowEnabled,
   onToggleTheme,
   onToggleSnow,
   onOpenAuth,
   onOpenWorkspace,
+  onLogout,
 }: PublicWebsiteProps) {
-  const [siteLang, setSiteLang] = useState<SiteLang>("en");
-  const [siteDark, setSiteDark] = useState(false);
+  const [siteLang, setSiteLang] = useState<SiteLang>(() => {
+    try {
+      const saved = window.localStorage.getItem("oten_site_lang");
+      if (saved === "en" || saved === "ar" || saved === "fr") return saved;
+    } catch {
+      // ignore
+    }
+    return "en";
+  });
+  const [page, setPage] = useState<SitePage>("home");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [windowView, setWindowView] = useState<WindowView>("chat");
-  const [selectedDemoIdx, setSelectedDemoIdx] = useState<number | null>(null);
-  const [composerText, setComposerText] = useState("");
-  const [composerSentPrompt, setComposerSentPrompt] = useState<string | null>(null);
-  const [previewVoiceOn, setPreviewVoiceOn] = useState(false);
-  const [openFaqIdx, setOpenFaqIdx] = useState<number>(0);
+  const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
+  const [heroDraft, setHeroDraft] = useState("");
   const [pricing, setPricing] = useState<PricingConfig>(FALLBACK_PRICING);
   const [legalOpen, setLegalOpen] = useState(false);
   const [legalPage, setLegalPage] = useState<LegalPageId>("contact");
+  const [resetStatus, setResetStatus] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
+  const [resetBusy, setResetBusy] = useState(false);
 
-  const copy = SITE_COPY[siteLang];
+  const copy = COPY[siteLang];
+  const isDark = theme !== "light";
 
-  // Scoped crisp light-first editorial palette matching the reference layout,
-  // with working Settings/Footer Dark switch.
-  const pageBg = siteDark ? "bg-[#090d0b] text-[#f3f5f4]" : "bg-[#ffffff] text-[#111827]";
-  const surfaceBg = siteDark ? "bg-[#111714]" : "bg-[#f7f8f7]";
-  const cardBg = siteDark ? "bg-[#141c18]" : "bg-[#ffffff]";
-  const borderCol = siteDark ? "border-white/12" : "border-[#e5e7eb]";
-  const borderStrong = siteDark ? "border-white/24" : "border-[#d1d5db]";
-  const textMain = siteDark ? "text-[#f8fafc]" : "text-[#111827]";
-  const textDim = siteDark ? "text-[#a1aba6]" : "text-[#4b5563]";
-  const textFaint = siteDark ? "text-[#78857e]" : "text-[#6b7280]";
-  const primaryBtn = siteDark
-    ? "bg-[#22c55e] text-[#052e16] hover:bg-[#4ade80]"
-    : "bg-[#144d36] text-[#ffffff] hover:bg-[#0f3d2b]";
+  // Classic monochrome Light & Noir palette
+  const pageBg = isDark ? "bg-[#0a0a0a] text-[#fafafa]" : "bg-[#fafafa] text-[#111111]";
+  const headerBg = isDark ? "bg-[#0a0a0a]/90" : "bg-[#fafafa]/90";
+  const surfaceBg = isDark ? "bg-[#111111]" : "bg-[#ffffff]";
+  const mutedBg = isDark ? "bg-[#161618]" : "bg-[#f3f3f4]";
+  const borderCol = isDark ? "border-white/10" : "border-black/10";
+  const dividerCol = isDark ? "divide-white/10" : "divide-black/10";
+  const textMain = isDark ? "text-[#fafafa]" : "text-[#111111]";
+  const textDim = isDark ? "text-[#a1a1aa]" : "text-[#52525b]";
+  const textFaint = isDark ? "text-[#71717a]" : "text-[#71717a]";
+  const primaryBtn = isDark
+    ? "bg-[#fafafa] text-[#0a0a0a] hover:bg-[#e4e4e7]"
+    : "bg-[#111111] text-[#ffffff] hover:bg-[#27272a]";
+  const secondaryBtn = isDark
+    ? "bg-[#161618] text-[#fafafa] border border-white/12 hover:bg-[#202024]"
+    : "bg-[#ffffff] text-[#111111] border border-black/12 hover:bg-[#f4f4f5]";
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("oten_site_lang", siteLang);
+    } catch {
+      // ignore
+    }
+  }, [siteLang]);
 
   useEffect(() => {
     let active = true;
@@ -420,120 +805,169 @@ export function PublicWebsite({
     };
   }, []);
 
-  const scrollToSection = (id: string) => {
-    setMobileNavOpen(false);
-    const el = document.getElementById(id);
-    if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
-  };
-
-  const openLegal = (page: LegalPageId) => {
-    setLegalPage(page);
-    setLegalOpen(true);
-  };
-
-  const handleToggleWebsiteTheme = () => {
-    setSiteDark((prev) => !prev);
-    onToggleTheme();
-  };
-
-  const handleComposerSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    const cleaned = composerText.trim();
-    if (!cleaned) {
-      setSelectedDemoIdx(0);
-      setWindowView("chat");
+  const navigate = (next: SitePage) => {
+    if (next === "dashboard" && !isAuthenticated) {
+      onOpenAuth("login");
       return;
     }
-    setComposerSentPrompt(cleaned);
-    setComposerText("");
-    setSelectedDemoIdx(null);
-    setWindowView("chat");
+    setPage(next);
+    setMobileNavOpen(false);
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const activeDemo = selectedDemoIdx !== null ? SAVED_WORKSPACE_DEMOS[selectedDemoIdx] : null;
+  const openWorkspace = () => {
+    if (isAuthenticated && onOpenWorkspace) onOpenWorkspace();
+    else onOpenAuth("register");
+  };
+
+  const handleHeroSubmit = () => {
+    if (heroDraft.trim()) {
+      try {
+        window.sessionStorage.setItem("oten_pending_prompt", heroDraft.trim());
+      } catch {
+        // ignore
+      }
+    }
+    openWorkspace();
+  };
+
+  const openLegal = (id: LegalPageId) => {
+    setLegalPage(id);
+    setLegalOpen(true);
+    setMobileNavOpen(false);
+  };
+
+  const handlePasswordReset = async () => {
+    if (!userEmail) return;
+    setResetBusy(true);
+    setResetStatus(null);
+    try {
+      await sendPasswordResetEmail(auth, userEmail);
+      setResetStatus({ tone: "ok", text: `${copy.dashboard.resetSentPrefix} ${userEmail}.` });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Could not send password reset email.";
+      setResetStatus({ tone: "err", text: msg.replace(/^Firebase:\s*/i, "") });
+    } finally {
+      setResetBusy(false);
+    }
+  };
+
+  const navLinks: Array<{ id: SitePage; label: string }> = [
+    { id: "product", label: copy.nav.product },
+    { id: "pricing", label: copy.nav.pricing },
+    { id: "faq", label: copy.nav.faq },
+    ...(isAuthenticated ? [{ id: "dashboard" as const, label: copy.nav.dashboard }] : []),
+  ];
 
   return (
     <div dir={copy.dir} className={`min-h-screen flex flex-col transition-colors duration-200 ${pageBg}`}>
-      {/* Strict 3-Zone Top Header */}
-      <header
-        className={`sticky top-0 z-40 h-16 shrink-0 border-b backdrop-blur-md ${borderCol} ${
-          siteDark ? "bg-[#090d0b]/92" : "bg-white/92"
-        }`}
-      >
-        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
-          {/* Zone 1: Brand Lockup */}
-          <a
-            href="#top"
-            onClick={(e) => {
-              e.preventDefault();
-              window.scrollTo({ top: 0, behavior: "smooth" });
-            }}
-            className="flex items-center gap-2.5 shrink-0 focus-visible:outline-none"
+      {/* Sticky Minimal Navbar */}
+      <header className={`sticky top-0 z-30 h-16 border-b backdrop-blur-md ${borderCol} ${headerBg}`}>
+        <div className="max-w-6xl mx-auto h-full px-5 sm:px-8 flex items-center justify-between gap-8">
+          {/* Brand */}
+          <button
+            type="button"
+            onClick={() => navigate("home")}
+            className="flex items-center gap-2.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <img
               src="/assets/oten-logo-transparent.png"
-              alt="OTen"
-              className={`w-7 h-7 object-contain shrink-0 ${siteDark ? "" : "brightness-0"}`}
+              alt="OTen AI"
+              referrerPolicy="no-referrer"
+              className={`w-6 h-6 object-contain ${isDark ? "" : "brightness-0"}`}
             />
-            <span className={`font-display text-lg font-bold tracking-tight whitespace-nowrap ${textMain}`}>OTen</span>
-          </a>
+            <span className={`font-display text-base font-bold tracking-tight ${textMain}`}>OTen AI</span>
+          </button>
 
-          {/* Zone 2: Single-line Navigation */}
-          <nav className="hidden md:flex items-center gap-7" aria-label="Primary navigation">
-            <button
-              type="button"
-              onClick={() => scrollToSection("capabilities")}
-              className={`text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${textDim} hover:opacity-100`}
-            >
-              {copy.nav.capabilities}
-            </button>
-            <button
-              type="button"
-              onClick={() => scrollToSection("browser")}
-              className={`text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${textDim} hover:opacity-100`}
-            >
-              {copy.nav.browser}
-            </button>
-            <button
-              type="button"
-              onClick={() => scrollToSection("plans")}
-              className={`text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${textDim} hover:opacity-100`}
-            >
-              {copy.nav.plans}
-            </button>
-            <button
-              type="button"
-              onClick={() => scrollToSection("faq")}
-              className={`text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${textDim} hover:opacity-100`}
-            >
-              {copy.nav.faq}
-            </button>
-            {!isAuthenticated && (
-              <button
-                type="button"
-                onClick={() => onOpenAuth("login")}
-                className={`text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${textMain} hover:opacity-75`}
-              >
-                {copy.nav.signIn}
-              </button>
-            )}
+          {/* Primary Nav Links */}
+          <nav className="hidden md:flex items-center gap-7 text-sm">
+            {navLinks.map((item) => {
+              const active = page === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => navigate(item.id)}
+                  className={`whitespace-nowrap shrink-0 py-1 cursor-pointer transition-colors border-b ${
+                    active
+                      ? `${textMain} font-medium ${isDark ? "border-white" : "border-black"}`
+                      : `${textDim} border-transparent hover:opacity-100`
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
           </nav>
 
-          {/* Zone 3: Single Primary Action */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Theme + Auth Actions */}
+          <div className="hidden md:flex items-center gap-2.5 shrink-0">
             <button
               type="button"
-              onClick={() => (isAuthenticated && onOpenWorkspace ? onOpenWorkspace() : onOpenAuth("register"))}
-              className={`h-9 px-4 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${primaryBtn}`}
+              onClick={onToggleTheme}
+              aria-label={isDark ? "Switch to Light mode" : "Switch to Noir mode"}
+              className={`w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer transition-colors ${secondaryBtn}`}
             >
-              <span>{isAuthenticated && onOpenWorkspace ? "Open Workspace" : copy.nav.createAccount}</span>
-              <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+              {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+            <div className={`inline-flex items-center h-9 px-1 rounded-lg border ${borderCol} ${mutedBg}`}>
+              {(["en", "ar", "fr"] as const).map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  onClick={() => setSiteLang(code)}
+                  className={`h-7 px-2 rounded-md text-xs font-medium cursor-pointer transition-colors ${
+                    siteLang === code ? primaryBtn : `${textDim} hover:opacity-100`
+                  }`}
+                >
+                  {code === "en" ? "EN" : code === "ar" ? "ع" : "FR"}
+                </button>
+              ))}
+            </div>
+            {!isAuthenticated ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onOpenAuth("login")}
+                  className={`h-9 px-3.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${secondaryBtn}`}
+                >
+                  {copy.nav.signIn}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenAuth("register")}
+                  className={`h-9 px-4 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${primaryBtn}`}
+                >
+                  {copy.nav.createAcc}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={openWorkspace}
+                className={`h-9 px-4 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${primaryBtn}`}
+              >
+                <span>{copy.nav.openWorkspace}</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {/* Mobile Controls */}
+          <div className="flex md:hidden items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              aria-label="Toggle theme"
+              className={`w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer ${secondaryBtn}`}
+            >
+              {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
             <button
               type="button"
               onClick={() => setMobileNavOpen((v) => !v)}
-              aria-label="Toggle menu"
-              className={`md:hidden w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer ${borderCol} ${surfaceBg} ${textMain}`}
+              aria-label="Toggle navigation"
+              className={`w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer ${secondaryBtn}`}
             >
               {mobileNavOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
             </button>
@@ -542,885 +976,661 @@ export function PublicWebsite({
 
         {/* Mobile Drawer */}
         {mobileNavOpen && (
-          <div className={`md:hidden border-b px-4 py-3 space-y-1 ${borderCol} ${cardBg}`}>
-            {[
-              { label: copy.nav.capabilities, target: "capabilities" },
-              { label: copy.nav.browser, target: "browser" },
-              { label: copy.nav.plans, target: "plans" },
-              { label: copy.nav.faq, target: "faq" },
-            ].map((item) => (
-              <button
-                key={item.target}
-                type="button"
-                onClick={() => scrollToSection(item.target)}
-                className={`w-full text-start px-3 py-2.5 rounded-lg text-xs font-medium ${textDim}`}
-              >
-                {item.label}
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => {
-                setMobileNavOpen(false);
-                onOpenAuth("login");
-              }}
-              className={`w-full text-start px-3 py-2.5 rounded-lg text-xs font-semibold ${textMain}`}
-            >
-              {copy.nav.signIn}
-            </button>
+          <div className={`md:hidden border-b px-5 py-4 space-y-3 ${borderCol} ${surfaceBg}`}>
+            <div className="flex flex-col gap-1">
+              {navLinks.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => navigate(item.id)}
+                  className={`text-start py-2 text-sm cursor-pointer ${page === item.id ? `${textMain} font-semibold` : textDim}`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            <div className={`pt-3 border-t flex items-center justify-between gap-2 ${borderCol}`}>
+              <div className="flex items-center gap-1">
+                {(["en", "ar", "fr"] as const).map((code) => (
+                  <button
+                    key={code}
+                    type="button"
+                    onClick={() => setSiteLang(code)}
+                    className={`h-8 px-2.5 rounded-md text-xs font-medium cursor-pointer ${
+                      siteLang === code ? primaryBtn : secondaryBtn
+                    }`}
+                  >
+                    {code === "en" ? "EN" : code === "ar" ? "ع" : "FR"}
+                  </button>
+                ))}
+              </div>
+              {!isAuthenticated ? (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onOpenAuth("login")}
+                    className={`h-8 px-3 rounded-lg text-xs font-medium cursor-pointer ${secondaryBtn}`}
+                  >
+                    {copy.nav.signIn}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenAuth("register")}
+                    className={`h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${primaryBtn}`}
+                  >
+                    {copy.nav.createAcc}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={openWorkspace}
+                  className={`h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${primaryBtn}`}
+                >
+                  {copy.nav.openWorkspace}
+                </button>
+              )}
+            </div>
           </div>
         )}
       </header>
 
-      <main id="top" className="flex-1">
-        {/* Hero Proposition + Centerpiece Botanical Stage */}
-        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-10 sm:pt-14 pb-16 sm:pb-20 space-y-8">
-          {/* Editorial Top Row */}
-          <div className="space-y-5">
-            <div className={`flex flex-wrap items-center justify-between gap-3 text-xs font-mono ${textFaint}`}>
-              <span>{copy.hero.kicker}</span>
-              <div className="flex items-center gap-3">
-                {(["en", "ar", "fr"] as const).map((langCode) => (
-                  <button
-                    key={langCode}
-                    type="button"
-                    onClick={() => setSiteLang(langCode)}
-                    className={`cursor-pointer ${
-                      siteLang === langCode ? `${textMain} font-semibold underline underline-offset-4` : "hover:opacity-80"
-                    }`}
+      {/* Main Content */}
+      <main className="flex-1">
+        {page === "home" && (
+          <>
+            {/* Editorial Hero Section */}
+            <section className="max-w-6xl mx-auto px-5 sm:px-8 pt-16 sm:pt-24 pb-16 sm:pb-20">
+              <div className="grid lg:grid-cols-12 gap-10 lg:gap-12 items-center">
+                <div className="lg:col-span-7 space-y-6">
+                  <h1
+                    className={`font-display font-bold tracking-tight leading-[1.08] max-w-2xl ${textMain}`}
+                    style={{ fontSize: "clamp(2.25rem, 4.4vw, 3.65rem)", textWrap: "balance" }}
                   >
-                    {langCode === "en" ? "EN" : langCode === "ar" ? "العربية" : "FR"}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="grid lg:grid-cols-12 gap-6 items-end">
-              <div className="lg:col-span-7 space-y-5">
-                <h1
-                  className={`font-display font-bold tracking-tight leading-[1.08] [text-wrap:balance] ${textMain}`}
-                  style={{ fontSize: "clamp(2.2rem, 4.1vw, 3.6rem)" }}
-                >
-                  {copy.hero.headline}
-                </h1>
-
-                <div className="flex flex-wrap items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => (isAuthenticated && onOpenWorkspace ? onOpenWorkspace() : onOpenAuth("register"))}
-                    className={`h-11 px-5 rounded-xl text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer transition-colors ${primaryBtn}`}
-                  >
-                    <span>{isAuthenticated && onOpenWorkspace ? "Open Workspace" : copy.hero.primaryCta}</span>
-                    <ArrowRight className="w-4 h-4 shrink-0" />
-                  </button>
-                  {!isAuthenticated && (
+                    {copy.hero.title}
+                  </h1>
+                  <p className={`text-base sm:text-lg leading-relaxed max-w-xl ${textDim}`}>{copy.hero.subtitle}</p>
+                  <div className="flex flex-wrap items-center gap-4 pt-1">
                     <button
                       type="button"
-                      onClick={() => onOpenAuth("login")}
-                      className={`h-11 px-3 rounded-xl text-sm font-medium whitespace-nowrap cursor-pointer ${textDim} hover:underline underline-offset-4`}
+                      onClick={openWorkspace}
+                      className={`h-11 px-6 rounded-lg text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer transition-colors ${primaryBtn}`}
                     >
-                      {copy.hero.signInCta}
+                      <span>{isAuthenticated ? copy.nav.openWorkspace : copy.hero.primaryCta}</span>
+                      <ArrowRight className="w-4 h-4" />
                     </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="lg:col-span-5 lg:text-end">
-                <p className={`text-xs sm:text-sm leading-relaxed max-w-md lg:ms-auto ${textDim}`}>
-                  {copy.hero.sideSummary}
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {/* Showcase Stage (Inspired by clean green architectural hero stage) */}
-          <div className="relative rounded-2xl overflow-hidden bg-gradient-to-br from-[#5ac14b] via-[#45ab41] to-[#2e8b38] p-4 sm:p-8 lg:p-12 shadow-xl">
-            {/* Subtle Botanical / Orbital Vector Ribbon */}
-            <svg
-              className="absolute inset-0 w-full h-full pointer-events-none opacity-25"
-              viewBox="0 0 1200 640"
-              fill="none"
-              preserveAspectRatio="none"
-              aria-hidden="true"
-            >
-              <path
-                d="M-60 520 C 260 180, 620 620, 1260 140"
-                stroke="#0a3b18"
-                strokeWidth="22"
-                strokeLinecap="round"
-              />
-              <path
-                d="M120 -40 C 340 280, 740 160, 1180 560"
-                stroke="#0a3b18"
-                strokeWidth="16"
-                strokeLinecap="round"
-              />
-              <circle cx="110" cy="340" r="24" stroke="#ffffff" strokeOpacity="0.45" strokeWidth="1.5" />
-              <circle cx="1090" cy="240" r="28" stroke="#ffffff" strokeOpacity="0.45" strokeWidth="1.5" />
-            </svg>
-
-            {/* Floating Interactive OTen App Window */}
-            <div
-              className={`relative z-10 mx-auto max-w-5xl rounded-2xl border shadow-[0_28px_70px_-18px_rgba(0,0,0,0.45)] overflow-hidden ${
-                siteDark ? "bg-[#0e1411] border-white/15 text-[#f3f5f4]" : "bg-white border-black/10 text-[#111827]"
-              }`}
-            >
-              {/* App Window Chrome */}
-              <div
-                className={`h-11 px-4 border-b flex items-center justify-between gap-3 ${
-                  siteDark ? "border-white/10 bg-[#121916]" : "border-[#e5e7eb] bg-[#f9fafb]"
-                }`}
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="flex items-center gap-1.5 shrink-0" aria-hidden="true">
-                    <span className="w-2.5 h-2.5 rounded-full bg-[#ef4444]/85" />
-                    <span className="w-2.5 h-2.5 rounded-full bg-[#f59e0b]/85" />
-                    <span className="w-2.5 h-2.5 rounded-full bg-[#22c55e]/85" />
-                  </div>
-                  <span className={`text-xs font-medium truncate ${textDim}`}>
-                    OTen — {windowView === "settings" ? "Settings" : windowView === "code" ? "Code & Diagrams" : "Workspace"}
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setWindowView((v) => (v === "settings" ? "chat" : "settings"))}
-                    className={`h-7 px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer ${
-                      windowView === "settings"
-                        ? primaryBtn + " border-transparent"
-                        : `${borderCol} ${cardBg} ${textDim}`
-                    }`}
-                  >
-                    <Settings className="w-3 h-3" />
-                    <span>Settings</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onOpenAuth("register")}
-                    className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ${primaryBtn}`}
-                  >
-                    <span className="hidden sm:inline">Open Full App</span>
-                    <ArrowRight className="w-3 h-3" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Window Body: Sidebar + Main Canvas */}
-              <div className="grid md:grid-cols-12 min-h-[430px]">
-                {/* Left Sidebar inside App Window */}
-                <aside
-                  className={`md:col-span-4 border-b md:border-b-0 md:border-e p-3.5 flex flex-col justify-between gap-4 ${
-                    siteDark ? "border-white/10 bg-[#121916]" : "border-[#e5e7eb] bg-[#f4f6f4]"
-                  }`}
-                >
-                  <div className="space-y-3">
-                    {/* Quick Action Buttons inside OTen Window */}
-                    <div className="space-y-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setWindowView("chat");
-                          setSelectedDemoIdx(null);
-                          setComposerSentPrompt(null);
-                        }}
-                        className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium cursor-pointer ${
-                          windowView === "chat" && selectedDemoIdx === null && !composerSentPrompt
-                            ? siteDark
-                              ? "bg-white/10 text-white"
-                              : "bg-white text-[#111827] shadow-xs"
-                            : `${textDim} hover:opacity-100`
-                        }`}
-                      >
-                        <Plus className="w-3.5 h-3.5 shrink-0" />
-                        <span>New Chat</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setWindowView("code")}
-                        className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium cursor-pointer ${
-                          windowView === "code"
-                            ? siteDark
-                              ? "bg-white/10 text-white"
-                              : "bg-white text-[#111827] shadow-xs"
-                            : `${textDim} hover:opacity-100`
-                        }`}
-                      >
-                        <Code2 className="w-3.5 h-3.5 shrink-0" />
-                        <span>Code &amp; Diagrams</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setWindowView("settings")}
-                        className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium cursor-pointer ${
-                          windowView === "settings"
-                            ? siteDark
-                              ? "bg-white/10 text-white"
-                              : "bg-white text-[#111827] shadow-xs"
-                            : `${textDim} hover:opacity-100`
-                        }`}
-                      >
-                        <Settings className="w-3.5 h-3.5 shrink-0" />
-                        <span>OTen Settings</span>
-                      </button>
-                    </div>
-
-                    {/* Saved Workspace Samples */}
-                    <div className={`pt-3 border-t space-y-1.5 ${borderCol}`}>
-                      <div className={`px-2.5 text-[11px] font-medium ${textFaint}`}>Workspaces</div>
-                      {SAVED_WORKSPACE_DEMOS.map((demo, idx) => (
-                        <button
-                          key={demo.id}
-                          type="button"
-                          onClick={() => {
-                            setWindowView("chat");
-                            setComposerSentPrompt(null);
-                            setSelectedDemoIdx(idx);
-                          }}
-                          className={`w-full text-start px-2.5 py-1.5 rounded-lg text-xs truncate cursor-pointer ${
-                            windowView === "chat" && selectedDemoIdx === idx
-                              ? siteDark
-                                ? "bg-white/10 text-white font-semibold"
-                                : "bg-white text-[#111827] font-semibold shadow-xs"
-                              : `${textDim} hover:opacity-100`
-                          }`}
-                        >
-                          {demo.title}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Working Auth Shortcut inside Sidebar Footer */}
-                  <div className={`pt-3 border-t flex items-center justify-between gap-2 ${borderCol}`}>
-                    <span className={`text-[11px] truncate ${textFaint}`}>
-                      {aiOnline ? "OTen Cloud Ready" : "Browser Preview"}
-                    </span>
                     <button
                       type="button"
-                      onClick={() => onOpenAuth("login")}
-                      className={`text-[11px] font-semibold cursor-pointer ${textMain} hover:underline`}
+                      onClick={() => navigate("product")}
+                      className={`text-sm font-medium underline-offset-4 hover:underline cursor-pointer ${textDim}`}
                     >
-                      Sign in
+                      {copy.hero.secondaryCta}
                     </button>
                   </div>
-                </aside>
+                </div>
 
-                {/* Main Center Pane inside App Window */}
-                <div className="md:col-span-8 p-5 sm:p-6 flex flex-col justify-between gap-5">
-                  {windowView === "chat" && (
-                    <>
-                      {!activeDemo && !composerSentPrompt ? (
-                        <div className="flex-1 flex flex-col items-center justify-center text-center py-6 space-y-5">
-                          <img
-                            src="/assets/oten-logo-transparent.png"
-                            alt="OTen"
-                            className={`w-12 h-12 object-contain ${siteDark ? "" : "brightness-0"}`}
-                          />
-                          <div className="space-y-1.5 max-w-md">
-                            <h2 className={`font-display text-xl font-bold ${textMain}`}>Beyond Chatting</h2>
-                            <p className={`text-xs sm:text-sm ${textDim}`}>
-                              What can <strong className={textMain}>OTen</strong> help you build today?
-                            </p>
-                          </div>
+                {/* Classic Interactive Workspace Prompt Frame */}
+                <div className="lg:col-span-5">
+                  <div className={`rounded-xl border p-5 sm:p-6 space-y-4 ${borderCol} ${surfaceBg}`}>
+                    <div className={`flex items-center justify-between text-xs pb-3 border-b ${borderCol}`}>
+                      <span className={`font-display font-semibold ${textMain}`}>OTen Workspace</span>
+                      <span className={`font-mono ${textFaint}`}>
+                        {isAuthenticated ? userEmail || "Signed in" : "Light · Noir"}
+                      </span>
+                    </div>
 
-                          <div className="flex flex-wrap items-center justify-center gap-2 max-w-lg">
-                            {SAVED_WORKSPACE_DEMOS.map((demo, idx) => (
-                              <button
-                                key={demo.id}
-                                type="button"
-                                onClick={() => setSelectedDemoIdx(idx)}
-                                className={`h-8 px-3 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${borderCol} ${surfaceBg} ${textMain} hover:border-[#144d36]`}
-                              >
-                                {demo.title}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="flex-1 space-y-3 overflow-y-auto">
-                          <div className={`rounded-xl border p-3.5 text-xs sm:text-sm ${borderCol} ${surfaceBg}`}>
-                            <div className={`text-[11px] font-mono mb-1 ${textFaint}`}>You</div>
-                            <div dir="auto" className={textMain}>
-                              {composerSentPrompt ?? activeDemo?.prompt}
-                            </div>
-                          </div>
+                    <textarea
+                      rows={4}
+                      value={heroDraft}
+                      onChange={(e) => setHeroDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault();
+                          handleHeroSubmit();
+                        }
+                      }}
+                      placeholder={copy.hero.composerPlaceholder}
+                      className={`oten-composer-input w-full resize-none bg-transparent text-sm leading-relaxed outline-none placeholder:text-[#71717a] ${textMain}`}
+                    />
 
-                          <div className={`rounded-xl border p-4 space-y-2 text-xs sm:text-sm ${borderStrong} ${cardBg}`}>
-                            <div className={`flex items-center justify-between text-[11px] font-mono ${textMain}`}>
-                              <span className="inline-flex items-center gap-1.5 font-semibold">
-                                <Bot className="w-3.5 h-3.5" />
-                                <span>OTen AI</span>
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => onOpenAuth("register")}
-                                className="text-[11px] font-semibold underline underline-offset-4 cursor-pointer"
-                              >
-                                Continue in Live Chat →
-                              </button>
-                            </div>
-                            <div dir="auto" className={`space-y-1.5 leading-relaxed ${textMain}`}>
-                              {composerSentPrompt ? (
-                                <>
-                                  <p>
-                                    Your prompt is ready! Create a free OTen account or sign in to stream live responses
-                                    with file inspection, voice, and cloud sync directly in your browser.
-                                  </p>
-                                </>
-                              ) : (
-                                activeDemo?.reply.map((line) => <p key={line}>{line}</p>)
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Working Composer Bar */}
-                      <form
-                        onSubmit={handleComposerSubmit}
-                        className={`rounded-xl border p-3 space-y-2.5 ${borderStrong} ${cardBg}`}
+                    <div className={`pt-3 border-t flex items-center justify-between gap-3 ${borderCol}`}>
+                      <span className={`text-xs ${textFaint}`}>{copy.hero.composerHint}</span>
+                      <button
+                        type="button"
+                        onClick={handleHeroSubmit}
+                        aria-label="Open in workspace"
+                        className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 cursor-pointer transition-colors ${primaryBtn}`}
                       >
-                        <input
-                          type="text"
-                          value={composerText}
-                          onChange={(e) => setComposerText(e.target.value)}
-                          placeholder="Try asking OTen anything in Arabic, French, or English..."
-                          className={`w-full text-xs sm:text-sm bg-transparent focus:outline-none ${textMain}`}
-                        />
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => onOpenAuth("register")}
-                              title="Sign in to upload files"
-                              className={`w-7 h-7 rounded-lg border flex items-center justify-center cursor-pointer ${borderCol} ${surfaceBg} ${textDim}`}
-                            >
-                              <Paperclip className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setWindowView("settings")}
-                              className={`h-7 px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${borderCol} ${surfaceBg} ${textDim}`}
-                            >
-                              <span>OTen Standard · Auto</span>
-                            </button>
-                          </div>
-
-                          <button
-                            type="submit"
-                            aria-label="Preview prompt"
-                            className={`w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer ${primaryBtn}`}
-                          >
-                            <ArrowUp className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </form>
-                    </>
-                  )}
-
-                  {windowView === "code" && (
-                    <div className="flex-1 flex flex-col justify-between gap-4">
-                      <div className="grid sm:grid-cols-2 gap-3.5">
-                        <div className={`rounded-xl border p-4 space-y-2 ${borderCol} ${surfaceBg}`}>
-                          <div className={`flex items-center justify-between text-[11px] font-mono ${textDim}`}>
-                            <span>oauth-pkce.ts</span>
-                            <span>TypeScript</span>
-                          </div>
-                          <pre className={`text-[11px] font-mono leading-relaxed overflow-x-auto ${textMain}`}>
-{`const verifier = generatePkce();
-const url = buildOAuthUrl(provider, {
-  redirectUri: "oten://auth/callback",
-  codeChallenge: sha256(verifier),
-});`}
-                          </pre>
-                        </div>
-
-                        <div className={`rounded-xl border p-4 space-y-2.5 ${borderCol} ${surfaceBg}`}>
-                          <div className={`flex items-center justify-between text-[11px] font-mono ${textDim}`}>
-                            <span>architecture.mmd</span>
-                            <span>Mermaid Flow</span>
-                          </div>
-                          <div className="space-y-2 text-[11px] font-mono">
-                            <div className={`rounded-lg border px-3 py-1.5 ${borderCol} ${cardBg} ${textMain}`}>
-                              Web Browser Client
-                            </div>
-                            <div className={`text-center ${textFaint}`}>↓ Verified OAuth / Email</div>
-                            <div className={`rounded-lg border px-3 py-1.5 ${borderStrong} ${cardBg} ${textMain}`}>
-                              OTen API + Streaming AI
-                            </div>
-                            <div className={`text-center ${textFaint}`}>↓ Encrypted Snapshot</div>
-                            <div className={`rounded-lg border px-3 py-1.5 ${borderCol} ${cardBg} ${textDim}`}>
-                              Cloud Workspace Sync
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className={`pt-3 border-t flex items-center justify-between gap-2 ${borderCol}`}>
-                        <span className={`text-xs ${textFaint}`}>Inspect repositories and render diagrams live.</span>
-                        <button
-                          type="button"
-                          onClick={() => onOpenAuth("register")}
-                          className={`h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${primaryBtn}`}
-                        >
-                          <span>Try in Workspace</span>
-                          <ArrowRight className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                        <ArrowUp className="w-4 h-4" />
+                      </button>
                     </div>
-                  )}
-
-                  {windowView === "settings" && (
-                    <div className="flex-1 flex flex-col justify-between gap-4">
-                      <div className="space-y-4">
-                        <div>
-                          <h3 className={`font-display text-sm font-bold ${textMain}`}>OTen Quick Settings</h3>
-                          <p className={`text-xs ${textFaint}`}>
-                            Adjust display language, appearance, snow effect, or jump to your account preferences.
-                          </p>
-                        </div>
-
-                        <div className="grid sm:grid-cols-2 gap-3">
-                          {/* Language Switch */}
-                          <div className={`rounded-xl border p-3.5 space-y-2 ${borderCol} ${surfaceBg}`}>
-                            <div className={`text-xs font-semibold flex items-center gap-1.5 ${textMain}`}>
-                              <Globe className="w-3.5 h-3.5" />
-                              <span>Interface Language</span>
-                            </div>
-                            <div className="grid grid-cols-3 gap-1.5">
-                              {(["en", "ar", "fr"] as const).map((code) => (
-                                <button
-                                  key={code}
-                                  type="button"
-                                  onClick={() => setSiteLang(code)}
-                                  className={`h-8 rounded-lg border text-xs font-medium cursor-pointer ${
-                                    siteLang === code
-                                      ? `${primaryBtn} border-transparent`
-                                      : `${borderCol} ${cardBg} ${textDim}`
-                                  }`}
-                                >
-                                  {code === "en" ? "EN" : code === "ar" ? "العربية" : "FR"}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-
-                          {/* Appearance Switch */}
-                          <div className={`rounded-xl border p-3.5 space-y-2 ${borderCol} ${surfaceBg}`}>
-                            <div className={`text-xs font-semibold flex items-center gap-1.5 ${textMain}`}>
-                              {siteDark ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
-                              <span>Appearance</span>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={handleToggleWebsiteTheme}
-                              className={`w-full h-8 px-3 rounded-lg border text-xs font-medium flex items-center justify-between cursor-pointer ${borderCol} ${cardBg} ${textMain}`}
-                            >
-                              <span>{siteDark ? "Dark Studio" : "Crisp Light"}</span>
-                              <span className="font-mono text-[11px]">Switch</span>
-                            </button>
-                          </div>
-
-                          {/* Active Snow Switch */}
-                          <div className={`rounded-xl border p-3.5 space-y-2 ${borderCol} ${surfaceBg}`}>
-                            <div className={`text-xs font-semibold flex items-center gap-1.5 ${textMain}`}>
-                              <Snowflake className="w-3.5 h-3.5" />
-                              <span>Ambient Snow</span>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={onToggleSnow}
-                              aria-pressed={snowEnabled}
-                              className={`w-full h-8 px-3 rounded-lg border text-xs font-medium flex items-center justify-between cursor-pointer ${
-                                snowEnabled ? `${primaryBtn} border-transparent` : `${borderCol} ${cardBg} ${textDim}`
-                              }`}
-                            >
-                              <span>{snowEnabled ? "Enabled" : "Off"}</span>
-                              <span className="font-mono text-[11px]">Toggle</span>
-                            </button>
-                          </div>
-
-                          {/* Voice Preview Switch */}
-                          <div className={`rounded-xl border p-3.5 space-y-2 ${borderCol} ${surfaceBg}`}>
-                            <div className={`text-xs font-semibold flex items-center gap-1.5 ${textMain}`}>
-                              <Volume2 className="w-3.5 h-3.5" />
-                              <span>Voice &amp; Privacy</span>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => setPreviewVoiceOn((v) => !v)}
-                              aria-pressed={previewVoiceOn}
-                              className={`w-full h-8 px-3 rounded-lg border text-xs font-medium flex items-center justify-between cursor-pointer ${
-                                previewVoiceOn ? `${primaryBtn} border-transparent` : `${borderCol} ${cardBg} ${textDim}`
-                              }`}
-                            >
-                              <span>{previewVoiceOn ? "Voice Readout On" : "Voice Readout Off"}</span>
-                              <span className="font-mono text-[11px]">Toggle</span>
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className={`pt-3 border-t flex flex-wrap items-center justify-between gap-2 ${borderCol}`}>
-                        <button
-                          type="button"
-                          onClick={() => openLegal("privacy")}
-                          className={`text-xs underline underline-offset-4 cursor-pointer ${textDim}`}
-                        >
-                          Privacy &amp; Data Controls
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onOpenAuth("register")}
-                          className={`h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${primaryBtn}`}
-                        >
-                          <span>Create Account for Full Settings</span>
-                          <ArrowRight className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  )}
+                  </div>
                 </div>
               </div>
-            </div>
-          </div>
-        </section>
+            </section>
 
-        {/* Centered Editorial Transition ("Build Your Way with OTen") */}
-        <section className={`border-y ${borderCol} ${surfaceBg}`}>
-          <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-16 text-center space-y-3">
-            <h2 className={`font-display text-2xl sm:text-4xl font-bold tracking-tight ${textMain}`}>
-              {copy.below.statement}
-            </h2>
-            <p className={`text-sm sm:text-base max-w-2xl mx-auto ${textDim}`}>{copy.below.statementSub}</p>
-          </div>
-        </section>
-
-        {/* Asymmetric Capabilities Bento */}
-        <section id="capabilities" className={`border-b ${borderCol}`}>
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 sm:py-20 space-y-10">
-            <div className="max-w-2xl space-y-2.5">
-              <h2 className={`font-display text-2xl sm:text-3xl font-bold tracking-tight ${textMain}`}>
-                {copy.below.capTitle}
-              </h2>
-              <p className={`text-sm leading-relaxed ${textDim}`}>{copy.below.capSubtitle}</p>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {copy.capabilities.map((cap, idx) => {
-                const icons = [Globe, Code2, FileText];
-                const Icon = icons[idx] ?? Terminal;
-                return (
-                  <article
-                    key={cap.num}
-                    className={`rounded-2xl border p-6 flex flex-col justify-between gap-5 ${borderCol} ${cardBg}`}
-                  >
-                    <div className="space-y-3">
-                      <div className="flex items-center justify-between gap-3">
-                        <span className={`font-mono text-xs ${textFaint}`}>{cap.num}</span>
-                        <Icon className={`w-4 h-4 shrink-0 ${textDim}`} />
-                      </div>
-                      <h3 className={`font-display text-lg font-semibold tracking-tight ${textMain}`}>{cap.title}</h3>
-                      <p className={`text-xs sm:text-sm leading-relaxed ${textDim}`}>{cap.desc}</p>
-                    </div>
-                    <div className={`pt-3 border-t text-[11px] font-mono ${borderCol} ${textFaint}`}>{cap.detail}</div>
-                  </article>
-                );
-              })}
-            </div>
-          </div>
-        </section>
-
-        {/* Web Browser Access */}
-        <section id="browser" className={`border-b ${borderCol} ${surfaceBg}`}>
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 sm:py-20 space-y-10">
-            <div className="max-w-2xl space-y-2.5">
-              <h2 className={`font-display text-2xl sm:text-3xl font-bold tracking-tight ${textMain}`}>
-                {copy.below.platformTitle}
-              </h2>
-              <p className={`text-sm leading-relaxed ${textDim}`}>{copy.below.platformSubtitle}</p>
-            </div>
-
-            <div className="max-w-3xl">
-              <div className={`rounded-2xl border p-6 sm:p-7 flex flex-col justify-between gap-6 ${borderStrong} ${cardBg}`}>
-                <div className="space-y-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className={`inline-flex items-center gap-2 font-display text-lg font-bold ${textMain}`}>
-                      <Globe className="w-5 h-5" />
-                      <span>Web Browser</span>
-                    </div>
-                    <span className={`text-[11px] font-mono ${textFaint}`}>Instant Access</span>
-                  </div>
-
-                  <p className={`text-xs sm:text-sm leading-relaxed ${textDim}`}>
-                    Create an account and work straight from Chrome, Edge, Firefox, or mobile Safari with zero setup.
-                  </p>
-
-                  <ul className={`space-y-2.5 text-xs ${textDim}`}>
-                    <li className="flex items-start gap-2.5">
-                      <Check className={`w-4 h-4 shrink-0 mt-0.5 ${textMain}`} />
-                      <span>Google, GitHub, Discord &amp; 6-digit verified email sign-up</span>
-                    </li>
-                    <li className="flex items-start gap-2.5">
-                      <Check className={`w-4 h-4 shrink-0 mt-0.5 ${textMain}`} />
-                      <span>Live streaming chat, voice input &amp; file analysis</span>
-                    </li>
-                    <li className="flex items-start gap-2.5">
-                      <Check className={`w-4 h-4 shrink-0 mt-0.5 ${textMain}`} />
-                      <span>Cloud snapshot sync across your browser sessions</span>
-                    </li>
-                  </ul>
+            {/* Core Capabilities — Editorial Hairline Index */}
+            <section className={`border-t ${borderCol}`}>
+              <div className="max-w-6xl mx-auto px-5 sm:px-8 py-16 sm:py-20 space-y-10">
+                <div className="max-w-xl space-y-2">
+                  <h2 className={`font-display text-2xl sm:text-3xl font-bold tracking-tight ${textMain}`}>
+                    {copy.capabilitiesTitle}
+                  </h2>
+                  <p className={`text-sm sm:text-base ${textDim}`}>{copy.capabilitiesIntro}</p>
                 </div>
 
-                <div className={`flex flex-wrap items-center gap-3 pt-4 border-t ${borderCol}`}>
+                <div className={`grid md:grid-cols-2 border-t ${borderCol}`}>
+                  {copy.capabilities.map((cap, idx) => (
+                    <div
+                      key={cap.num}
+                      className={`py-7 border-b ${borderCol} ${
+                        idx % 2 === 0 ? "md:pe-10" : "md:ps-10 md:border-s"
+                      } space-y-2.5`}
+                    >
+                      <div className="flex items-baseline justify-between gap-4">
+                        <span className={`font-mono text-xs tabular-nums ${textFaint}`}>{cap.num}.</span>
+                        <span className={`text-xs ${textFaint}`}>{cap.note}</span>
+                      </div>
+                      <h3 className={`font-display text-lg font-semibold ${textMain}`}>{cap.title}</h3>
+                      <p className={`text-sm leading-relaxed ${textDim}`}>{cap.detail}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </section>
+
+            {/* Privacy & Architecture Band */}
+            <section className={`border-t ${borderCol} ${mutedBg}`}>
+              <div className="max-w-6xl mx-auto px-5 sm:px-8 py-16 sm:py-20 grid lg:grid-cols-12 gap-10 lg:gap-12">
+                <div className="lg:col-span-5 space-y-3">
+                  <h2 className={`font-display text-2xl sm:text-3xl font-bold tracking-tight ${textMain}`}>
+                    {copy.trust.title}
+                  </h2>
+                  <p className={`text-sm sm:text-base leading-relaxed ${textDim}`}>{copy.trust.body}</p>
+                </div>
+                <div className={`lg:col-span-7 divide-y ${dividerCol}`}>
+                  {copy.trust.points.map((pt) => (
+                    <div key={pt.title} className="py-5 first:pt-0 last:pb-0 space-y-1">
+                      <h3 className={`text-sm font-semibold ${textMain}`}>{pt.title}</h3>
+                      <p className={`text-sm leading-relaxed ${textDim}`}>{pt.detail}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </section>
+
+            {/* Quiet Pricing Preview */}
+            <section className={`border-t ${borderCol}`}>
+              <div className="max-w-6xl mx-auto px-5 sm:px-8 py-16 sm:py-20 space-y-10">
+                <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+                  <div className="space-y-2 max-w-lg">
+                    <h2 className={`font-display text-2xl sm:text-3xl font-bold tracking-tight ${textMain}`}>
+                      {copy.pricing.title}
+                    </h2>
+                    <p className={`text-sm sm:text-base ${textDim}`}>{copy.pricing.subtitle}</p>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => onOpenAuth("register")}
-                    className={`h-10 px-4 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${primaryBtn}`}
+                    onClick={() => navigate("pricing")}
+                    className={`text-sm font-medium underline-offset-4 hover:underline cursor-pointer self-start sm:self-auto ${textMain}`}
                   >
-                    <span>Start in Browser</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
+                    {copy.nav.pricing}
                   </button>
                 </div>
-              </div>
-            </div>
-          </div>
-        </section>
 
-        {/* Plans */}
-        <section id="plans" className={`border-b ${borderCol}`}>
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 sm:py-20 space-y-10">
-            <div className="max-w-2xl space-y-2.5">
-              <h2 className={`font-display text-2xl sm:text-3xl font-bold tracking-tight ${textMain}`}>
-                {copy.below.plansTitle}
-              </h2>
-              <p className={`text-sm leading-relaxed ${textDim}`}>{copy.below.plansSubtitle}</p>
-            </div>
-
-            <div className="grid md:grid-cols-2 gap-6 items-stretch max-w-5xl">
-              {/* Standard */}
-              <div className={`rounded-2xl border-2 p-6 sm:p-7 flex flex-col justify-between gap-6 ${borderStrong} ${cardBg}`}>
-                <div className="space-y-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className={`font-display text-xl font-bold ${textMain}`}>OTen Standard</h3>
-                    <span className={`text-xs font-mono font-semibold uppercase tracking-wider ${textMain}`}>
-                      Active
-                    </span>
-                  </div>
-                  <div className={`flex items-baseline gap-2 border-b pb-4 ${borderCol}`}>
-                    <span className={`text-3xl font-bold font-mono tabular-nums ${textMain}`}>
+                <div className="grid md:grid-cols-2 gap-6">
+                  <div className={`rounded-xl border p-6 sm:p-8 flex flex-col gap-5 ${borderCol} ${surfaceBg}`}>
+                    <div className="flex items-baseline justify-between gap-4">
+                      <h3 className={`font-display text-xl font-bold ${textMain}`}>{copy.pricing.standardTitle}</h3>
+                      <span className={`text-xs ${textDim}`}>{copy.pricing.standardActive}</span>
+                    </div>
+                    <div className={`text-3xl font-mono font-bold tabular-nums ${textMain}`}>
                       {formatCurrency(0, pricing.currency)}
-                    </span>
-                    <span className={`text-xs ${textDim}`}>/ forever</span>
-                  </div>
-                  <ul className={`space-y-2.5 text-xs sm:text-sm ${textDim}`}>
-                    <li className="flex items-start gap-2.5">
-                      <Check className={`w-4 h-4 shrink-0 mt-0.5 ${textMain}`} />
-                      <span>Unlimited chat, tokens, photos, and PDF / code file uploads</span>
-                    </li>
-                    <li className="flex items-start gap-2.5">
-                      <Check className={`w-4 h-4 shrink-0 mt-0.5 ${textMain}`} />
-                      <span>Full Browser Workspace access</span>
-                    </li>
-                    <li className="flex items-start gap-2.5">
-                      <Check className={`w-4 h-4 shrink-0 mt-0.5 ${textMain}`} />
-                      <span>Arabic, French, English, Spanish &amp; Russian</span>
-                    </li>
-                  </ul>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => onOpenAuth("register")}
-                  className={`w-full h-11 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors ${primaryBtn}`}
-                >
-                  <span>Start Free · Create Account</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </div>
-
-              {/* Pro — Is Coming */}
-              <div className={`rounded-2xl border p-6 sm:p-7 flex flex-col justify-between gap-6 ${borderCol} ${surfaceBg}`}>
-                <div className="space-y-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className={`font-display text-xl font-bold inline-flex items-center gap-2 ${textMain}`}>
-                      <Crown className="w-4 h-4" />
-                      <span>OTen Pro</span>
-                    </h3>
-                    <span className={`text-xs font-mono uppercase tracking-wider ${textFaint}`}>Is Coming</span>
-                  </div>
-                  <div className={`border-b pb-4 ${borderCol}`}>
-                    <div className={`text-2xl font-bold font-display ${textMain}`}>Is Coming</div>
-                    <p className={`text-xs mt-1 ${textFaint}`}>
-                      Unavailable until release while OTen Standard remains open for everyone
-                    </p>
-                  </div>
-                  <ul className={`space-y-2.5 text-xs sm:text-sm ${textDim}`}>
-                    <li className="flex items-start gap-2.5">
-                      <Check className={`w-4 h-4 shrink-0 mt-0.5 ${textMain}`} />
-                      <span>Deep OSINT &amp; multi-source /deep research reports</span>
-                    </li>
-                    <li className="flex items-start gap-2.5">
-                      <Check className={`w-4 h-4 shrink-0 mt-0.5 ${textMain}`} />
-                      <span>Source Code Inspector with downloadable .zip exports</span>
-                    </li>
-                    <li className="flex items-start gap-2.5">
-                      <Check className={`w-4 h-4 shrink-0 mt-0.5 ${textMain}`} />
-                      <span>Private long-term memory across conversations</span>
-                    </li>
-                  </ul>
-                </div>
-
-                <button
-                  type="button"
-                  disabled
-                  className={`w-full h-11 rounded-xl border text-xs font-semibold cursor-not-allowed ${borderCol} ${cardBg} ${textFaint}`}
-                >
-                  OTen Pro · Is Coming
-                </button>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* FAQ & Direct Support */}
-        <section id="faq">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 sm:py-20 grid lg:grid-cols-12 gap-10">
-            <div className="lg:col-span-5 space-y-6">
-              <div className="space-y-2.5">
-                <h2 className={`font-display text-2xl sm:text-3xl font-bold tracking-tight ${textMain}`}>
-                  {copy.below.faqTitle}
-                </h2>
-                <p className={`text-sm leading-relaxed ${textDim}`}>{copy.below.faqSubtitle}</p>
-              </div>
-
-              <div className={`rounded-2xl border p-5 space-y-3 ${borderCol} ${surfaceBg}`}>
-                <div className={`font-display text-base font-semibold ${textMain}`}>{copy.below.supportTitle}</div>
-                <p className={`text-xs leading-relaxed ${textDim}`}>{copy.below.supportSubtitle}</p>
-                <div className="flex flex-wrap items-center gap-3 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => openLegal("contact")}
-                    className={`h-9 px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${primaryBtn}`}
-                  >
-                    <Mail className="w-3.5 h-3.5" />
-                    <span>{copy.below.contactBtn}</span>
-                  </button>
-                  <a
-                    href={`mailto:${SUPPORT_EMAIL}`}
-                    className={`text-xs font-mono underline underline-offset-4 ${textDim}`}
-                  >
-                    {SUPPORT_EMAIL}
-                  </a>
-                </div>
-              </div>
-            </div>
-
-            <div className="lg:col-span-7 space-y-3">
-              {copy.faq.map((item, idx) => {
-                const isOpen = openFaqIdx === idx;
-                return (
-                  <div key={item.q} className={`rounded-2xl border overflow-hidden ${borderCol} ${cardBg}`}>
+                    </div>
+                    <p className={`text-sm ${textDim}`}>{copy.pricing.standardDesc}</p>
+                    <ul className={`space-y-2.5 text-sm ${textDim}`}>
+                      {copy.pricing.standardFeatures.slice(0, 3).map((f) => (
+                        <li key={f} className="flex items-center gap-2.5">
+                          <Check className="w-4 h-4 shrink-0" />
+                          <span>{f}</span>
+                        </li>
+                      ))}
+                    </ul>
                     <button
                       type="button"
-                      onClick={() => setOpenFaqIdx(isOpen ? -1 : idx)}
-                      aria-expanded={isOpen}
-                      className="w-full px-5 py-4 flex items-center justify-between gap-4 text-start cursor-pointer"
+                      onClick={openWorkspace}
+                      className={`mt-auto h-10 px-4 rounded-lg text-sm font-semibold cursor-pointer transition-colors ${primaryBtn}`}
                     >
-                      <span className={`font-display text-sm font-semibold ${textMain}`}>{item.q}</span>
+                      {isAuthenticated ? copy.nav.openWorkspace : copy.pricing.ctaStandard}
+                    </button>
+                  </div>
+
+                  <div className={`rounded-xl border p-6 sm:p-8 flex flex-col gap-5 ${borderCol} ${mutedBg}`}>
+                    <div className="flex items-baseline justify-between gap-4">
+                      <h3 className={`font-display text-xl font-bold ${textMain}`}>{copy.pricing.proTitle}</h3>
+                      <span className={`text-xs ${textFaint}`}>{copy.pricing.proSoon}</span>
+                    </div>
+                    <div className={`text-3xl font-display font-bold ${textDim}`}>{copy.pricing.proSoon}</div>
+                    <p className={`text-sm ${textDim}`}>{copy.pricing.proDesc}</p>
+                    <ul className={`space-y-2.5 text-sm ${textDim}`}>
+                      {copy.pricing.proFeatures.slice(0, 3).map((f) => (
+                        <li key={f} className="flex items-center gap-2.5">
+                          <Check className="w-4 h-4 shrink-0 opacity-50" />
+                          <span>{f}</span>
+                        </li>
+                      ))}
+                    </ul>
+                    <button
+                      type="button"
+                      onClick={() => navigate("pricing")}
+                      className={`mt-auto h-10 px-4 rounded-lg text-sm font-medium cursor-pointer transition-colors ${secondaryBtn}`}
+                    >
+                      {copy.nav.pricing}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Closing CTA */}
+            <section className={`border-t ${borderCol} ${mutedBg}`}>
+              <div className="max-w-4xl mx-auto px-5 sm:px-8 py-16 sm:py-20 text-center space-y-5">
+                <h2 className={`font-display text-2xl sm:text-3xl font-bold tracking-tight ${textMain}`}>
+                  {copy.finalCta.title}
+                </h2>
+                <p className={`text-sm sm:text-base max-w-lg mx-auto ${textDim}`}>{copy.finalCta.subtitle}</p>
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={openWorkspace}
+                    className={`h-11 px-6 rounded-lg text-sm font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors ${primaryBtn}`}
+                  >
+                    <span>{isAuthenticated ? copy.nav.openWorkspace : copy.finalCta.button}</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            </section>
+          </>
+        )}
+
+        {page === "product" && (
+          <section className="max-w-5xl mx-auto px-5 sm:px-8 py-14 sm:py-20 space-y-12">
+            <div className="max-w-2xl space-y-3">
+              <h1 className={`font-display text-3xl sm:text-4xl font-bold tracking-tight ${textMain}`}>
+                {copy.productPage.title}
+              </h1>
+              <p className={`text-base ${textDim}`}>{copy.productPage.subtitle}</p>
+            </div>
+
+            <div className={`divide-y border-y ${borderCol} ${dividerCol}`}>
+              {copy.productPage.modules.map((mod) => (
+                <div key={mod.num} className="py-10 grid md:grid-cols-12 gap-6">
+                  <div className="md:col-span-5 space-y-2">
+                    <span className={`font-mono text-xs tabular-nums ${textFaint}`}>{mod.num}.</span>
+                    <h2 className={`font-display text-xl font-bold ${textMain}`}>{mod.title}</h2>
+                    <p className={`text-sm leading-relaxed ${textDim}`}>{mod.body}</p>
+                  </div>
+                  <ul className={`md:col-span-7 space-y-2.5 text-sm md:pt-5 ${textDim}`}>
+                    {mod.list.map((line) => (
+                      <li key={line} className="flex items-center gap-2.5">
+                        <Check className="w-4 h-4 shrink-0" />
+                        <span>{line}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-4">
+              <button
+                type="button"
+                onClick={openWorkspace}
+                className={`h-11 px-6 rounded-lg text-sm font-semibold inline-flex items-center gap-2 cursor-pointer ${primaryBtn}`}
+              >
+                <span>{isAuthenticated ? copy.nav.openWorkspace : copy.hero.primaryCta}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate("pricing")}
+                className={`h-11 px-5 rounded-lg text-sm font-medium cursor-pointer ${secondaryBtn}`}
+              >
+                {copy.nav.pricing}
+              </button>
+            </div>
+          </section>
+        )}
+
+        {page === "pricing" && (
+          <section className="max-w-5xl mx-auto px-5 sm:px-8 py-14 sm:py-20 space-y-12">
+            <div className="max-w-2xl space-y-3">
+              <h1 className={`font-display text-3xl sm:text-4xl font-bold tracking-tight ${textMain}`}>
+                {copy.pricing.title}
+              </h1>
+              <p className={`text-base ${textDim}`}>{copy.pricing.subtitle}</p>
+            </div>
+
+            <div className="grid md:grid-cols-2 gap-6">
+              <div className={`rounded-xl border p-7 flex flex-col gap-6 ${borderCol} ${surfaceBg}`}>
+                <div className="space-y-1">
+                  <div className="flex items-baseline justify-between gap-4">
+                    <h2 className={`font-display text-2xl font-bold ${textMain}`}>{copy.pricing.standardTitle}</h2>
+                    <span className={`text-xs ${textDim}`}>{copy.pricing.standardActive}</span>
+                  </div>
+                  <p className={`text-sm ${textDim}`}>{copy.pricing.standardDesc}</p>
+                </div>
+                <div className={`text-4xl font-mono font-bold tabular-nums ${textMain}`}>
+                  {formatCurrency(0, pricing.currency)}
+                </div>
+                <ul className={`space-y-3 text-sm ${textDim}`}>
+                  {copy.pricing.standardFeatures.map((f) => (
+                    <li key={f} className="flex items-center gap-2.5">
+                      <Check className="w-4 h-4 shrink-0" />
+                      <span>{f}</span>
+                    </li>
+                  ))}
+                </ul>
+                <button
+                  type="button"
+                  onClick={openWorkspace}
+                  className={`mt-auto h-11 px-5 rounded-lg text-sm font-semibold cursor-pointer ${primaryBtn}`}
+                >
+                  {isAuthenticated ? copy.nav.openWorkspace : copy.pricing.ctaStandard}
+                </button>
+              </div>
+
+              <div className={`rounded-xl border p-7 flex flex-col gap-6 ${borderCol} ${mutedBg}`}>
+                <div className="space-y-1">
+                  <div className="flex items-baseline justify-between gap-4">
+                    <h2 className={`font-display text-2xl font-bold ${textMain}`}>{copy.pricing.proTitle}</h2>
+                    <span className={`text-xs ${textFaint}`}>{copy.pricing.proSoon}</span>
+                  </div>
+                  <p className={`text-sm ${textDim}`}>{copy.pricing.proDesc}</p>
+                </div>
+                <div className={`text-4xl font-display font-bold ${textDim}`}>{copy.pricing.proSoon}</div>
+                <ul className={`space-y-3 text-sm ${textDim}`}>
+                  {copy.pricing.proFeatures.map((f) => (
+                    <li key={f} className="flex items-center gap-2.5">
+                      <Check className="w-4 h-4 shrink-0 opacity-50" />
+                      <span>{f}</span>
+                    </li>
+                  ))}
+                </ul>
+                <button
+                  type="button"
+                  onClick={openWorkspace}
+                  className={`mt-auto h-11 px-5 rounded-lg text-sm font-medium cursor-pointer ${secondaryBtn}`}
+                >
+                  {isAuthenticated ? copy.nav.openWorkspace : copy.pricing.ctaPro}
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {page === "faq" && (
+          <section className="max-w-3xl mx-auto px-5 sm:px-8 py-14 sm:py-20 space-y-10">
+            <div className="space-y-2">
+              <h1 className={`font-display text-3xl sm:text-4xl font-bold tracking-tight ${textMain}`}>
+                {copy.faqTitle}
+              </h1>
+              <p className={`text-base ${textDim}`}>{copy.faqSubtitle}</p>
+            </div>
+
+            <div className={`divide-y border-y ${borderCol} ${dividerCol}`}>
+              {copy.faqs.map((item, idx) => {
+                const open = openFaqIndex === idx;
+                return (
+                  <div key={item.q} className="py-5">
+                    <button
+                      type="button"
+                      onClick={() => setOpenFaqIndex(open ? null : idx)}
+                      aria-expanded={open}
+                      className="w-full flex items-center justify-between gap-4 text-start cursor-pointer"
+                    >
+                      <span className={`text-sm sm:text-base font-semibold ${textMain}`}>{item.q}</span>
                       <ChevronDown
-                        className={`w-4 h-4 shrink-0 transition-transform ${textDim} ${isOpen ? "rotate-180" : ""}`}
+                        className={`w-4 h-4 shrink-0 transition-transform duration-150 ${textFaint} ${
+                          open ? "rotate-180" : ""
+                        }`}
                       />
                     </button>
-                    {isOpen && (
-                      <div className={`px-5 pb-4 pt-3 text-xs sm:text-sm leading-relaxed border-t ${borderCol} ${textDim}`}>
-                        {item.a}
-                      </div>
-                    )}
+                    {open && <p className={`mt-3 text-sm leading-relaxed ${textDim}`}>{item.a}</p>}
                   </div>
                 );
               })}
             </div>
-          </div>
-        </section>
-      </main>
 
-      {/* Quiet Footer */}
-      <footer className={`border-t ${borderCol} ${surfaceBg}`}>
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 flex flex-col gap-6">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <img
-                src="/assets/oten-logo-transparent.png"
-                alt="OTen"
-                className={`w-7 h-7 object-contain ${siteDark ? "" : "brightness-0"}`}
-              />
-              <div>
-                <div className={`font-display text-sm font-bold ${textMain}`}>OTen</div>
-                <div className={`text-xs ${textFaint}`}>{copy.footerNote}</div>
+            <div className={`rounded-xl border p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 ${borderCol} ${surfaceBg}`}>
+              <div className="space-y-1">
+                <h2 className={`text-sm font-semibold ${textMain}`}>{copy.supportHeading}</h2>
+                <p className={`text-xs sm:text-sm ${textDim}`}>{copy.supportBody}</p>
+                <a href={`mailto:${SUPPORT_EMAIL}`} className={`inline-block pt-1 text-xs font-mono hover:underline ${textFaint}`}>
+                  {SUPPORT_EMAIL}
+                </a>
+              </div>
+              <button
+                type="button"
+                onClick={() => openLegal("contact")}
+                className={`h-10 px-4 rounded-lg text-xs font-semibold inline-flex items-center gap-2 shrink-0 cursor-pointer ${primaryBtn}`}
+              >
+                <Mail className="w-3.5 h-3.5" />
+                <span>{copy.supportAction}</span>
+              </button>
+            </div>
+          </section>
+        )}
+
+        {page === "dashboard" && isAuthenticated && (
+          <section className="max-w-4xl mx-auto px-5 sm:px-8 py-14 sm:py-16 space-y-8">
+            <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+              <div className="space-y-1.5">
+                <h1 className={`font-display text-2xl sm:text-3xl font-bold tracking-tight ${textMain}`}>
+                  {copy.dashboard.title}
+                </h1>
+                <p className={`text-sm ${textDim}`}>{copy.dashboard.subtitle}</p>
+              </div>
+              <button
+                type="button"
+                onClick={openWorkspace}
+                className={`h-10 px-4 rounded-lg text-xs font-semibold inline-flex items-center gap-2 shrink-0 cursor-pointer ${primaryBtn}`}
+              >
+                <span>{copy.nav.openWorkspace}</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {/* Account Profile Card */}
+            <div className={`rounded-xl border p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 ${borderCol} ${surfaceBg}`}>
+              <div className="flex items-center gap-4 min-w-0">
+                <div
+                  className={`w-12 h-12 rounded-full flex items-center justify-center font-display text-sm font-bold shrink-0 ${mutedBg} ${textMain} border ${borderCol}`}
+                >
+                  {getInitials(userName, userEmail)}
+                </div>
+                <div className="min-w-0 space-y-0.5">
+                  <div className={`text-base font-semibold truncate flex items-center gap-2 ${textMain}`}>
+                    <User className="w-4 h-4 shrink-0 opacity-60 hidden sm:block" />
+                    <span className="truncate">{userName || "OTen User"}</span>
+                  </div>
+                  <div className={`text-xs font-mono truncate ${textDim}`}>{userEmail}</div>
+                  <div className={`text-xs ${textFaint}`}>
+                    {copy.dashboard.planLabel}:{" "}
+                    <span className={textMain}>{userPlan === "pro" ? "OTen Pro" : "OTen Standard"}</span>
+                  </div>
+                </div>
+              </div>
+              {onLogout && (
+                <button
+                  type="button"
+                  onClick={() => void onLogout()}
+                  className={`h-9 px-3.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer ${secondaryBtn}`}
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>{copy.nav.signOut}</span>
+                </button>
+              )}
+            </div>
+
+            {/* Real Activity Heatmap */}
+            <div className="space-y-2.5">
+              <h2 className={`text-sm font-semibold ${textMain}`}>{copy.dashboard.sessionsTitle}</h2>
+              <SessionsHeatmap isAuthenticated={true} title="Sessions" weeksToShow={48} />
+            </div>
+
+            {/* Preferences */}
+            <div className={`rounded-xl border divide-y overflow-hidden ${borderCol} ${surfaceBg} ${dividerCol}`}>
+              <div className={`px-6 py-3.5 text-sm font-semibold ${mutedBg} ${textMain}`}>
+                {copy.dashboard.preferencesTitle}
+              </div>
+
+              <div className="px-6 py-4 flex flex-wrap items-center justify-between gap-4">
+                <span className={`text-sm ${textMain}`}>{copy.dashboard.langLabel}</span>
+                <div className="flex items-center gap-1.5">
+                  {(["en", "ar", "fr"] as const).map((code) => (
+                    <button
+                      key={code}
+                      type="button"
+                      onClick={() => setSiteLang(code)}
+                      className={`h-8 px-3 rounded-lg text-xs font-medium cursor-pointer ${
+                        siteLang === code ? primaryBtn : secondaryBtn
+                      }`}
+                    >
+                      {code === "en" ? "EN" : code === "ar" ? "العربية" : "FR"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="px-6 py-4 flex items-center justify-between gap-4">
+                <span className={`text-sm ${textMain}`}>{copy.dashboard.themeLabel}</span>
+                <button
+                  type="button"
+                  onClick={onToggleTheme}
+                  className={`h-8 px-3.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${secondaryBtn}`}
+                >
+                  {isDark ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
+                  <span>{isDark ? "Noir" : "Light"}</span>
+                </button>
+              </div>
+
+              <div className="px-6 py-4 flex items-center justify-between gap-4">
+                <span className={`text-sm ${textMain}`}>{copy.dashboard.snowLabel}</span>
+                <button
+                  type="button"
+                  onClick={onToggleSnow}
+                  aria-pressed={snowEnabled}
+                  className={`h-8 px-3.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+                    snowEnabled ? primaryBtn : secondaryBtn
+                  }`}
+                >
+                  <Snowflake className="w-3.5 h-3.5" />
+                  <span>{snowEnabled ? "On" : "Off"}</span>
+                </button>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={handleToggleWebsiteTheme}
-                className={`h-8 px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${borderCol} ${cardBg} ${textDim}`}
-              >
-                {siteDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-                <span>{siteDark ? "Light" : "Dark"}</span>
+            {/* Security & Password Reset */}
+            <div className={`rounded-xl border p-6 space-y-4 ${borderCol} ${surfaceBg}`}>
+              <div className="flex items-center gap-2">
+                <ShieldCheck className={`w-4 h-4 ${textDim}`} />
+                <h2 className={`text-sm font-semibold ${textMain}`}>{copy.dashboard.securityTitle}</h2>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <span className={`text-xs font-mono ${textDim}`}>{userEmail}</span>
+                <button
+                  type="button"
+                  disabled={resetBusy || !userEmail}
+                  onClick={() => void handlePasswordReset()}
+                  className={`h-9 px-4 rounded-lg text-xs font-medium disabled:opacity-50 cursor-pointer ${secondaryBtn}`}
+                >
+                  {resetBusy ? copy.dashboard.resetSending : copy.dashboard.resetPasswordBtn}
+                </button>
+              </div>
+              {resetStatus && (
+                <p className={`text-xs ${resetStatus.tone === "ok" ? textMain : "text-red-500"}`}>
+                  {resetStatus.text}
+                </p>
+              )}
+            </div>
+          </section>
+        )}
+      </main>
+
+      {/* Quiet Classic Footer */}
+      <footer className={`border-t ${borderCol}`}>
+        <div className="max-w-6xl mx-auto px-5 sm:px-8 py-12 grid sm:grid-cols-2 lg:grid-cols-4 gap-8 text-xs">
+          <div className="space-y-3">
+            <div className="flex items-center gap-2">
+              <img
+                src="/assets/oten-logo-transparent.png"
+                alt="OTen AI"
+                referrerPolicy="no-referrer"
+                className={`w-5 h-5 object-contain ${isDark ? "" : "brightness-0"}`}
+              />
+              <span className={`font-display text-sm font-bold ${textMain}`}>OTen AI</span>
+            </div>
+            <p className={`leading-relaxed max-w-xs ${textDim}`}>{copy.footer.tagline}</p>
+          </div>
+
+          <div className="space-y-2.5">
+            <div className={`font-semibold ${textMain}`}>{copy.footer.productCol}</div>
+            <div className={`flex flex-col items-start gap-1.5 ${textDim}`}>
+              <button type="button" onClick={() => navigate("product")} className="hover:underline cursor-pointer">
+                {copy.nav.product}
               </button>
-              <button
-                type="button"
-                onClick={onToggleSnow}
-                aria-pressed={snowEnabled}
-                className={`h-8 px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
-                  snowEnabled ? `${primaryBtn} border-transparent` : `${borderCol} ${cardBg} ${textDim}`
-                }`}
-              >
-                <Snowflake className="w-3.5 h-3.5" />
-                <span>Snow</span>
+              <button type="button" onClick={() => navigate("pricing")} className="hover:underline cursor-pointer">
+                {copy.nav.pricing}
               </button>
+              <button type="button" onClick={() => navigate("faq")} className="hover:underline cursor-pointer">
+                {copy.nav.faq}
+              </button>
+              <button type="button" onClick={openWorkspace} className="hover:underline cursor-pointer">
+                {copy.nav.openWorkspace}
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            <div className={`font-semibold ${textMain}`}>{copy.footer.communityCol}</div>
+            <div className={`flex flex-col items-start gap-1.5 ${textDim}`}>
               <a
                 href={DISCORD_URL}
                 target="_blank"
                 rel="noopener noreferrer"
-                className={`h-8 px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 ${borderCol} ${cardBg} ${textDim}`}
+                className="inline-flex items-center gap-1 hover:underline"
               >
                 <span>Discord</span>
-                <ExternalLink className="w-3 h-3 opacity-70" />
+                <ExternalLink className="w-3 h-3" />
+              </a>
+              <a href={`mailto:${SUPPORT_EMAIL}`} className="hover:underline font-mono">
+                {SUPPORT_EMAIL}
               </a>
             </div>
           </div>
 
-          <div className={`pt-4 border-t flex flex-wrap items-center justify-between gap-4 text-xs ${borderCol} ${textFaint}`}>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div className="space-y-2.5">
+            <div className={`font-semibold ${textMain}`}>{copy.footer.legalCol}</div>
+            <div className={`flex flex-col items-start gap-1.5 ${textDim}`}>
               {LEGAL_PAGES.map((item) => (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => openLegal(item.id)}
-                  className="hover:opacity-100 cursor-pointer"
+                  className="hover:underline cursor-pointer"
                 >
                   {item.shortLabel}
                 </button>
               ))}
             </div>
-            <div className="flex flex-wrap items-center gap-4">
-              <button type="button" onClick={() => onOpenAuth("login")} className="hover:opacity-100 cursor-pointer">
-                {copy.nav.signIn}
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenAuth("register")}
-                className={`font-semibold hover:underline cursor-pointer ${textMain}`}
-              >
-                {copy.nav.createAccount}
-              </button>
-            </div>
+          </div>
+        </div>
+
+        <div className={`border-t ${borderCol}`}>
+          <div className={`max-w-6xl mx-auto px-5 sm:px-8 py-4 text-xs ${textFaint}`}>
+            © {new Date().getFullYear()} {copy.footer.copyright}
           </div>
         </div>
       </footer>

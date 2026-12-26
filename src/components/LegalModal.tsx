@@ -252,24 +252,32 @@ export function LegalModal({ open, initialPage = "privacy", onClose }: LegalModa
                   <h2 className="text-lg font-semibold text-[var(--j-text)]">Cookie Policy</h2>
                   <p className="text-[11px] text-[var(--j-text-faint)] mt-0.5">Last updated: {LAST_UPDATED}</p>
                 </div>
-                <Section title="1. Essential Cookies Only">
-                  OTen uses strictly necessary cookies and local browser storage to keep you signed in securely,
-                  protect forms against cross-site request forgery (CSRF), and remember basic UI preferences such as
-                  your draft message or snow toggle.
+                <Section title="1. Essential Authentication &amp; Security Cookies">
+                  OTen sets strictly necessary cookies so you stay signed in across page refreshes and browser restarts
+                  and to protect API requests against cross-site request forgery (CSRF). These essential cookies cannot
+                  be disabled while signed in, even if you reject optional cookies.
                 </Section>
-                <Section title="2. Authentication Session Cookie">
+                <Section title="2. Optional Preference &amp; Local Cache Storage">
+                  With your permission, OTen stores optional browser preferences such as composer message drafts,
+                  ambient snow toggle state, and encrypted/user-scoped local workspace snapshots for faster offline
+                  recovery. Rejecting optional cookies disables these optional caches immediately without affecting
+                  your login session.
+                </Section>
+                <Section title="3. Authentication Session Cookie Details">
                   Our session cookie is marked <span className="font-mono text-[var(--j-text)]">HttpOnly</span>,{" "}
                   <span className="font-mono text-[var(--j-text)]">Secure</span> (on HTTPS), and{" "}
                   <span className="font-mono text-[var(--j-text)]">SameSite</span>-protected so client-side scripts
-                  cannot read your session identifier. Sessions expire automatically after 30 days or when you sign out.
+                  cannot read your session identifier. Active sessions use a rolling 30-day expiration window and
+                  terminate immediately when you sign out or revoke sessions.
                 </Section>
-                <Section title="3. No Advertising Trackers">
-                  OTen does not sell personal data or deploy third-party advertising cookies across your browsing
-                  activity.
+                <Section title="4. No Advertising Trackers">
+                  OTen does not sell personal data or deploy third-party advertising or cross-site tracking cookies.
                 </Section>
-                <Section title="4. Managing Cookies">
-                  You can clear or block cookies through your browser settings at any time. Blocking essential
-                  session cookies will prevent staying signed in to your OTen account.
+                <Section title="5. Changing Your Consent Anytime">
+                  You can review or change your cookie consent choice between{" "}
+                  <span className="font-medium text-[var(--j-text)]">Essential Only</span> and{" "}
+                  <span className="font-medium text-[var(--j-text)]">Accept All</span> anytime in{" "}
+                  <span className="font-medium text-[var(--j-text)]">Settings → Privacy &amp; Data</span>.
                 </Section>
               </>
             )}
@@ -319,7 +327,7 @@ export function LegalModal({ open, initialPage = "privacy", onClose }: LegalModa
                 </Section>
                 <Section title="2. What Happens When You Delete Your Account">
                   Confirming account deletion permanently removes your profile, sessions, settings, conversations,
-                  messages, uploaded files, workflows, games, and activity logs from our server database immediately.
+                  messages, uploaded files, OTEX Code projects, and activity logs from our server database immediately.
                 </Section>
                 <Section title="3. Export Before Deleting">
                   Deletion is irreversible. Before deleting chats, files, or your account, use the{" "}

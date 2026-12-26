@@ -104,6 +104,32 @@ declare global {
       onMenuAction: (
         cb: (action: "new-chat" | "open-settings" | "toggle-theme" | "check-updates") => void
       ) => () => void;
+      openProjectFolder?: () => Promise<
+        | { canceled: true }
+        | {
+            canceled: false;
+            name: string;
+            localPath: string;
+            files: Array<{ path: string; content: string; sizeBytes?: number }>;
+            totalBytes?: number;
+            skipped?: {
+              sensitive: number;
+              ignored: number;
+              binary: number;
+              oversized: number;
+              limit: number;
+              samples: string[];
+            };
+          }
+      >;
+      revealProjectFolder?: (localPath: string) => Promise<boolean>;
+      saveExportZip?: (payload: {
+        filename: string;
+        base64: string;
+      }) => Promise<
+        | { canceled: true }
+        | { canceled: false; filePath: string; bytesWritten: number }
+      >;
     };
   }
 }

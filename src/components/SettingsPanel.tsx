@@ -3,6 +3,7 @@ import {
   Bot,
   Check,
   Clock,
+  Cookie,
   CreditCard,
   FileX2,
   Globe,
@@ -32,6 +33,8 @@ import type {
   AdminOverview,
   AppSettings,
   AuditLogEntry,
+  CookieConsentChoice,
+  CookieConsentState,
   ModelOption,
   ThemeId,
 } from "../types";
@@ -68,6 +71,8 @@ interface SettingsPanelProps {
   onUpdateDesktopSettings?: (patch: Partial<DesktopSettingsState>) => Promise<DesktopSettingsState | null>;
   onCheckDesktopUpdates?: () => Promise<DesktopUpdateStateView | null>;
   onInstallDesktopUpdate?: () => Promise<boolean>;
+  cookieConsent?: CookieConsentState;
+  onUpdateCookieConsent?: (choice: CookieConsentChoice) => Promise<void> | void;
 }
 
 interface PrivacySummary {
@@ -106,6 +111,8 @@ export function SettingsPanel({
   onUpdateDesktopSettings,
   onCheckDesktopUpdates,
   onInstallDesktopUpdate,
+  cookieConsent = { status: "unset", updated_at: null },
+  onUpdateCookieConsent,
 }: SettingsPanelProps) {
   const copy = getUiCopy(settings.default_language);
 
@@ -399,6 +406,81 @@ export function SettingsPanel({
                 />
               </button>
             </div>
+
+            {onUpdateCookieConsent && (
+              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--j-text)]">
+                    <Cookie className="w-3.5 h-3.5 text-[var(--j-text-dim)]" />
+                    <span>Cookie Consent</span>
+                    <span className="text-[11px] font-normal text-[var(--j-text-faint)]">
+                      ·{" "}
+                      {cookieConsent.status === "all"
+                        ? "All cookies accepted"
+                        : cookieConsent.status === "essential"
+                          ? "Essential cookies only"
+                          : "Not set"}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-[var(--j-text-dim)] mt-0.5">
+                    Essential login &amp; security cookies stay active. Optional cookies cover UI drafts, snow toggle, and local snapshot caching.{" "}
+                    <button
+                      type="button"
+                      onClick={() => openLegal("cookies")}
+                      className="text-[var(--j-text)] underline underline-offset-2 cursor-pointer"
+                    >
+                      Cookie Policy
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 bg-[var(--j-surface)] p-1 rounded-lg border border-[var(--j-border)] shrink-0">
+                  <button
+                    type="button"
+                    disabled={privacyBusy !== null}
+                    onClick={async () => {
+                      setPrivacyBusy("cookies");
+                      try {
+                        await onUpdateCookieConsent("essential");
+                        flashPrivacy("Saved: Essential cookies only.");
+                      } catch (err) {
+                        flashPrivacy(err instanceof Error ? err.message : "Failed to save preference.", "err");
+                      } finally {
+                        setPrivacyBusy(null);
+                      }
+                    }}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+                      cookieConsent.status === "essential"
+                        ? "bg-[var(--j-accent)] text-[var(--j-accent-fg)]"
+                        : "text-[var(--j-text-dim)] hover:text-[var(--j-text)]"
+                    }`}
+                  >
+                    Essential Only
+                  </button>
+                  <button
+                    type="button"
+                    disabled={privacyBusy !== null}
+                    onClick={async () => {
+                      setPrivacyBusy("cookies");
+                      try {
+                        await onUpdateCookieConsent("all");
+                        flashPrivacy("Saved: All cookies accepted.");
+                      } catch (err) {
+                        flashPrivacy(err instanceof Error ? err.message : "Failed to save preference.", "err");
+                      } finally {
+                        setPrivacyBusy(null);
+                      }
+                    }}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+                      cookieConsent.status === "all"
+                        ? "bg-[var(--j-accent)] text-[var(--j-accent-fg)]"
+                        : "text-[var(--j-text-dim)] hover:text-[var(--j-text)]"
+                    }`}
+                  >
+                    Accept All
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Data Controls */}

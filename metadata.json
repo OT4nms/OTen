@@ -1,6 +1,6 @@
 {
   "name": "JARVIS Web AI Agent",
-  "description": "Installable multi-user JARVIS AI web application for PC and mobile with multilingual chat, 3D Game Studio, and automation workflows.",
+  "description": "Installable multi-user OTen AI workspace for web and desktop with multilingual chat and OTEX Code.",
   "requestFramePermissions": [
     "microphone"
   ],

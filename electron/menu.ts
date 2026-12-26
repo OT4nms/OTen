@@ -121,7 +121,7 @@ export function buildApplicationMenu(
         },
         {
           label: "OTen Discord Community",
-          click: () => void openSafeExternalUrl("https://discord.gg/GsEdXbnPG"),
+          click: () => void openSafeExternalUrl("https://discord.gg/NwC38kt4mu"),
         },
       ],
     }

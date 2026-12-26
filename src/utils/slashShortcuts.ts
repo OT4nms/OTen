@@ -15,6 +15,7 @@ export type SlashShortcutId =
   | "translate"
   | "plan"
   | "compare"
+  | "clear"
   | "help";
 
 export interface SlashShortcutDef {
@@ -31,7 +32,7 @@ export interface SlashShortcutDef {
   allowEmptyWithHistory?: boolean;
   targetKind?: "domain" | "ip" | "url" | "target" | "text";
   proOnly?: boolean;
-  clientAction?: "analyze_image";
+  clientAction?: "analyze_image" | "clear_chat";
   minOutputTokens?: number;
   serverDirective: string;
 }
@@ -253,6 +254,20 @@ export const SLASH_SHORTCUTS: SlashShortcutDef[] = [
     targetKind: "text",
     serverDirective:
       "SHORTCUT MODE (/compare): Present a clean Markdown comparison table covering key criteria, followed by **When to pick each** bullets and a concise **Recommendation**.",
+  },
+  {
+    id: "clear",
+    command: "/clear",
+    aliases: ["cls", "reset", "clearhistory"],
+    group: "prompt",
+    title: "Clear Chat",
+    description: "Clear all messages in the current conversation",
+    argHint: "",
+    example: "/clear",
+    requiresArg: false,
+    proOnly: false,
+    clientAction: "clear_chat",
+    serverDirective: "",
   },
   {
     id: "help",

@@ -100,7 +100,8 @@ export async function ensureCloudUserProfile(fbUser: FirebaseUser): Promise<Clou
     const snap = await getDoc(userRef);
     if (snap.exists()) {
       const data = snap.data() as Partial<CloudUserProfile>;
-      if (data.name !== displayName && displayName.length > 0) {
+      const existingName = typeof data.name === "string" ? data.name.trim() : "";
+      if (!existingName && displayName.length > 0) {
         await updateDoc(userRef, {
           name: displayName,
           updatedAt: serverTimestamp(),
@@ -108,7 +109,7 @@ export async function ensureCloudUserProfile(fbUser: FirebaseUser): Promise<Clou
       }
       return {
         uid,
-        name: String(data.name || displayName),
+        name: existingName || displayName,
         email: String(data.email || email),
         role: isOwnerAdmin ? "admin" : "user",
         plan: data.plan === "pro" || isOwnerAdmin ? "pro" : "free",
@@ -132,6 +133,16 @@ export async function ensureCloudUserProfile(fbUser: FirebaseUser): Promise<Clou
     });
     return profile;
   } catch (error) {
+    if (isOfflineError(error)) {
+      return {
+        uid,
+        name: displayName,
+        email,
+        role: isOwnerAdmin ? "admin" : "user",
+        plan: isOwnerAdmin ? "pro" : "free",
+        game_studio_unlocked: false,
+      };
+    }
     handleFirestoreError(error, OperationType.WRITE, userPath);
   }
 }
@@ -141,17 +152,47 @@ const activeSyncPromises = new Map<string, Promise<void>>();
 const queuedSyncSnapshots = new Map<string, WorkspaceSnapshot>();
 const tombstonedConvDocs = new Map<string, Set<string>>();
 
-function markConversationTombstoned(uid: string, convDocId: string): void {
-  let set = tombstonedConvDocs.get(uid);
-  if (!set) {
-    set = new Set<string>();
-    tombstonedConvDocs.set(uid, set);
+const FB_TOMBSTONE_KEY_PREFIX = "oten_deleted_conv_tombstones_fb_";
+
+function readPersistentFbTombstones(uid: string): Set<string> {
+  const mem = tombstonedConvDocs.get(uid);
+  const combined = new Set<string>(mem || []);
+  if (typeof window !== "undefined" && uid) {
+    try {
+      const raw = window.localStorage.getItem(`${FB_TOMBSTONE_KEY_PREFIX}${uid}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (typeof item === "string" && item) combined.add(item);
+          }
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
   }
+  return combined;
+}
+
+function markConversationTombstoned(uid: string, convDocId: string): void {
+  const set = readPersistentFbTombstones(uid);
   set.add(convDocId);
+  tombstonedConvDocs.set(uid, set);
+  if (typeof window !== "undefined" && uid) {
+    try {
+      window.localStorage.setItem(
+        `${FB_TOMBSTONE_KEY_PREFIX}${uid}`,
+        JSON.stringify(Array.from(set).slice(-500))
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }
 }
 
 function isConversationTombstoned(uid: string, convDocId: string): boolean {
-  return Boolean(tombstonedConvDocs.get(uid)?.has(convDocId));
+  return readPersistentFbTombstones(uid).has(convDocId);
 }
 
 function clearSignaturesForPrefix(prefix: string): void {
@@ -235,7 +276,7 @@ export async function deleteAllCloudConversations(uid: string): Promise<void> {
   queuedSyncSnapshots.delete(uid);
   await activeSyncPromises.get(uid)?.catch(() => {});
   try {
-    for (let pass = 0; pass < 5; pass++) {
+    for (let pass = 0; pass < 20; pass++) {
       const cq = query(collection(db, "users", uid, "conversations"), limit(100));
       const cSnaps = await getDocs(cq);
       if (cSnaps.empty) break;
@@ -517,6 +558,7 @@ export async function loadCloudWorkspaceSnapshot(uid: string): Promise<Workspace
     const q = query(collection(db, "users", uid, "conversations"), orderBy("updatedAt", "desc"), limit(30));
     convDocs = await getDocs(q);
   } catch (error) {
+    if (isOfflineError(error)) return null;
     handleFirestoreError(error, OperationType.LIST, convPath);
   }
 
@@ -525,6 +567,7 @@ export async function loadCloudWorkspaceSnapshot(uid: string): Promise<Workspace
   let syntheticMsgId = 1;
 
   for (const d of convDocs.docs) {
+    if (isConversationTombstoned(uid, d.id)) continue;
     const numericId = Number(d.id.replace(/^conv_/, "")) || conversations.length + 1;
     const data = d.data() as { title?: string };
     const nowIso = new Date().toISOString();
@@ -554,6 +597,7 @@ export async function loadCloudWorkspaceSnapshot(uid: string): Promise<Workspace
         });
       }
     } catch (error) {
+      if (isOfflineError(error)) return null;
       handleFirestoreError(error, OperationType.LIST, msgPath);
     }
   }
@@ -583,6 +627,7 @@ export async function loadCloudWorkspaceSnapshot(uid: string): Promise<Workspace
       });
     }
   } catch (error) {
+    if (isOfflineError(error)) return null;
     handleFirestoreError(error, OperationType.LIST, gamesPath);
   }
 
@@ -605,7 +650,9 @@ export async function loadCloudWorkspaceSnapshot(uid: string): Promise<Workspace
       };
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, settingsPath);
+    if (!isOfflineError(error)) {
+      handleFirestoreError(error, OperationType.GET, settingsPath);
+    }
   }
 
   if (conversations.length === 0 && messages.length === 0 && games.length === 0) {
@@ -637,6 +684,7 @@ export async function syncCloudUserEntitlement(
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
+    if (isOfflineError(error)) return;
     handleFirestoreError(error, OperationType.UPDATE, userPath);
   }
 }
@@ -668,6 +716,7 @@ export async function saveCloudAdminPortalAuth(adminName: string, passwordHash: 
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
+    if (isOfflineError(error)) return;
     handleFirestoreError(error, OperationType.WRITE, docPath);
   }
 }
@@ -822,6 +871,7 @@ export async function loadCloudUserConversations(targetUid: string): Promise<Clo
       };
     });
   } catch (error) {
+    if (isOfflineError(error)) return [];
     handleFirestoreError(error, OperationType.LIST, convPath);
   }
 }
@@ -860,6 +910,7 @@ export async function loadCloudConversationMessages(
       };
     });
   } catch (error) {
+    if (isOfflineError(error)) return [];
     handleFirestoreError(error, OperationType.LIST, msgPath);
   }
 }
