@@ -8,7 +8,7 @@ import {
   Unlink,
   X,
 } from "lucide-react";
-import { api } from "../api/client";
+import { api, getExpectedBackendOrigin } from "../api/client";
 import {
   clearWorkspaceToken,
   connectGoogleWorkspace,
@@ -60,7 +60,7 @@ function isSafeExternalUrl(raw?: string | null): boolean {
   }
 }
 
-function GmailIcon({ className = "w-5 h-5" }: { className?: string }) {
+export function GmailIcon({ className = "w-5 h-5" }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" aria-hidden="true">
       <path fill="#4285F4" d="M2 6.75V18a1.5 1.5 0 0 0 1.5 1.5h2.75v-8.1L2 8.2V6.75z" />
@@ -72,7 +72,7 @@ function GmailIcon({ className = "w-5 h-5" }: { className?: string }) {
   );
 }
 
-function GoogleDriveIcon({ className = "w-5 h-5" }: { className?: string }) {
+export function GoogleDriveIcon({ className = "w-5 h-5" }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" aria-hidden="true">
       <path fill="#0066DA" d="M4.55 19.5 1.8 14.75l5.4-9.35 2.75 4.75-5.4 9.35z" />
@@ -86,7 +86,7 @@ function GoogleDriveIcon({ className = "w-5 h-5" }: { className?: string }) {
   );
 }
 
-function GitHubIcon({ className = "w-5 h-5" }: { className?: string }) {
+export function GitHubIcon({ className = "w-5 h-5" }: { className?: string }) {
   return (
     <svg className={`${className} text-[var(--j-text)]`} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
       <path
@@ -98,7 +98,7 @@ function GitHubIcon({ className = "w-5 h-5" }: { className?: string }) {
   );
 }
 
-function CanvaIcon({ className = "w-5 h-5" }: { className?: string }) {
+export function CanvaIcon({ className = "w-5 h-5" }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" aria-hidden="true">
       <defs>
@@ -117,7 +117,7 @@ function CanvaIcon({ className = "w-5 h-5" }: { className?: string }) {
   );
 }
 
-function SpotifyIcon({ className = "w-5 h-5" }: { className?: string }) {
+export function SpotifyIcon({ className = "w-5 h-5" }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" aria-hidden="true">
       <circle cx="12" cy="12" r="10.2" fill="#1DB954" />
@@ -230,7 +230,10 @@ export function PluginsSection() {
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
-      if (event.origin !== window.location.origin) return;
+      const trustedOrigins = new Set<string>([window.location.origin]);
+      const backendOrigin = getExpectedBackendOrigin();
+      if (backendOrigin) trustedOrigins.add(backendOrigin);
+      if (!trustedOrigins.has(event.origin)) return;
       if (!popupRef.current || event.source !== popupRef.current) return;
       if (event.data?.type === "PLUGIN_OAUTH_SUCCESS") {
         stopPolling();

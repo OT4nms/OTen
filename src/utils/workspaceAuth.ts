@@ -53,6 +53,25 @@ export function clearWorkspaceToken(): void {
   notify();
 }
 
+export async function disconnectGoogleWorkspace(): Promise<{ revokedRemotely: boolean }> {
+  const token = cachedWorkspaceToken;
+  let revokedRemotely = false;
+  if (token) {
+    try {
+      const resp = await fetch("https://oauth2.googleapis.com/revoke", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ token }),
+      });
+      revokedRemotely = resp.ok;
+    } catch {
+      revokedRemotely = false;
+    }
+  }
+  clearWorkspaceToken();
+  return { revokedRemotely };
+}
+
 export async function connectGoogleWorkspace(): Promise<{ accessToken: string; email: string | null }> {
   const provider = new GoogleAuthProvider();
   for (const scope of WORKSPACE_SCOPES) {

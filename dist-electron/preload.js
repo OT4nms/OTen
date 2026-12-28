@@ -23,6 +23,9 @@ const CHANNELS = {
     UPDATER_INSTALL: "oten:updater:install",
     UPDATER_STATE: "oten:updater:state",
     MENU_ACTION: "oten:menu:action",
+    PROJECT_OPEN_FOLDER: "oten:project:open-folder",
+    PROJECT_REVEAL_FOLDER: "oten:project:reveal-folder",
+    PROJECT_SAVE_EXPORT_ZIP: "oten:project:save-export-zip",
 };
 function subscribe(channel, listener) {
     const handler = (_event, payload) => listener(payload);
@@ -53,5 +56,8 @@ const api = {
     getUpdateState: () => electron_1.ipcRenderer.invoke(CHANNELS.UPDATER_STATE),
     onUpdateState: (cb) => subscribe(CHANNELS.UPDATER_STATE, cb),
     onMenuAction: (cb) => subscribe(CHANNELS.MENU_ACTION, cb),
+    openProjectFolder: () => electron_1.ipcRenderer.invoke(CHANNELS.PROJECT_OPEN_FOLDER),
+    revealProjectFolder: (localPath) => electron_1.ipcRenderer.invoke(CHANNELS.PROJECT_REVEAL_FOLDER, localPath),
+    saveExportZip: (payload) => electron_1.ipcRenderer.invoke(CHANNELS.PROJECT_SAVE_EXPORT_ZIP, payload),
 };
 electron_1.contextBridge.exposeInMainWorld("otenDesktop", api);

@@ -1,0 +1,137 @@
+# Google Cloud Run Service Template (do NOT store real secrets in this file).
+# Architecture:
+#   - Relational Database: Cloud SQL for PostgreSQL (via Auth Proxy Unix socket /cloudsql/...)
+#   - Google Cloud Storage (GCS FUSE): STRICTLY for user uploads (/mnt/uploads) and backups (/mnt/backups).
+#   - NEVER mount SQLite databases (.db / -wal / -shm) on GCS FUSE.
+#
+# Deploy only after:
+#   1. Provisioning Cloud SQL PostgreSQL + migrating SQLite data (see MIGRATION_PLAN.md).
+#   2. Wiring the Cloud SQL PostgreSQL runtime adapter (pg / drizzle-orm) into server.ts.
+#   3. Replacing <PROJECT_ID>, <REGION>, <INSTANCE_NAME>, <YOUR_*_BUCKET>, <YOUR_CLOUD_RUN_URL>, <YOUR_CLOUDFLARE_PAGES_URL>.
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: oten-backend
+  annotations:
+    run.googleapis.com/ingress: all
+    run.googleapis.com/launch-stage: GA
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "0"
+        autoscaling.knative.dev/maxScale: "10"
+        run.googleapis.com/execution-environment: gen2
+        run.googleapis.com/cpu-throttling: "false"
+        run.googleapis.com/cloudsql-instances: "<PROJECT_ID>:<REGION>:<INSTANCE_NAME>"
+    spec:
+      containerConcurrency: 80
+      timeoutSeconds: 300
+      containers:
+        - image: <REGION>-docker.pkg.dev/<PROJECT_ID>/oten/oten-backend:latest
+          ports:
+            - name: http1
+              containerPort: 8080
+          resources:
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+          env:
+            - name: NODE_ENV
+              value: "production"
+            # Scratch local disk only for sandboxed OTEX command workspaces (never SQLite on GCS FUSE)
+            - name: OTEN_DATA_DIR
+              value: "/tmp/oten_scratch"
+            # GCS FUSE object storage mounts (ONLY uploaded files and backup archives)
+            - name: OTEN_UPLOADS_DIR
+              value: "/mnt/uploads"
+            - name: OTEN_BACKUPS_DIR
+              value: "/mnt/backups"
+            # Cloud SQL PostgreSQL structured connection parameters
+            - name: SQL_HOST
+              value: "/cloudsql/<PROJECT_ID>:<REGION>:<INSTANCE_NAME>"
+            - name: SQL_DB_NAME
+              value: "oten_production"
+            - name: SQL_USER
+              valueFrom:
+                secretKeyRef:
+                  name: SQL_USER
+                  key: latest
+            - name: SQL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: SQL_PASSWORD
+                  key: latest
+            - name: APP_URL
+              value: "https://<YOUR_CLOUD_RUN_URL>"
+            - name: FRONTEND_URL
+              value: "https://<YOUR_CLOUDFLARE_PAGES_URL>"
+            - name: OTEN_ALLOWED_ORIGINS
+              value: "https://<YOUR_CLOUDFLARE_PAGES_URL>,app://oten"
+            - name: OTEN_DAILY_LIMIT
+              value: "30"
+            - name: PAYPAL_ENV
+              value: "live"
+            - name: OTEN_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: OTEN_API_KEY
+                  key: latest
+            # Uncomment after adding optional Secret Manager entries:
+            # - name: SMTP_HOST
+            #   value: "smtp-relay.brevo.com"
+            # - name: SMTP_PORT
+            #   value: "587"
+            # - name: SMTP_USER
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: SMTP_USER
+            #       key: latest
+            # - name: SMTP_PASS
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: SMTP_PASS
+            #       key: latest
+            # - name: GITHUB_CLIENT_ID
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: GITHUB_CLIENT_ID
+            #       key: latest
+            # - name: GITHUB_CLIENT_SECRET
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: GITHUB_CLIENT_SECRET
+            #       key: latest
+          volumeMounts:
+            - name: oten-uploads
+              mountPath: /mnt/uploads
+            - name: oten-backups
+              mountPath: /mnt/backups
+          startupProbe:
+            httpGet:
+              path: /api/health
+              port: 8080
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 8080
+            periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 3
+      volumes:
+        - name: oten-uploads
+          csi:
+            driver: gcsfuse.run.googleapis.com
+            readOnly: false
+            volumeAttributes:
+              bucketName: "<YOUR_GCS_UPLOADS_BUCKET>"
+        - name: oten-backups
+          csi:
+            driver: gcsfuse.run.googleapis.com
+            readOnly: false
+            volumeAttributes:
+              bucketName: "<YOUR_GCS_BACKUPS_BUCKET>"

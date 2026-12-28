@@ -1,11 +1,41 @@
 import { useEffect, useMemo, useState } from "react";
-import { Monitor, RefreshCw, Smartphone, Tablet, Terminal, Trash2 } from "lucide-react";
+import { Download, Maximize2, Minimize2, Monitor, RefreshCw, Smartphone, Tablet, Terminal, Trash2 } from "lucide-react";
 import type { OtexProjectFile } from "../../types";
 
 interface LivePreviewPaneProps {
   files: OtexProjectFile[];
   entryPath?: string | null;
+  onQuickUpgrade?: (prompt: string) => void;
+  onExportZip?: () => void;
+  disabledActions?: boolean;
 }
+
+const QUICK_UPGRADES = [
+  {
+    label: "+ Motion",
+    prompt: "Add smooth high-craft CSS & JS motion effects: scroll-reveal sections (IntersectionObserver), parallax hero depth, hover card lift, scroll progress bar, animated counters, and sticky header scroll shrink. Keep prefers-reduced-motion support.",
+  },
+  {
+    label: "+ Real Photos",
+    prompt: "Swap placeholder visuals with real verified high-resolution photography across the hero, services, and showcase sections with clean object-fit cover framing, alt text, referrerpolicy='no-referrer', and graceful fallback gradients.",
+  },
+  {
+    label: "+ Dark Mode",
+    prompt: "Add a working Light / Dark theme toggle button in the site using CSS custom properties persisted in localStorage with crisp WCAG AA contrast in both themes.",
+  },
+  {
+    label: "+ Multi-Lang",
+    prompt: "Add a working EN / FR / AR language switcher that translates the main headings, navigation, and CTAs and smoothly switches dir='rtl' for Arabic.",
+  },
+  {
+    label: "+ Booking Form",
+    prompt: "Add a working interactive booking / contact modal form with validation, inline error states, toast confirmation, and localStorage submission history.",
+  },
+  {
+    label: "+ Filters",
+    prompt: "Add working live search and category filter tabs with smooth animated transitions and an empty state for the main services/items section.",
+  },
+];
 
 interface ConsoleEntry {
   level: "log" | "warn" | "error";
@@ -71,10 +101,17 @@ function inlineWebBundle(files: OtexProjectFile[], entryPath: string): string {
   return html;
 }
 
-export function LivePreviewPane({ files, entryPath }: LivePreviewPaneProps) {
+export function LivePreviewPane({
+  files,
+  entryPath,
+  onQuickUpgrade,
+  onExportZip,
+  disabledActions = false,
+}: LivePreviewPaneProps) {
   const [viewport, setViewport] = useState<"desktop" | "tablet" | "mobile">("desktop");
   const [reloadKey, setReloadKey] = useState(0);
   const [showConsole, setShowConsole] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
   const [logs, setLogs] = useState<ConsoleEntry[]>([]);
 
   const htmlFile = useMemo(
@@ -122,14 +159,30 @@ export function LivePreviewPane({ files, entryPath }: LivePreviewPaneProps) {
   }
 
   const widthClass = viewport === "desktop" ? "w-full" : viewport === "tablet" ? "w-[768px] max-w-full" : "w-[390px] max-w-full";
+  const viewportLabel = viewport === "desktop" ? "100%" : viewport === "tablet" ? "768px" : "390px";
+  const errorCount = logs.filter((l) => l.level === "error").length;
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col bg-[var(--j-bg)]">
+    <div
+      className={
+        fullscreen
+          ? "fixed inset-0 z-[90] flex flex-col bg-[var(--j-bg)]"
+          : "flex-1 min-h-0 flex flex-col bg-[var(--j-bg)]"
+      }
+    >
       <div className="shrink-0 h-10 px-3 border-b border-[var(--j-border)] bg-[var(--j-bg-sub)] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0 text-xs text-[var(--j-text-dim)]">
           <span className="font-mono truncate">{htmlFile.path}</span>
           <span aria-hidden="true">·</span>
-          <span className="text-[11px] whitespace-nowrap">Sandboxed Live Preview</span>
+          <span className="text-[11px] tabular-nums whitespace-nowrap">{viewportLabel}</span>
+          {errorCount > 0 && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="text-[11px] text-red-500 font-medium tabular-nums whitespace-nowrap">
+                {errorCount} error{errorCount > 1 ? "s" : ""}
+              </span>
+            </>
+          )}
         </div>
         <div className="flex items-center gap-1 shrink-0">
           <button
@@ -170,25 +223,63 @@ export function LivePreviewPane({ files, entryPath }: LivePreviewPaneProps) {
               setReloadKey((k) => k + 1);
             }}
             title="Reload preview"
-            className="h-7 px-2 rounded-md border border-[var(--j-border)] bg-[var(--j-surface)] hover:bg-[var(--j-surface-hover)] text-[11px] text-[var(--j-text)] inline-flex items-center gap-1 cursor-pointer"
+            className="h-7 px-2 rounded-md border border-[var(--j-border)] bg-[var(--j-surface)] hover:bg-[var(--j-surface-hover)] text-[11px] text-[var(--j-text)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
           >
             <RefreshCw className="w-3 h-3" />
-            <span>Reload</span>
+            <span className="hidden sm:inline">Reload</span>
           </button>
           <button
             type="button"
             onClick={() => setShowConsole((v) => !v)}
-            className={`h-7 px-2 rounded-md border text-[11px] inline-flex items-center gap-1 cursor-pointer ${
+            className={`h-7 px-2 rounded-md border text-[11px] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
               showConsole
                 ? "border-[var(--j-border-strong)] bg-[var(--j-surface-active)] text-[var(--j-text)]"
                 : "border-[var(--j-border)] bg-[var(--j-surface)] text-[var(--j-text-dim)]"
             }`}
           >
             <Terminal className="w-3 h-3" />
-            <span className="tabular-nums">Console ({logs.length})</span>
+            <span className="tabular-nums hidden sm:inline">Console ({logs.length})</span>
+          </button>
+          {onExportZip && (
+            <button
+              type="button"
+              onClick={onExportZip}
+              title="Export project ZIP"
+              className="h-7 px-2 rounded-md border border-[var(--j-border)] bg-[var(--j-surface)] hover:bg-[var(--j-surface-hover)] text-[11px] text-[var(--j-text)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3 h-3" />
+              <span className="hidden md:inline">ZIP</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setFullscreen((v) => !v)}
+            title={fullscreen ? "Exit fullscreen" : "Fullscreen preview"}
+            className="w-7 h-7 rounded-md border border-[var(--j-border)] bg-[var(--j-surface)] hover:bg-[var(--j-surface-hover)] text-[var(--j-text-dim)] hover:text-[var(--j-text)] flex items-center justify-center cursor-pointer"
+          >
+            {fullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
           </button>
         </div>
       </div>
+
+      {onQuickUpgrade && !fullscreen && (
+        <div className="shrink-0 px-3 py-1.5 border-b border-[var(--j-border)] bg-[var(--j-bg)] flex items-center gap-1.5 overflow-x-auto">
+          <span className="text-[10px] font-medium text-[var(--j-text-faint)] whitespace-nowrap me-1">
+            Quick Enhance:
+          </span>
+          {QUICK_UPGRADES.map((u) => (
+            <button
+              key={u.label}
+              type="button"
+              disabled={disabledActions}
+              onClick={() => onQuickUpgrade(u.prompt)}
+              className="h-6 px-2.5 rounded-md border border-[var(--j-border)] bg-[var(--j-bg-sub)] hover:bg-[var(--j-surface-hover)] text-[11px] text-[var(--j-text-dim)] hover:text-[var(--j-text)] disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {u.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       <div className="flex-1 min-h-0 overflow-auto bg-neutral-200/60 dark:bg-neutral-950/70 flex justify-center p-2">
         <iframe

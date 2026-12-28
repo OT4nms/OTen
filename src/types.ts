@@ -1,4 +1,4 @@
-export type NavTab = "chat" | "otex" | "plans" | "plugins" | "settings";
+export type NavTab = "chat" | "otex" | "plans" | "plugins" | "profile" | "settings";
 
 export type LanguageMode = "auto" | "arabic" | "english" | "spanish" | "russian";
 
@@ -162,6 +162,36 @@ export interface AuthUser {
   game_studio_unlocked?: boolean;
   otex_code_unlocked?: boolean;
   created_at: string;
+}
+
+export interface UserProfile {
+  id: number;
+  username: string;
+  email: string;
+  role: "user" | "admin";
+  plan: UserPlan;
+  otex_code_unlocked: boolean;
+  game_studio_unlocked: boolean;
+  auth_provider: string;
+  has_firebase_auth: boolean;
+  created_at: string;
+  firebase_created_at: string | null;
+}
+
+export interface ConnectedAppSummary {
+  provider: "github" | "canva" | "spotify";
+  name: string;
+  configured: boolean;
+  connected: boolean;
+  account_label: string | null;
+  scope: string | null;
+  updated_at: string | null;
+  revocation_supported: boolean;
+}
+
+export interface ProfileResponse {
+  profile: UserProfile;
+  connected_apps: ConnectedAppSummary[];
 }
 
 export type PricingCurrency = "USD" | "EUR" | "MAD";
@@ -627,11 +657,21 @@ export interface OtexExportPreview {
   hasGitignore: boolean;
 }
 
+export interface OtexWorkspaceAction {
+  id: string;
+  type: "delete_project" | "choose_delete_or_clear" | "clear_chat";
+  project_id: number | null;
+  project_name: string;
+  file_count: number;
+  status: "pending" | "completed_deleted_project" | "completed_cleared_files" | "completed_cleared_chat" | "cancelled";
+}
+
 export interface OtexChatMessageMeta {
   action_type?: "chat" | "create_project" | "update_files" | "audit";
   intelligence_mode?: OtexIntelligenceMode;
   model_used?: string;
   fallback_from?: string;
+  build_run_id?: number;
   loaded_skills?: OtexLoadedSkillInfo[];
   plan?: string[];
   steps?: OtexAgentStep[];
@@ -643,6 +683,7 @@ export interface OtexChatMessageMeta {
   created_project?: OtexProject;
   updated_files?: OtexFilePatch[];
   audit?: OtexAuditReport;
+  workspace_action?: OtexWorkspaceAction;
   error?: boolean;
 }
 
@@ -673,6 +714,61 @@ export interface OtexChatResponse {
   created_project?: OtexProject | null;
   created_files?: OtexProjectFile[];
   updated_project_files?: OtexProjectFile[] | null;
+  build_run_id?: number;
+}
+
+export interface OtexMediaImage {
+  id: string;
+  url: string;
+  thumbnail_url: string;
+  alt: string;
+  width: number;
+  height: number;
+  source: string;
+  photographer?: string;
+  license?: string;
+  query: string;
+  orientation: "landscape" | "portrait" | "square";
+}
+
+export type OtexVisualStyle =
+  | "auto"
+  | "editorial"
+  | "luxury-dark"
+  | "bento-saas"
+  | "minimal-light"
+  | "bold-glass"
+  | "warm-craft";
+
+export type OtexMotionLevel = "off" | "subtle" | "kinetic" | "cinematic";
+
+export type OtexAccentPreset =
+  | "auto"
+  | "emerald"
+  | "sapphire"
+  | "teal"
+  | "amber"
+  | "crimson"
+  | "monochrome";
+
+export type OtexFontPreset =
+  | "auto"
+  | "editorial-serif"
+  | "modern-geometric"
+  | "luxury-classic"
+  | "bold-display";
+
+export interface OtexDesignOptions {
+  style: OtexVisualStyle;
+  motion: OtexMotionLevel;
+  accent: OtexAccentPreset;
+  fonts: OtexFontPreset;
+  include_images: boolean;
+  dark_mode_toggle: boolean;
+  multilingual: boolean;
+  interactive_forms: boolean;
+  filters_search: boolean;
+  charts_metrics: boolean;
 }
 
 export interface SeasonDayEntry {
@@ -692,5 +788,141 @@ export interface SeasonStats {
   current_streak: number;
   longest_streak: number;
   days: SeasonDayEntry[];
+}
+
+export type HealthComponentStatus = "healthy" | "degraded" | "unhealthy" | "unconfigured" | "unreachable";
+
+export type ErrorSeverity = "critical" | "error" | "warning";
+export type ErrorSource = "backend" | "frontend" | "ai" | "worker";
+
+export interface ErrorEventRecord {
+  id: number;
+  fingerprint: string;
+  severity: ErrorSeverity;
+  source: ErrorSource;
+  component: string;
+  message: string;
+  stack: string;
+  route: string;
+  method: string;
+  status_code: number | null;
+  last_request_id: string;
+  occurrence_count: number;
+  is_resolved: number;
+  first_seen_at: string;
+  last_seen_at: string;
+  resolved_at: string | null;
+}
+
+export interface ErrorMonitoringSummary {
+  open_count: number;
+  total_events: number;
+  recurring_count: number;
+  critical_open_count: number;
+  last_24h_count: number;
+}
+
+export interface SystemHealthReport {
+  checked_at: string;
+  overall_status: "healthy" | "degraded" | "unhealthy";
+  backend: {
+    status: HealthComponentStatus;
+    uptime_seconds: number;
+    node_version: string;
+    memory_rss_mb: number;
+    heap_used_mb: number;
+    heap_total_mb: number;
+    api_metrics: {
+      total_requests_since_boot: number;
+      total_5xx_since_boot: number;
+      window_sample_size: number;
+      window_errors_5xx: number;
+      window_errors_4xx: number;
+      avg_latency_ms: number;
+      p95_latency_ms: number;
+      last_5xx_at: string | null;
+    };
+  };
+  database: {
+    status: HealthComponentStatus;
+    latency_ms: number;
+    journal_mode: string;
+    db_size_mb: number;
+    counts: {
+      users: number;
+      conversations: number;
+      messages: number;
+      otex_projects: number;
+      otex_files: number;
+      otex_build_runs: number;
+      error_events: number;
+    };
+  };
+  firebase: {
+    status: HealthComponentStatus;
+    configured: boolean;
+    project_id: string | null;
+    database_id: string | null;
+    latency_ms: number | null;
+    detail: string;
+  };
+  ai: {
+    status: HealthComponentStatus;
+    key_configured: boolean;
+    key_source: string;
+    default_model: string;
+    models: Array<{
+      id: string;
+      status: "ready" | "cooldown" | "unconfigured";
+      cooldown_remaining_sec: number;
+      cooldown_reason: string | null;
+    }>;
+    live_probe: {
+      executed: boolean;
+      ok: boolean | null;
+      latency_ms: number | null;
+      model: string | null;
+      error: string | null;
+    };
+    ollama: {
+      base_url: string;
+      reachable: boolean;
+      models_count: number;
+      latency_ms: number | null;
+      detail: string;
+    };
+  };
+  plugins: {
+    providers: Array<{
+      id: string;
+      label: string;
+      configured: boolean;
+      connected_users: number;
+      status: "configured" | "active" | "unconfigured";
+    }>;
+  };
+  workers: {
+    status: HealthComponentStatus;
+    active_terminal_processes: number;
+    sandbox_files: number;
+    sandbox_mb: number;
+    inflight_otex_requests: number;
+    cached_otex_responses: number;
+    active_build_runs: number;
+    failed_resumable_builds: number;
+    background_timers_active: number;
+  };
+  errors: ErrorMonitoringSummary;
+  history: Array<{
+    id: number;
+    checked_at: string;
+    overall_status: string;
+    api_p95_ms: number;
+    db_latency_ms: number;
+    ai_status: string;
+    db_status: string;
+    firebase_status: string;
+    open_errors: number;
+  }>;
 }
 

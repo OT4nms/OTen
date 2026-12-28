@@ -1,7 +1,7 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { sendPasswordResetEmail, signInWithPopup } from "firebase/auth";
 import { ArrowLeft, ArrowRight, Crown, Eye, EyeOff, KeyRound, Lock, Mail, RefreshCw, Snowflake, User, X } from "lucide-react";
-import { api } from "../api/client";
+import { api, getExpectedBackendOrigin, setAuthToken } from "../api/client";
 import { auth, googleProvider } from "../firebase";
 import type { AuthUser, QuotaState } from "../types";
 import { ensureCloudUserProfile } from "../utils/cloudStore";
@@ -68,39 +68,50 @@ export function AuthScreen({
     }
   }, []);
 
-  const finalizeOAuthSession = useCallback(async () => {
-    try {
-      const me = await api.getMe();
-      if (me.user) {
-        onAuthenticated({
-          token: "",
-          user: me.user,
-          plan: me.plan,
-          game_studio_unlocked: me.game_studio_unlocked,
-          daily_limit: me.daily_limit,
-          daily_used: me.daily_used,
-          tokens_used: me.tokens_used,
-          tokens_limit: me.tokens_limit,
-          images_used: me.images_used,
-          images_limit: me.images_limit,
-        });
-        return true;
+  const finalizeOAuthSession = useCallback(
+    async (bearerToken = "") => {
+      try {
+        if (bearerToken) {
+          setAuthToken(bearerToken);
+        }
+        const me = await api.getMe();
+        if (me.user) {
+          onAuthenticated({
+            token: bearerToken,
+            user: me.user,
+            plan: me.plan,
+            game_studio_unlocked: me.game_studio_unlocked,
+            otex_code_unlocked: me.otex_code_unlocked,
+            daily_limit: me.daily_limit,
+            daily_used: me.daily_used,
+            tokens_used: me.tokens_used,
+            tokens_limit: me.tokens_limit,
+            images_used: me.images_used,
+            images_limit: me.images_limit,
+          });
+          return true;
+        }
+        return false;
+      } catch {
+        return false;
       }
-      return false;
-    } catch {
-      return false;
-    }
-  }, [onAuthenticated]);
+    },
+    [onAuthenticated]
+  );
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
-      if (event.origin !== window.location.origin) return;
+      const trustedOrigins = new Set<string>([window.location.origin]);
+      const backendOrigin = getExpectedBackendOrigin();
+      if (backendOrigin) trustedOrigins.add(backendOrigin);
+      if (!trustedOrigins.has(event.origin)) return;
       if (!oauthPopupRef.current || event.source !== oauthPopupRef.current) return;
 
       if (event.data?.type === "OAUTH_AUTH_SUCCESS") {
         stopOAuthPolling();
         oauthPopupRef.current = null;
-        void finalizeOAuthSession().then((ok) => {
+        const incomingToken = typeof event.data?.token === "string" ? event.data.token.trim() : "";
+        void finalizeOAuthSession(incomingToken).then((ok) => {
           setOauthProviderLoading(null);
           if (!ok) {
             setError("Could not complete sign-in session. Please try again.");

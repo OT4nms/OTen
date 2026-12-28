@@ -194,6 +194,35 @@ export function materializeProjectSandbox(
     fs.writeFileSync(dest, f.content, "utf-8");
     keepPaths.add(dest);
   }
+  const pruneDir = (dir: string): boolean => {
+    let hasEntries = false;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = path.resolve(dir, entry.name);
+      if (!fullPath.startsWith(workspaceDir + path.sep)) continue;
+      if (entry.isDirectory()) {
+        // Preserve node_modules / .venv caches if created inside sandbox
+        if (entry.name === "node_modules" || entry.name === ".venv" || entry.name === "__pycache__") {
+          hasEntries = true;
+          continue;
+        }
+        const childHasEntries = pruneDir(fullPath);
+        if (!childHasEntries) {
+          fs.rmdirSync(fullPath);
+        } else {
+          hasEntries = true;
+        }
+      } else if (entry.isFile()) {
+        if (!keepPaths.has(fullPath)) {
+          fs.unlinkSync(fullPath);
+        } else {
+          hasEntries = true;
+        }
+      }
+    }
+    return hasEntries;
+  };
+  pruneDir(workspaceDir);
+
   return workspaceDir;
 }
 
@@ -307,4 +336,51 @@ export function stopSandboxedCommand(runId: number): boolean {
   } catch {
     return false;
   }
+}
+
+export function stopAllSandboxedProcesses(): number {
+  let stopped = 0;
+  for (const [runId] of activeProcesses.entries()) {
+    if (stopSandboxedCommand(runId)) stopped += 1;
+  }
+  return stopped;
+}
+
+export function getActiveProcessCount(): number {
+  return activeProcesses.size;
+}
+
+export function getSandboxDiskStats(dataDir: string): { fileCount: number; totalBytes: number } {
+  const sandboxesRoot = path.resolve(dataDir, "otex_sandboxes");
+  if (!fs.existsSync(sandboxesRoot)) {
+    return { fileCount: 0, totalBytes: 0 };
+  }
+  let fileCount = 0;
+  let totalBytes = 0;
+  const walk = (dir: string, depth: number) => {
+    if (depth > 8) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name === "node_modules" || entry.name === ".venv") continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full, depth + 1);
+      } else if (entry.isFile()) {
+        try {
+          const st = fs.statSync(full);
+          fileCount += 1;
+          totalBytes += st.size;
+        } catch {
+          // ignore
+        }
+      }
+    }
+  };
+  walk(sandboxesRoot, 0);
+  return { fileCount, totalBytes };
 }

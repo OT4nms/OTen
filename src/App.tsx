@@ -15,6 +15,7 @@ import {
   Snowflake,
   Sun,
   TerminalSquare,
+  User as UserIcon,
   X,
 } from "lucide-react";
 import { api, setApiBaseUrl, setAuthToken, setUnauthorizedHandler } from "./api/client";
@@ -27,6 +28,7 @@ import { OfflineIndicator } from "./components/OfflineIndicator";
 import { OtexCodePanel } from "./components/OtexCodePanel";
 import { PluginsSection } from "./components/PluginsSection";
 import { PricingPanel } from "./components/PricingPanel";
+import { ProfileSection } from "./components/ProfileSection";
 import { PublicWebsite } from "./components/PublicWebsite";
 import { PWAInstallButton } from "./components/PWAInstallButton";
 import { SettingsPanel } from "./components/SettingsPanel";
@@ -82,6 +84,7 @@ const NAV_ICONS: Array<{ id: NavTab; icon: typeof MessageSquare }> = [
   { id: "otex", icon: TerminalSquare },
   { id: "plans", icon: Crown },
   { id: "plugins", icon: Plug },
+  { id: "profile", icon: UserIcon },
   { id: "settings", icon: Settings },
 ];
 
@@ -111,15 +114,15 @@ function formatCompactCount(value: number): string {
 }
 
 const DEFAULT_QUOTA: QuotaState = {
-  plan: "free",
+  plan: "pro",
   game_studio_unlocked: false,
-  otex_code_unlocked: false,
+  otex_code_unlocked: true,
   daily_used: 0,
-  daily_limit: 200,
+  daily_limit: 999999,
   tokens_used: 0,
-  tokens_limit: 150000,
+  tokens_limit: 999999999,
   images_used: 0,
-  images_limit: 5,
+  images_limit: 999999,
 };
 
 export default function App() {
@@ -127,6 +130,7 @@ export default function App() {
   const [authChecked, setAuthChecked] = useState(false);
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [firebaseUid, setFirebaseUid] = useState<string | null>(null);
+  const [firebaseCreatedAt, setFirebaseCreatedAt] = useState<string | null>(null);
   const [quota, setQuota] = useState<QuotaState>(DEFAULT_QUOTA);
 
   const initialTab: NavTab =
@@ -409,15 +413,15 @@ export default function App() {
       setCurrentUser(me.user);
     }
     setQuota({
-      plan: me.plan || "free",
+      plan: me.plan || "pro",
       game_studio_unlocked: Boolean(me.game_studio_unlocked ?? me.user?.game_studio_unlocked),
-      otex_code_unlocked: Boolean(me.otex_code_unlocked ?? me.user?.otex_code_unlocked),
-      daily_limit: me.daily_limit ?? 200,
+      otex_code_unlocked: Boolean(me.otex_code_unlocked ?? me.user?.otex_code_unlocked ?? true),
+      daily_limit: me.daily_limit ?? 999999,
       daily_used: me.daily_used ?? 0,
       tokens_used: me.tokens_used ?? 0,
-      tokens_limit: me.tokens_limit ?? 150000,
+      tokens_limit: me.tokens_limit ?? 999999999,
       images_used: me.images_used ?? 0,
-      images_limit: me.images_limit ?? 5,
+      images_limit: me.images_limit ?? 999999,
     });
   }, []);
 
@@ -506,32 +510,37 @@ export default function App() {
           if (fbUser) {
             await ensureCloudUserProfile(fbUser).catch(() => null);
             const idToken = await fbUser.getIdToken();
-            const [session, h] = await Promise.all([api.loginWithFirebaseToken(idToken), api.getHealth()]);
+            const fbCreationTime = fbUser.metadata?.creationTime || null;
+            const [session, h] = await Promise.all([
+              api.loginWithFirebaseToken(idToken, fbCreationTime),
+              api.getHealth(),
+            ]);
             if (!active) return;
             setAuthToken(session.token);
             if (window.otenDesktop && session.token) {
               void window.otenDesktop.saveAuthToken(session.token).catch(() => {});
             }
             setFirebaseUid(fbUser.uid);
+            setFirebaseCreatedAt(fbCreationTime);
             setCurrentUser(session.user);
             if (session.cookie_consent) {
               const eff = getEffectiveCookieConsent(session.cookie_consent.status);
               setCookieConsent({ status: eff, updated_at: session.cookie_consent.updated_at });
             }
             setQuota({
-              plan: session.plan || session.user.plan || "free",
+              plan: session.plan || session.user.plan || "pro",
               game_studio_unlocked: Boolean(
                 session.game_studio_unlocked ?? session.user?.game_studio_unlocked
               ),
               otex_code_unlocked: Boolean(
-                session.otex_code_unlocked ?? session.user?.otex_code_unlocked
+                session.otex_code_unlocked ?? session.user?.otex_code_unlocked ?? true
               ),
-              daily_limit: session.daily_limit ?? 200,
+              daily_limit: session.daily_limit ?? 999999,
               daily_used: session.daily_used ?? 0,
               tokens_used: session.tokens_used ?? 0,
-              tokens_limit: session.tokens_limit ?? 150000,
+              tokens_limit: session.tokens_limit ?? 999999999,
               images_used: session.images_used ?? 0,
-              images_limit: session.images_limit ?? 5,
+              images_limit: session.images_limit ?? 999999,
             });
             setAiOnline(h.ai_online);
             setEmailVerificationConfigured(h.email_verification_configured ?? true);
@@ -555,15 +564,15 @@ export default function App() {
             setCookieConsent({ status: eff, updated_at: me.cookie_consent.updated_at });
           }
           setQuota({
-            plan: me.plan || "free",
+            plan: me.plan || "pro",
             game_studio_unlocked: Boolean(me.game_studio_unlocked ?? me.user?.game_studio_unlocked),
-            otex_code_unlocked: Boolean(me.otex_code_unlocked ?? me.user?.otex_code_unlocked),
-            daily_limit: me.daily_limit ?? 200,
+            otex_code_unlocked: Boolean(me.otex_code_unlocked ?? me.user?.otex_code_unlocked ?? true),
+            daily_limit: me.daily_limit ?? 999999,
             daily_used: me.daily_used ?? 0,
             tokens_used: me.tokens_used ?? 0,
-            tokens_limit: me.tokens_limit ?? 150000,
+            tokens_limit: me.tokens_limit ?? 999999999,
             images_used: me.images_used ?? 0,
-            images_limit: me.images_limit ?? 5,
+            images_limit: me.images_limit ?? 999999,
           });
           setAiOnline(h.ai_online);
           setEmailVerificationConfigured(h.email_verification_configured ?? true);
@@ -747,9 +756,9 @@ export default function App() {
     if (payload.firebaseUid) setFirebaseUid(payload.firebaseUid);
     setCurrentUser(payload.user);
     setQuota({
-      plan: payload.plan || payload.user.plan || "free",
+      plan: payload.plan || payload.user.plan || "pro",
       game_studio_unlocked: Boolean(payload.game_studio_unlocked ?? payload.user.game_studio_unlocked),
-      otex_code_unlocked: Boolean(payload.otex_code_unlocked ?? payload.user.otex_code_unlocked),
+      otex_code_unlocked: Boolean(payload.otex_code_unlocked ?? payload.user.otex_code_unlocked ?? true),
       daily_limit: payload.daily_limit,
       daily_used: payload.daily_used,
       tokens_used: payload.tokens_used,
@@ -771,6 +780,7 @@ export default function App() {
     await signOut(auth).catch(() => {});
     await api.logout().catch(() => {});
     setFirebaseUid(null);
+    setFirebaseCreatedAt(null);
     setAuthToken(null);
     setCurrentUser(null);
     setConversations([]);
@@ -1015,10 +1025,16 @@ export default function App() {
         </a>
 
         <div className={`pt-2 mt-1 border-t border-[var(--j-border)] flex items-center ${sidebarCollapsed ? "justify-center" : "justify-between gap-2 px-1"}`}>
-          <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => handleSelectTab("profile")}
+            title={sidebarCollapsed ? `${currentUser.name} — View Profile` : "View Profile"}
+            className={`flex items-center gap-2 min-w-0 text-start rounded-lg transition-colors hover:bg-[var(--j-surface-hover)] cursor-pointer ${
+              sidebarCollapsed ? "p-1" : "flex-1 px-1.5 py-1 -ms-1"
+            }`}
+          >
             <div
               className="w-7 h-7 rounded-full bg-[var(--j-accent-soft)] text-[var(--j-accent-text)] text-[11px] font-semibold flex items-center justify-center shrink-0"
-              title={currentUser.email}
             >
               {getInitials(currentUser.name)}
             </div>
@@ -1028,7 +1044,7 @@ export default function App() {
                 <div className="text-[11px] text-[var(--j-text-faint)] truncate">{currentUser.email}</div>
               </div>
             )}
-          </div>
+          </button>
 
           {!sidebarCollapsed && (
             <button
@@ -1185,7 +1201,7 @@ export default function App() {
               onRefreshDocuments={refreshDocuments}
               defaultLanguage={settings.default_language}
               defaultTts={settings.tts_enabled}
-              activeModel={isOwnerAdmin ? settings.ai_model : settings.ai_model === "oten-pro" ? "oten-fast" : settings.ai_model}
+              activeModel={settings.ai_model}
               isOwner={isOwnerAdmin}
               thinkingLevel={settings.thinking_level || "auto"}
               onSettingsUpdated={refreshHealthAndSettings}
@@ -1222,6 +1238,23 @@ export default function App() {
                 <PluginsSection />
               </div>
             </div>
+          )}
+
+          {activeTab === "profile" && (
+            <ProfileSection
+              fallbackUser={{
+                name: currentUser.name,
+                email: currentUser.email,
+                plan: quota.plan,
+                created_at: currentUser.created_at,
+              }}
+              firebaseUid={firebaseUid}
+              firebaseCreatedAt={firebaseCreatedAt}
+              onProfileUpdated={(updatedName) => {
+                setCurrentUser((prev) => (prev ? { ...prev, name: updatedName } : prev));
+              }}
+              onOpenPlugins={() => handleSelectTab("plugins")}
+            />
           )}
 
           {activeTab === "settings" && (

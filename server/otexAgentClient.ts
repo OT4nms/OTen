@@ -1,6 +1,58 @@
-import type { GoogleGenAI } from "@google/genai";
+import { ThinkingLevel, type GoogleGenAI } from "@google/genai";
 
 export type OtexThinkingLevel = "minimal" | "low" | "medium" | "high";
+
+export function resolveUpstreamOtexModel(model: string): string {
+  const clean = String(model || "").trim().toLowerCase();
+  if (!clean || clean === "auto" || clean === "oten-fast") return "gemini-helium";
+  if (clean === "oten-code" || clean === "oten-pro") return "gemini-4-neon";
+  if (clean === "oten-ultra") return "gemini-4-carbon";
+  if (clean === "gemini-helium" || clean === "gemini-4-neon" || clean === "gemini-4-carbon") return clean;
+  return "gemini-helium";
+}
+
+export function toPublicOtenModelId(model: string): string {
+  const clean = String(model || "").trim().toLowerCase();
+  if (!clean || clean === "auto") return "auto";
+  if (clean === "oten-fast" || clean === "oten-code" || clean === "oten-pro" || clean === "oten-ultra") {
+    return clean;
+  }
+  if (clean === "gemini-3.5-flash-lite" || clean === "gemini-3.1-flash-lite") {
+    return "oten-fast";
+  }
+  if (clean === "gemini-helium" || clean === "gemini-4-hydrogen") return "oten-pro";
+  if (clean === "gemini-4-neon") return "oten-code";
+  if (clean === "gemini-4-carbon") return "oten-ultra";
+  if (clean.includes("gemini")) return "oten-pro";
+  return clean;
+}
+
+export function formatOtenModelName(model: string): string {
+  const pub = toPublicOtenModelId(model);
+  switch (pub) {
+    case "auto":
+      return "Auto";
+    case "oten-fast":
+      return "OTen Fast";
+    case "oten-code":
+      return "OTen Code";
+    case "oten-pro":
+      return "OTen Pro";
+    case "oten-ultra":
+      return "OTen Ultra";
+    default:
+      return pub;
+  }
+}
+
+export function sanitizeOtenModelText(text: string): string {
+  return String(text || "")
+    .replace(/\bgemini-4-carbon\b/gi, "OTen Ultra")
+    .replace(/\bgemini-4-neon\b/gi, "OTen Code")
+    .replace(/\bgemini-4-hydrogen\b/gi, "OTen Pro")
+    .replace(/\bgemini-(?:helium|3\.5-flash-lite|3\.1-flash-lite)\b/gi, "OTen Fast")
+    .replace(/\bGemini\b/gi, "OTen AI");
+}
 
 export type OtexAiErrorKind =
   | "aborted"
@@ -400,7 +452,8 @@ export function httpStatusForOtexErrorKind(kind: OtexAiErrorKind): number {
 
 export function formatOtexFriendlyError(err: unknown, ctx?: { mode?: string; model?: string }): string {
   const c = classifyOtexAiError(err, { model: ctx?.model });
-  const modelLabel = c.model ? ` (${c.model})` : ctx?.model ? ` (${ctx.model})` : "";
+  const rawModel = c.model || ctx?.model || "";
+  const modelLabel = rawModel ? ` (${formatOtenModelName(rawModel)})` : "";
   const modeHint = ctx?.mode && (ctx.mode === "ultra" || ctx.mode === "high")
     ? " Try switching from " + ctx.mode.toUpperCase() + " to Medium or Low mode for a faster response, or click Retry."
     : " Please click Retry or send a shorter prompt.";
@@ -413,7 +466,7 @@ export function formatOtexFriendlyError(err: unknown, ctx?: { mode?: string; mod
     case "stall":
       return `The AI stream stopped responding${modelLabel} and was reset safely.${modeHint}`;
     case "quota_zero":
-      return `The requested model${modelLabel} has no available quota on the current API tier. Try Auto or Medium/Low mode to use Gemini Helium.`;
+      return `The requested model${modelLabel} has no available quota on the current API tier. Try Auto or Medium/Low mode to use OTen Fast.`;
     case "rate_limit":
       return `AI rate limit reached (429)${modelLabel}. Wait a few seconds and click Retry.`;
     case "overloaded":
@@ -466,13 +519,31 @@ export function stripMarkdownCodeFence(raw: string): string {
 export function extractJsonFromText(raw: string): string {
   const stripped = stripMarkdownCodeFence(raw);
   if (!stripped) throw new Error("Empty response from OTEX Code engine.");
-  if (stripped.startsWith("{") || stripped.startsWith("[")) return stripped;
-  const firstBrace = stripped.indexOf("{");
-  const lastBrace = stripped.lastIndexOf("}");
-  if (firstBrace >= 0 && lastBrace > firstBrace) {
-    return stripped.slice(firstBrace, lastBrace + 1).trim();
+  let candidate = stripped;
+  if (!candidate.startsWith("{") && !candidate.startsWith("[")) {
+    const firstBrace = candidate.indexOf("{");
+    const lastBrace = candidate.lastIndexOf("}");
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      candidate = candidate.slice(firstBrace, lastBrace + 1).trim();
+    }
   }
-  return stripped;
+  // Remove harmless trailing commas before } or ] that occasionally appear in streamed JSON
+  return candidate.replace(/,\s*([}\]])/g, "$1");
+}
+
+export function stripSingleFileCodeFence(raw: string): string {
+  const text = String(raw || "").trim();
+  if (!text) return "";
+  const exactFence = text.match(/^```[a-zA-Z0-9_+-]*[ \t]*\r?\n([\s\S]*?)\r?\n?```$/);
+  if (exactFence) return exactFence[1].trim();
+  if (text.startsWith("```")) {
+    const firstNewline = text.indexOf("\n");
+    const withoutStart = firstNewline >= 0 ? text.slice(firstNewline + 1) : text.slice(3);
+    const lastFence = withoutStart.lastIndexOf("```");
+    if (lastFence >= 0) return withoutStart.slice(0, lastFence).trim();
+    return withoutStart.trim();
+  }
+  return text;
 }
 
 // Short-term model cooldown cache so permanent zero-quota models (e.g. Free Tier limit: 0)
@@ -485,13 +556,17 @@ export function markModelCooldown(model: string, durationMs: number, reason: str
 }
 
 export function getModelCooldown(model: string): { until: number; reason: string } | null {
-  const entry = modelCooldownUntil.get(model);
-  if (!entry) return null;
-  if (Date.now() >= entry.until) {
-    modelCooldownUntil.delete(model);
-    return null;
+  const keys = Array.from(new Set([model, toPublicOtenModelId(model), resolveUpstreamOtexModel(model)]));
+  for (const k of keys) {
+    const entry = modelCooldownUntil.get(k);
+    if (!entry) continue;
+    if (Date.now() >= entry.until) {
+      modelCooldownUntil.delete(k);
+      continue;
+    }
+    return entry;
   }
-  return entry;
+  return null;
 }
 
 export function clearModelCooldowns() {
@@ -557,6 +632,17 @@ export class OtexRequestDeduper<T = unknown> {
   release(userId: number, requestId: string) {
     this.entries.delete(this.makeKey(userId, requestId));
   }
+
+  getStats(): { inflight: number; cached: number; total: number } {
+    this.prune();
+    let inflight = 0;
+    let cached = 0;
+    for (const v of this.entries.values()) {
+      if (v.status === "in_flight") inflight += 1;
+      else if (v.status === "done") cached += 1;
+    }
+    return { inflight, cached, total: this.entries.size };
+  }
 }
 
 export function sanitizeRequestId(raw: unknown): string | null {
@@ -601,6 +687,7 @@ export async function consumeInteractionStream(
     attemptAbortController: AbortController;
     callerSignal?: AbortSignal;
     onTimeoutFlag: (flag: "stall" | "deadline") => void;
+    onTextDelta?: (delta: string) => void;
   }
 ): Promise<StreamCollectResult> {
   let text = "";
@@ -647,6 +734,7 @@ export async function consumeInteractionStream(
 
       if ((evType === "step.delta" || evType === "content.delta") && ev?.delta?.type === "text" && typeof ev.delta.text === "string") {
         text += ev.delta.text;
+        opts.onTextDelta?.(ev.delta.text);
       }
 
       if (evType === "step.stop" && !text) {
@@ -717,6 +805,8 @@ export interface InvokeOtexOptions<T> {
   quotaCooldownMs?: number;
   log?: (entry: Record<string, unknown>) => void;
   parseResult?: (rawText: string) => T;
+  onTextDelta?: (delta: string) => void;
+  preferGenerateContent?: boolean;
   // Injectable seam for deterministic unit testing
   createStream?: (
     body: Record<string, unknown>,
@@ -742,7 +832,8 @@ export function buildOtexCandidateList(params: {
   fallbackModel?: string;
 }): { candidates: string[]; explicitModel: boolean } {
   const reqModel = String(params.requestedModel || "auto").trim();
-  const fallback = params.fallbackModel || "gemini-helium";
+  const defaultFallback = params.preferredModel.startsWith("oten-") ? "oten-fast" : "gemini-helium";
+  const fallback = params.fallbackModel || defaultFallback;
   const explicitModel = Boolean(reqModel && reqModel !== "auto");
   const candidates: string[] = [explicitModel ? reqModel : params.preferredModel];
   if (!candidates.includes(fallback)) {
@@ -761,7 +852,7 @@ export async function invokeOtexInteractionWithResilience<T>(
   const sleep = opts.sleepFn ?? sleepAbortable;
   const log = opts.log ?? ((entry) => console.warn("[otex-ai]", JSON.stringify(entry)));
   const attempts: OtexAttemptRecord[] = [];
-  const primaryModel = opts.modelCandidates[0] || "gemini-helium";
+  const primaryModel = opts.modelCandidates[0] || "oten-fast";
   let lastError: ClassifiedOtexError | null = null;
   let skippedPrimaryCooldown = false;
 
@@ -778,31 +869,36 @@ export async function invokeOtexInteractionWithResilience<T>(
       return interactionsApi.create(body, requestOptions);
     });
 
-  // Order candidates, skipping models on active zero-quota cooldown when in auto mode
+  // Order candidates, skipping models on active zero-quota cooldown when another path is available
+  const hasGenerateFallback = Boolean(
+    opts.ai && typeof (opts.ai as { models?: { generateContentStream?: unknown } }).models?.generateContentStream === "function"
+  );
   const activeModels: string[] = [];
-  for (let i = 0; i < opts.modelCandidates.length; i++) {
-    const model = opts.modelCandidates[i];
-    const cooldown = getModelCooldown(model);
-    if (cooldown && !opts.explicitModel && i < opts.modelCandidates.length - 1) {
-      skippedPrimaryCooldown = true;
-      log({
-        event: "model_skipped_cooldown",
-        model,
-        mode: opts.mode,
-        reason: cooldown.reason,
-      });
-      continue;
+  if (!opts.preferGenerateContent || !hasGenerateFallback) {
+    for (let i = 0; i < opts.modelCandidates.length; i++) {
+      const model = opts.modelCandidates[i];
+      const cooldown = getModelCooldown(model);
+      if (cooldown && (!opts.explicitModel || hasGenerateFallback) && (i < opts.modelCandidates.length - 1 || hasGenerateFallback)) {
+        skippedPrimaryCooldown = true;
+        log({
+          event: "model_skipped_cooldown",
+          model,
+          mode: opts.mode,
+          reason: cooldown.reason,
+        });
+        continue;
+      }
+      activeModels.push(model);
     }
-    activeModels.push(model);
-  }
-  if (activeModels.length === 0) {
-    activeModels.push(opts.modelCandidates[opts.modelCandidates.length - 1] || "gemini-helium");
+    if (activeModels.length === 0 && !hasGenerateFallback) {
+      activeModels.push(opts.modelCandidates[opts.modelCandidates.length - 1] || "oten-fast");
+    }
   }
 
   for (let mIdx = 0; mIdx < activeModels.length; mIdx++) {
     const model = activeModels[mIdx];
     const isFallbackModel = mIdx > 0 || (skippedPrimaryCooldown && model !== primaryModel);
-    // When falling back after a primary model failure (e.g. quota_zero on carbon/neon or timeout),
+    // When falling back after a primary model failure (e.g. quota_zero on deep/reasoning tiers or timeout),
     // step down `high` -> `medium` so fallback completes reliably instead of timing out at 140s.
     let currentThinking: OtexThinkingLevel =
       isFallbackModel && opts.thinkingLevel === "high" ? lowerThinkingLevel(opts.thinkingLevel) : opts.thinkingLevel;
@@ -819,7 +915,7 @@ export async function invokeOtexInteractionWithResilience<T>(
       const remainingMs = deadlineAt - Date.now();
       if (remainingMs < 4_000) {
         const timeoutErr = classifyOtexAiError(
-          new Error(`Timeout after ${Date.now() - startedAt}ms waiting for OTEX Code (${model})`),
+          new Error(`Timeout after ${Date.now() - startedAt}ms waiting for OTEX Code (${formatOtenModelName(model)})`),
           { model, deadlineExceeded: true }
         );
         lastError = timeoutErr;
@@ -841,14 +937,14 @@ export async function invokeOtexInteractionWithResilience<T>(
       const effectiveStallMs = Math.min(opts.stallTimeoutMs, Math.max(4_000, remainingMs - 1_000));
       const hardTimer = setTimeout(() => {
         if (!timeoutFlag) timeoutFlag = "deadline";
-        attemptAbort.abort(new Error(`Timeout after ${remainingMs}ms waiting for OTEX Code (${model})`));
+        attemptAbort.abort(new Error(`Timeout after ${remainingMs}ms waiting for OTEX Code (${formatOtenModelName(model)})`));
       }, remainingMs);
 
       let firstEventMs: number | null = null;
 
       try {
         const body: Record<string, unknown> = {
-          model,
+          model: resolveUpstreamOtexModel(model),
           store: false,
           stream: true,
           system_instruction: opts.systemInstruction,
@@ -880,6 +976,7 @@ export async function invokeOtexInteractionWithResilience<T>(
           onTimeoutFlag: (flag) => {
             timeoutFlag = flag;
           },
+          onTextDelta: opts.onTextDelta,
         });
         firstEventMs = collected.firstEventMs;
 
@@ -1001,6 +1098,210 @@ export async function invokeOtexInteractionWithResilience<T>(
         break;
       } finally {
         clearTimeout(hardTimer);
+        opts.callerSignal?.removeEventListener("abort", onCallerAbort);
+      }
+    }
+  }
+
+  // Seamless fallback to the fast Chat streaming endpoint (`models.generateContentStream`)
+  // when `interactions.create` hits quota_zero / rate_limit / unavailable or is skipped due to cooldown.
+  const canTryGenerateContent =
+    hasGenerateFallback &&
+    !opts.callerSignal?.aborted &&
+    (Boolean(opts.preferGenerateContent) ||
+      activeModels.length === 0 ||
+      !lastError ||
+      lastError.fallbackAllowed);
+
+  if (canTryGenerateContent && opts.ai) {
+    // Prefer gemini-3.5-flash-lite first: it responds in <1s, reliably streams structured JSON,
+    // and avoids 503 high-demand stalls observed on gemini-helium.
+    const genModels = ["gemini-3.5-flash-lite", "gemini-helium"];
+
+    for (let gIdx = 0; gIdx < genModels.length; gIdx++) {
+      const genModel = genModels[gIdx];
+      const hasMoreGenFallbacks = gIdx < genModels.length - 1;
+      if (opts.callerSignal?.aborted) {
+        const aborted = classifyOtexAiError(new Error("CLIENT_ABORTED: Request cancelled by user."), {
+          model: genModel,
+          clientAborted: true,
+        });
+        throw new OtexAiError(formatOtexFriendlyError(aborted, { mode: opts.mode, model: genModel }), aborted, attempts);
+      }
+
+      const genCooldownKey = `gen:${genModel}`;
+      const existingGenCd = modelCooldownUntil.get(genCooldownKey);
+      if (existingGenCd && Date.now() < existingGenCd.until && hasMoreGenFallbacks) {
+        continue;
+      }
+
+      const remainingMs = deadlineAt - Date.now();
+      if (remainingMs < 3_000) break;
+
+      const attemptStart = Date.now();
+      const attemptAbort = new AbortController();
+      let timeoutFlag: "stall" | "deadline" | null = null;
+      let callerAborted = false;
+      const onCallerAbort = () => {
+        callerAborted = true;
+        attemptAbort.abort(new Error("CLIENT_ABORTED: Request cancelled by user."));
+      };
+      opts.callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
+
+      const firstCapMs = hasMoreGenFallbacks
+        ? Math.min(18_000, opts.firstEventTimeoutMs)
+        : Math.min(22_000, opts.firstEventTimeoutMs);
+      const effectiveFirstMs = Math.min(firstCapMs, Math.max(4_000, remainingMs - 1_000));
+      const effectiveStallMs = Math.min(opts.stallTimeoutMs, Math.max(4_000, remainingMs - 1_000));
+      let watchdog: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+        timeoutFlag = "deadline";
+        attemptAbort.abort(new Error(`Timeout after ${effectiveFirstMs}ms waiting for stream`));
+      }, effectiveFirstMs);
+
+      let firstEventMs: number | null = null;
+      let streamedText = "";
+      const mappedThinking =
+        opts.thinkingLevel === "minimal" ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
+      const systemInstructionWithSchema = opts.schema
+        ? `${opts.systemInstruction}\n\nIMPORTANT: Return ONLY valid JSON matching this JSON schema (no markdown fences, no commentary outside JSON):\n${JSON.stringify(opts.schema)}`
+        : opts.systemInstruction;
+
+      try {
+        const stream = await opts.ai.models.generateContentStream({
+          model: genModel,
+          contents: [{ role: "user", parts: [{ text: opts.userPrompt }] }],
+          config: {
+            systemInstruction: systemInstructionWithSchema,
+            thinkingConfig: { thinkingLevel: mappedThinking },
+            abortSignal: attemptAbort.signal,
+            maxOutputTokens: 32768,
+            ...(opts.schema
+              ? { responseMimeType: "application/json" }
+              : {}),
+          },
+        });
+
+        for await (const chunk of stream) {
+          if (opts.callerSignal?.aborted) {
+            throw new Error("CLIENT_ABORTED: Request cancelled by user.");
+          }
+          if (firstEventMs === null) {
+            firstEventMs = Date.now() - attemptStart;
+          }
+          const piece = typeof (chunk as { text?: unknown })?.text === "string" ? (chunk as { text: string }).text : "";
+          if (piece) {
+            streamedText += piece;
+            opts.onTextDelta?.(piece);
+          }
+          if (watchdog) clearTimeout(watchdog);
+          watchdog = setTimeout(() => {
+            timeoutFlag = "stall";
+            attemptAbort.abort(new Error(`STREAM_STALL: No data received for ${effectiveStallMs}ms`));
+          }, effectiveStallMs);
+        }
+
+        const cleanText = streamedText.trim();
+        if (!cleanText) {
+          throw new Error("Empty response from OTEX Code engine.");
+        }
+
+        const parsed = opts.parseResult ? opts.parseResult(cleanText) : (cleanText as unknown as T);
+        const durationMs = Date.now() - attemptStart;
+        const publicModel = toPublicOtenModelId(genModel);
+        attempts.push({
+          model: publicModel,
+          thinkingLevel: mappedThinking === ThinkingLevel.MINIMAL ? "minimal" : "low",
+          attempt: attempts.length + 1,
+          durationMs,
+          firstEventMs,
+          ok: true,
+        });
+
+        const fallbackFromVal =
+          !opts.preferGenerateContent && publicModel !== toPublicOtenModelId(primaryModel)
+            ? toPublicOtenModelId(primaryModel)
+            : null;
+        if (fallbackFromVal) {
+          log({
+            event: "otex_recovered",
+            model: publicModel,
+            via: "generateContentStream",
+            thinkingLevel: mappedThinking === ThinkingLevel.MINIMAL ? "minimal" : "low",
+            durationMs,
+            firstEventMs,
+            fallbackFrom: fallbackFromVal,
+            mode: opts.mode,
+          });
+        }
+
+        return {
+          data: parsed,
+          rawText: cleanText,
+          modelUsed: publicModel,
+          thinkingUsed: mappedThinking === ThinkingLevel.MINIMAL ? "minimal" : "low",
+          fallbackFrom: fallbackFromVal,
+          attempts,
+          totalDurationMs: Date.now() - startedAt,
+        };
+      } catch (err) {
+        const durationMs = Date.now() - attemptStart;
+        const publicModel = toPublicOtenModelId(genModel);
+        const classified = classifyOtexAiError(err, {
+          model: publicModel,
+          clientAborted: callerAborted || Boolean(opts.callerSignal?.aborted),
+          stallDetected: timeoutFlag === "stall",
+          deadlineExceeded: timeoutFlag === "deadline",
+        });
+        lastError = classified;
+        attempts.push({
+          model: publicModel,
+          thinkingLevel: mappedThinking === ThinkingLevel.MINIMAL ? "minimal" : "low",
+          attempt: attempts.length + 1,
+          durationMs,
+          firstEventMs,
+          ok: false,
+          errorKind: classified.kind,
+          statusCode: classified.statusCode,
+          message: classified.rawMessage.slice(0, 180),
+        });
+        log({
+          event: "otex_attempt_failed",
+          model: publicModel,
+          via: "generateContentStream",
+          thinkingLevel: mappedThinking === ThinkingLevel.MINIMAL ? "minimal" : "low",
+          attempt: attempts.length,
+          durationMs,
+          firstEventMs,
+          errorKind: classified.kind,
+          statusCode: classified.statusCode,
+          mode: opts.mode,
+        });
+        if (classified.isClientAbort) {
+          throw new OtexAiError(formatOtexFriendlyError(classified, { mode: opts.mode, model: publicModel }), classified, attempts);
+        }
+        if (classified.permanentQuotaZero) {
+          modelCooldownUntil.set(genCooldownKey, { until: Date.now() + quotaCooldownMs, reason: "quota_zero_free_tier" });
+          continue;
+        }
+        if (
+          classified.kind === "overloaded" ||
+          classified.kind === "rate_limit" ||
+          classified.kind === "timeout" ||
+          classified.kind === "stall"
+        ) {
+          modelCooldownUntil.set(genCooldownKey, { until: Date.now() + 2 * 60_000, reason: classified.kind });
+        }
+        // Retry primary flash-lite once on malformed/empty output instead of immediately falling to overloaded helium
+        if (
+          gIdx === 0 &&
+          genModels.length === 2 &&
+          (classified.kind === "invalid_json" || classified.kind === "empty_response") &&
+          deadlineAt - Date.now() > 12_000
+        ) {
+          genModels.splice(1, 0, genModel);
+        }
+      } finally {
+        if (watchdog) clearTimeout(watchdog);
         opts.callerSignal?.removeEventListener("abort", onCallerAbort);
       }
     }

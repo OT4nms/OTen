@@ -31,9 +31,9 @@ import {
   FolderPlus,
   GitCompare,
   History,
+  Image as ImageIcon,
   LayoutTemplate,
   Loader2,
-  Lock,
   MessageSquare,
   MoreHorizontal,
   PanelLeft,
@@ -48,6 +48,7 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Square,
   TerminalSquare,
@@ -55,27 +56,35 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { api } from "../api/client";
+import { api, type OtexStreamCallbacks, type OtexStreamError } from "../api/client";
 import type {
+  OtexAccentPreset,
   OtexAuditFinding,
   OtexChatMessage,
   OtexConversation,
+  OtexDesignOptions,
   OtexFilePatch,
   OtexFileSnapshot,
+  OtexFontPreset,
   OtexIntelligenceMode,
+  OtexMediaImage,
   OtexModeConfig,
   OtexModelOption,
+  OtexMotionLevel,
   OtexProject,
   OtexProjectFile,
   OtexProjectIntelligence,
   OtexSeverity,
   OtexStack,
   OtexStatus,
+  OtexVisualStyle,
+  OtexWorkspaceAction,
 } from "../types";
 import { loadUiState, saveUiState } from "../utils/workspaceSync";
 import { CodeMirrorEditor } from "./otex/CodeMirrorEditor";
 import { DiffViewer } from "./otex/DiffViewer";
 import { LivePreviewPane } from "./otex/LivePreviewPane";
+import { MediaLibraryPane } from "./otex/MediaLibraryPane";
 import { TerminalPane } from "./otex/TerminalPane";
 import { DocsAndTemplatesPane } from "./otex/DocsAndTemplatesPane";
 import { ProjectIntelligencePane } from "./otex/ProjectIntelligencePane";
@@ -101,7 +110,79 @@ interface OtexCodePanelProps {
   onRefreshSession?: () => Promise<void>;
 }
 
-type MainView = "chat" | "code" | "preview" | "templates" | "docs" | "skills";
+type MainView = "chat" | "code" | "preview" | "media" | "templates" | "docs" | "skills";
+
+const DESIGN_OPTIONS_STORAGE_KEY = "oten_otex_design_options_v1";
+const AUTO_PREVIEW_STORAGE_KEY = "oten_otex_auto_preview_v1";
+
+const DEFAULT_DESIGN_OPTIONS: OtexDesignOptions = {
+  style: "auto",
+  motion: "kinetic",
+  accent: "auto",
+  fonts: "auto",
+  include_images: true,
+  dark_mode_toggle: false,
+  multilingual: false,
+  interactive_forms: true,
+  filters_search: false,
+  charts_metrics: false,
+};
+
+function loadDesignOptions(): OtexDesignOptions {
+  try {
+    const raw = localStorage.getItem(DESIGN_OPTIONS_STORAGE_KEY);
+    if (!raw) return DEFAULT_DESIGN_OPTIONS;
+    const parsed = JSON.parse(raw) as Partial<OtexDesignOptions>;
+    return { ...DEFAULT_DESIGN_OPTIONS, ...parsed };
+  } catch {
+    return DEFAULT_DESIGN_OPTIONS;
+  }
+}
+
+function loadAutoPreview(): boolean {
+  try {
+    const raw = localStorage.getItem(AUTO_PREVIEW_STORAGE_KEY);
+    if (raw === null) return true;
+    return raw === "1";
+  } catch {
+    return true;
+  }
+}
+
+const VISUAL_STYLE_CHOICES: Array<{ id: OtexVisualStyle; label: string }> = [
+  { id: "auto", label: "Auto" },
+  { id: "editorial", label: "Editorial" },
+  { id: "luxury-dark", label: "Luxury Dark" },
+  { id: "bento-saas", label: "Bento SaaS" },
+  { id: "minimal-light", label: "Minimal" },
+  { id: "bold-glass", label: "Bold Glass" },
+  { id: "warm-craft", label: "Warm Craft" },
+];
+
+const MOTION_CHOICES: Array<{ id: OtexMotionLevel; label: string }> = [
+  { id: "off", label: "Off" },
+  { id: "subtle", label: "Subtle" },
+  { id: "kinetic", label: "Kinetic" },
+  { id: "cinematic", label: "Cinematic" },
+];
+
+const ACCENT_CHOICES: Array<{ id: OtexAccentPreset; label: string; swatch: string }> = [
+  { id: "auto", label: "Auto", swatch: "linear-gradient(135deg,#0d9488,#2563eb)" },
+  { id: "emerald", label: "Emerald", swatch: "#10b981" },
+  { id: "sapphire", label: "Sapphire", swatch: "#3b82f6" },
+  { id: "teal", label: "Teal", swatch: "#14b8a6" },
+  { id: "amber", label: "Amber", swatch: "#f59e0b" },
+  { id: "crimson", label: "Crimson", swatch: "#e11d48" },
+  { id: "monochrome", label: "Mono", swatch: "#52525b" },
+];
+
+const FONT_CHOICES: Array<{ id: OtexFontPreset; label: string }> = [
+  { id: "auto", label: "Auto Pair" },
+  { id: "editorial-serif", label: "Editorial Serif" },
+  { id: "modern-geometric", label: "Geometric" },
+  { id: "luxury-classic", label: "Luxury Classic" },
+  { id: "bold-display", label: "Bold Display" },
+];
 
 const SEVERITY_TEXT: Record<OtexSeverity, string> = {
   critical: "text-red-600 dark:text-red-400",
@@ -121,40 +202,79 @@ const STACK_OPTIONS: Array<{ id: OtexStack; label: string }> = [
   { id: "custom", label: "Custom" },
 ];
 
+function normalizeOtenModelId(model?: string | null): string {
+  const clean = String(model || "").trim().toLowerCase();
+  if (!clean || clean === "auto") return "auto";
+  if (clean === "oten-fast" || clean === "oten-code" || clean === "oten-pro" || clean === "oten-ultra") return clean;
+  if (clean === "gemini-3.5-flash-lite" || clean === "gemini-3.1-flash-lite") return "oten-fast";
+  if (clean === "gemini-helium" || clean === "gemini-4-hydrogen") return "oten-pro";
+  if (clean === "gemini-4-neon") return "oten-code";
+  if (clean === "gemini-4-carbon") return "oten-ultra";
+  if (clean.includes("gemini")) return "oten-pro";
+  return clean;
+}
+
+function formatOtenModelLabel(model?: string | null): string {
+  const norm = normalizeOtenModelId(model);
+  switch (norm) {
+    case "auto":
+      return "Auto";
+    case "oten-fast":
+      return "OTen Fast";
+    case "oten-code":
+      return "OTen Code";
+    case "oten-pro":
+      return "OTen Pro";
+    case "oten-ultra":
+      return "OTen Ultra";
+    default:
+      return norm;
+  }
+}
+
+function sanitizeOtenModelMentions(text?: string | null): string {
+  return String(text || "")
+    .replace(/\bgemini-4-carbon\b/gi, "OTen Ultra")
+    .replace(/\bgemini-4-neon\b/gi, "OTen Code")
+    .replace(/\bgemini-4-hydrogen\b/gi, "OTen Pro")
+    .replace(/\bgemini-(?:helium|3\.5-flash-lite|3\.1-flash-lite)\b/gi, "OTen Fast")
+    .replace(/\bGemini\b/gi, "OTen AI");
+}
+
 const FALLBACK_MODES: OtexModeConfig[] = [
   {
     mode: "low",
     label: "LOW",
     thinking: "minimal",
-    preferredModel: "gemini-helium",
+    preferredModel: "oten-fast",
     contextChars: 28000,
     maxFiles: 6,
     maxSteps: 3,
-    timeoutMs: 45000,
+    timeoutMs: 35000,
     verifyPass: false,
-    description: "Fast replies for small edits, quick explanations, and simple snippets.",
+    description: "Instant replies and fast coding answers with minimal thinking latency.",
   },
   {
     mode: "medium",
     label: "MEDIUM",
     thinking: "low",
-    preferredModel: "gemini-helium",
+    preferredModel: "oten-pro",
     contextChars: 64000,
     maxFiles: 14,
     maxSteps: 5,
-    timeoutMs: 75000,
+    timeoutMs: 60000,
     verifyPass: false,
-    description: "Balanced engineering depth for multi-file features and debugging.",
+    description: "Fast OTen Pro engine tuned for coding, chat, project ideas, and multi-file edits.",
   },
   {
     mode: "high",
     label: "HIGH",
     thinking: "medium",
-    preferredModel: "gemini-4-neon",
+    preferredModel: "oten-code",
     contextChars: 120000,
     maxFiles: 28,
     maxSteps: 8,
-    timeoutMs: 110000,
+    timeoutMs: 95000,
     verifyPass: true,
     description: "Deep architecture context with automatic static verification pass.",
   },
@@ -162,11 +282,11 @@ const FALLBACK_MODES: OtexModeConfig[] = [
     mode: "ultra",
     label: "ULTRA",
     thinking: "high",
-    preferredModel: "gemini-4-carbon",
+    preferredModel: "oten-ultra",
     contextChars: 200000,
     maxFiles: 45,
     maxSteps: 12,
-    timeoutMs: 150000,
+    timeoutMs: 140000,
     verifyPass: true,
     description: "Maximum reasoning depth, widest repo index, and full review trace.",
   },
@@ -296,8 +416,12 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
   const [intelligenceMode, setIntelligenceMode] = useState<OtexIntelligenceMode>(
     initialUi.otexIntelligenceMode || "medium"
   );
-  const [selectedModel, setSelectedModel] = useState<string>(initialUi.otexModel || "auto");
-  const [autoApply, setAutoApply] = useState(false);
+  const [selectedModel, setSelectedModel] = useState<string>(
+    normalizeOtenModelId(initialUi.otexModel || "auto")
+  );
+  const [autoApply, setAutoApply] = useState(true);
+  const [designOptions, setDesignOptions] = useState<OtexDesignOptions>(() => loadDesignOptions());
+  const [autoOpenPreview, setAutoOpenPreview] = useState<boolean>(() => loadAutoPreview());
 
   // Layout state (Codex / Claude Code minimal shell)
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -306,6 +430,7 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
   const [showIntelDrawer, setShowIntelDrawer] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [showModePopover, setShowModePopover] = useState(false);
+  const [showStudioPopover, setShowStudioPopover] = useState(false);
   const [queuedTerminalCmd, setQueuedTerminalCmd] = useState<string | null>(null);
 
   // Projects & files
@@ -341,6 +466,7 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
   const composerProjMenuRef = useRef<HTMLDivElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const modePopoverRef = useRef<HTMLDivElement | null>(null);
+  const studioPopoverRef = useRef<HTMLDivElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const filesInputRef = useRef<HTMLInputElement | null>(null);
   const zipInputRef = useRef<HTMLInputElement | null>(null);
@@ -389,7 +515,11 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
   const [expandedTraceIds, setExpandedTraceIds] = useState<Set<number>>(() => new Set());
   const [expandedFindingKey, setExpandedFindingKey] = useState<string | null>(null);
   const [activityLabel, setActivityLabel] = useState("Thinking...");
+  const [streamStatusDetail, setStreamStatusDetail] = useState<string | null>(null);
+  const [liveStreamText, setLiveStreamText] = useState("");
+  const didStreamLiveRef = useRef(false);
   const [lastFailedPrompt, setLastFailedPrompt] = useState<string | null>(null);
+  const [lastFailedBuildRunId, setLastFailedBuildRunId] = useState<number | null>(null);
   const [lastErrorRetryable, setLastErrorRetryable] = useState(false);
   const activeReqTokenRef = useRef(0);
   const activeAbortRef = useRef<AbortController | null>(null);
@@ -484,9 +614,12 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
     return () => window.clearTimeout(timer);
   }, [streamingMsgId, streamedChars, messages]);
 
-  // Rotating subtle tool activity indicator while waiting
+  // Rotating subtle tool activity indicator while waiting (unless live stream status is active)
   useEffect(() => {
-    if (!sending) return;
+    if (!sending) {
+      setStreamStatusDetail(null);
+      return;
+    }
     const phases = activeProjectId
       ? ["Reading project context...", "Planning changes...", "Generating response..."]
       : ["Analyzing request...", "Drafting architecture...", "Generating response..."];
@@ -524,10 +657,43 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
       if (showModePopover && modePopoverRef.current && !modePopoverRef.current.contains(target)) {
         setShowModePopover(false);
       }
+      if (showStudioPopover && studioPopoverRef.current && !studioPopoverRef.current.contains(target)) {
+        setShowStudioPopover(false);
+      }
     };
     window.addEventListener("mousedown", onDown);
     return () => window.removeEventListener("mousedown", onDown);
-  }, [showSidebarProjectMenu, showComposerProjectMenu, showMoreMenu, showModePopover]);
+  }, [showSidebarProjectMenu, showComposerProjectMenu, showMoreMenu, showModePopover, showStudioPopover]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(DESIGN_OPTIONS_STORAGE_KEY, JSON.stringify(designOptions));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [designOptions]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(AUTO_PREVIEW_STORAGE_KEY, autoOpenPreview ? "1" : "0");
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [autoOpenPreview]);
+
+  const activeStudioOptionCount = useMemo(() => {
+    let n = 0;
+    if (designOptions.style !== "auto") n++;
+    if (designOptions.motion !== "kinetic") n++;
+    if (designOptions.accent !== "auto") n++;
+    if (designOptions.fonts !== "auto") n++;
+    if (designOptions.dark_mode_toggle) n++;
+    if (designOptions.multilingual) n++;
+    if (designOptions.filters_search) n++;
+    if (designOptions.charts_metrics) n++;
+    if (!designOptions.include_images) n++;
+    return n;
+  }, [designOptions]);
 
   const refreshProjectMeta = useCallback(async (projectId: number) => {
     try {
@@ -1222,7 +1388,121 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
     }
   };
 
-  // AI Agent Chat (preserves full existing backend agent & routing)
+  const createStreamHandlers = useCallback(
+    (reqToken: number, startingProjectId: number | null): OtexStreamCallbacks => ({
+      onStart: (ev) => {
+        if (activeReqTokenRef.current !== reqToken) return;
+        if (ev.conversation) {
+          const conv = ev.conversation;
+          setActiveConvId(conv.id);
+          saveUiState({ activeOtexConversationId: conv.id });
+          setConversations((prev) => [conv, ...prev.filter((c) => c.id !== conv.id)]);
+        }
+        if (ev.user_message) {
+          const um = ev.user_message;
+          setMessages((prev) => (prev.some((m) => m.id === um.id) ? prev : [...prev, um]));
+        }
+      },
+      onStatus: (ev) => {
+        if (activeReqTokenRef.current !== reqToken) return;
+        setStreamStatusDetail(ev.detail ? `${ev.label} · ${ev.detail}` : ev.label);
+      },
+      onDelta: (delta) => {
+        if (activeReqTokenRef.current !== reqToken) return;
+        didStreamLiveRef.current = true;
+        setLiveStreamText((prev) => prev + delta);
+      },
+      onPlan: (ev) => {
+        if (activeReqTokenRef.current !== reqToken) return;
+        const fileCount = typeof ev.totalFiles === "number" ? ev.totalFiles : Array.isArray(ev.files) ? ev.files.length : 0;
+        setStreamStatusDetail(`Planned ${fileCount} files (${ev.totalBatches} step(s)) for ${ev.name}`);
+      },
+      onBatchDone: (ev) => {
+        if (activeReqTokenRef.current !== reqToken) return;
+        setStreamStatusDetail(`Step ${ev.batchIndex}/${ev.totalBatches} saved (${ev.filesGenerated} files) · ${ev.modelUsed}`);
+      },
+      onFile: (ev) => {
+        if (activeReqTokenRef.current !== reqToken) return;
+        if (ev.project) {
+          const proj = ev.project;
+          setProjects((prev) => [proj, ...prev.filter((p) => p.id !== proj.id)]);
+          setActiveProjectId(proj.id);
+          setActiveProject(proj);
+          saveUiState({ activeOtexProjectId: proj.id });
+        }
+        if (Array.isArray(ev.files) && ev.files.length > 0) {
+          setFiles(ev.files);
+          setSelectedFileIds(ev.files.map((f) => f.id));
+          setOpenFileIds((prev) => (prev.length === 0 && ev.file ? [ev.file.id] : prev));
+          setActiveFileId((prev) => prev || ev.file?.id || startingProjectId || ev.files[0]?.id || null);
+        }
+      },
+    }),
+    []
+  );
+
+  const applyCompletedOtexResponse = useCallback(
+    async (res: import("../types").OtexChatResponse, fallbackProjectId: number | null) => {
+      if (res.conversation) {
+        const conv = res.conversation;
+        setActiveConvId(conv.id);
+        saveUiState({ activeOtexConversationId: conv.id });
+        setConversations((prev) => [conv, ...prev.filter((c) => c.id !== conv.id)]);
+      }
+
+      setMessages((prev) => {
+        const next = prev.filter((m) => m.id !== res.user_message.id && m.id !== res.assistant_message.id);
+        return [...next, res.user_message, res.assistant_message];
+      });
+      if (!didStreamLiveRef.current && res.assistant_message.content.length > 260) {
+        setStreamingMsgId(res.assistant_message.id);
+        setStreamedChars(Math.min(60, res.assistant_message.content.length));
+      } else {
+        setStreamingMsgId(null);
+        setStreamedChars(res.assistant_message.content.length);
+      }
+      setLiveStreamText("");
+      didStreamLiveRef.current = false;
+
+      if (res.created_project && res.created_files) {
+        const list = await api.otex.listProjects();
+        setProjects(list.projects);
+        setActiveProjectId(res.created_project.id);
+        setActiveProject(res.created_project);
+        saveUiState({ activeOtexProjectId: res.created_project.id });
+        setFiles(res.created_files);
+        setSelectedFileIds(res.created_files.map((f) => f.id));
+        const first = res.created_files[0];
+        if (first) {
+          setOpenFileIds([first.id]);
+          setActiveFileId(first.id);
+        }
+        setDraftsByFileId({});
+        void refreshProjectMeta(res.created_project.id);
+        setExportReadyProject({ id: res.created_project.id, name: res.created_project.name });
+        showToast(`Created "${res.created_project.name}" — ready to preview & export.`);
+        if (autoOpenPreview && res.created_files.some((f) => f.path.toLowerCase().endsWith(".html"))) {
+          setMainView("preview");
+        }
+      } else if (res.updated_project_files && fallbackProjectId) {
+        setFiles(res.updated_project_files);
+        setSelectedFileIds(res.updated_project_files.map((f) => f.id));
+        void refreshProjectMeta(fallbackProjectId);
+        showToast("Applied edits (previous versions backed up in Snapshots).");
+        const didEditFiles = Boolean(res.assistant_message.meta?.updated_files?.length);
+        if (
+          autoOpenPreview &&
+          didEditFiles &&
+          res.updated_project_files.some((f) => f.path.toLowerCase().endsWith(".html"))
+        ) {
+          setMainView("preview");
+        }
+      }
+    },
+    [autoOpenPreview, refreshProjectMeta, showToast]
+  );
+
+  // AI Agent Chat (preserves full existing backend agent & routing with live SSE streaming)
   const handleSend = async (promptOverride?: string) => {
     const text = (promptOverride ?? composer).trim();
     if (!text || sending || inFlightRef.current) return;
@@ -1230,6 +1510,7 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
       if (!promptOverride) setComposer("");
       setError(null);
       setLastFailedPrompt(null);
+      setLastFailedBuildRunId(null);
       setLastErrorRetryable(false);
       if (activeConvId) {
         try {
@@ -1261,13 +1542,17 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
         : `otex-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
     setSending(true);
+    setStreamStatusDetail(null);
+    setLiveStreamText("");
+    didStreamLiveRef.current = false;
     setError(null);
     setLastFailedPrompt(null);
+    setLastFailedBuildRunId(null);
     setLastErrorRetryable(false);
     if (!promptOverride) setComposer("");
     setMainView("chat");
     try {
-      const res = await api.otex.sendChat(
+      const res = await api.otex.sendChatStream(
         {
           message: text,
           project_id: activeProjectId,
@@ -1277,67 +1562,22 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
           model: selectedModel,
           auto_apply: autoApply,
           request_id: requestId,
+          design_options: designOptions,
         },
+        createStreamHandlers(reqToken, activeProjectId),
         { signal: abortController.signal }
       );
 
       if (activeReqTokenRef.current !== reqToken) return;
-
-      if (res.conversation) {
-        const conv = res.conversation;
-        setActiveConvId(conv.id);
-        saveUiState({ activeOtexConversationId: conv.id });
-        setConversations((prev) => [conv, ...prev.filter((c) => c.id !== conv.id)]);
-      }
-
-      setMessages((prev) => {
-        const next = prev.filter((m) => m.id !== res.user_message.id && m.id !== res.assistant_message.id);
-        return [...next, res.user_message, res.assistant_message];
-      });
-      if (res.assistant_message.content.length > 260) {
-        setStreamingMsgId(res.assistant_message.id);
-        setStreamedChars(Math.min(60, res.assistant_message.content.length));
-      } else {
-        setStreamingMsgId(null);
-        setStreamedChars(res.assistant_message.content.length);
-      }
-
-      if (res.created_project && res.created_files) {
-        const list = await api.otex.listProjects();
-        setProjects(list.projects);
-        setActiveProjectId(res.created_project.id);
-        setActiveProject(res.created_project);
-        saveUiState({ activeOtexProjectId: res.created_project.id });
-        setFiles(res.created_files);
-        setSelectedFileIds(res.created_files.map((f) => f.id));
-        const first = res.created_files[0];
-        if (first) {
-          setOpenFileIds([first.id]);
-          setActiveFileId(first.id);
-        }
-        setDraftsByFileId({});
-        void refreshProjectMeta(res.created_project.id);
-        setExportReadyProject({ id: res.created_project.id, name: res.created_project.name });
-        showToast(`Created "${res.created_project.name}" — ready to export.`);
-      } else if (res.updated_project_files && activeProjectId) {
-        setFiles(res.updated_project_files);
-        setSelectedFileIds(res.updated_project_files.map((f) => f.id));
-        void refreshProjectMeta(activeProjectId);
-        showToast("Applied edits (previous versions backed up in Snapshots).");
-      }
+      await applyCompletedOtexResponse(res, activeProjectId);
     } catch (err) {
       if (activeReqTokenRef.current !== reqToken || abortController.signal.aborted) return;
       if (err instanceof DOMException && err.name === "AbortError") return;
 
-      const typedErr = err as Error & {
-        errorKind?: string;
-        retryable?: boolean;
-        conversation?: OtexConversation | null;
-        userMessage?: OtexChatMessage;
-      };
+      const typedErr = err as OtexStreamError;
       if (typedErr.errorKind === "aborted") return;
 
-      // Preserve conversation & user message context when server recorded the prompt before failing
+      // Preserve conversation, user message, and any partial generated files from interrupted builds
       if (typedErr.conversation) {
         const conv = typedErr.conversation;
         setActiveConvId(conv.id);
@@ -1348,9 +1588,23 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
         const userMsg = typedErr.userMessage;
         setMessages((prev) => (prev.some((m) => m.id === userMsg.id) ? prev : [...prev, userMsg]));
       }
+      if (typedErr.partialProject && Array.isArray(typedErr.partialFiles)) {
+        const pp = typedErr.partialProject;
+        setProjects((prev) => [pp, ...prev.filter((p) => p.id !== pp.id)]);
+        setActiveProjectId(pp.id);
+        setActiveProject(pp);
+        saveUiState({ activeOtexProjectId: pp.id });
+        setFiles(typedErr.partialFiles);
+        setSelectedFileIds(typedErr.partialFiles.map((f) => f.id));
+        if (typedErr.partialFiles[0]) {
+          setOpenFileIds((prev) => (prev.length > 0 ? prev : [typedErr.partialFiles![0].id]));
+          setActiveFileId((prev) => prev || typedErr.partialFiles![0].id);
+        }
+      }
 
       setError(typedErr instanceof Error ? typedErr.message : "Agent request failed. Please click Retry.");
       setLastFailedPrompt(text);
+      setLastFailedBuildRunId(typedErr.buildRunId || null);
       setLastErrorRetryable(typedErr.retryable !== false);
       if (!promptOverride) setComposer((prev) => prev || text);
     } finally {
@@ -1360,6 +1614,58 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
       if (activeReqTokenRef.current === reqToken) {
         inFlightRef.current = false;
         setSending(false);
+        setStreamStatusDetail(null);
+        setLiveStreamText("");
+        didStreamLiveRef.current = false;
+      }
+    }
+  };
+
+  const handleResumeBuild = async (buildRunId: number) => {
+    if (!buildRunId || sending || inFlightRef.current) return;
+    const reqToken = ++activeReqTokenRef.current;
+    const abortController = new AbortController();
+    activeAbortRef.current?.abort();
+    activeAbortRef.current = abortController;
+    inFlightRef.current = true;
+
+    setSending(true);
+    setStreamStatusDetail("Resuming interrupted build...");
+    setError(null);
+    setLastErrorRetryable(false);
+    setMainView("chat");
+    try {
+      const res = await api.otex.resumeChatStream(
+        buildRunId,
+        createStreamHandlers(reqToken, activeProjectId),
+        { signal: abortController.signal }
+      );
+      if (activeReqTokenRef.current !== reqToken) return;
+      setLastFailedBuildRunId(null);
+      setLastFailedPrompt(null);
+      await applyCompletedOtexResponse(res, res.created_project?.id ?? activeProjectId);
+    } catch (err) {
+      if (activeReqTokenRef.current !== reqToken || abortController.signal.aborted) return;
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      const typedErr = err as OtexStreamError;
+      if (typedErr.errorKind === "aborted") return;
+      if (typedErr.partialProject && Array.isArray(typedErr.partialFiles)) {
+        setActiveProjectId(typedErr.partialProject.id);
+        setActiveProject(typedErr.partialProject);
+        setFiles(typedErr.partialFiles);
+        setSelectedFileIds(typedErr.partialFiles.map((f) => f.id));
+      }
+      setError(typedErr instanceof Error ? typedErr.message : "Failed to resume build.");
+      setLastFailedBuildRunId(typedErr.buildRunId || buildRunId);
+      setLastErrorRetryable(typedErr.retryable !== false);
+    } finally {
+      if (activeAbortRef.current === abortController) {
+        activeAbortRef.current = null;
+      }
+      if (activeReqTokenRef.current === reqToken) {
+        inFlightRef.current = false;
+        setSending(false);
+        setStreamStatusDetail(null);
       }
     }
   };
@@ -1434,6 +1740,75 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
   const handleRunProposedCommand = (cmd: string) => {
     setTerminalOpen(true);
     setQueuedTerminalCmd(cmd);
+  };
+
+  const handleExecuteWorkspaceAction = async (
+    msgId: number,
+    action: OtexWorkspaceAction,
+    choice: "delete_project" | "clear_files" | "clear_chat" | "cancel"
+  ) => {
+    const key = `ws-${msgId}`;
+    setApplyingKey(key);
+    setError(null);
+    try {
+      let nextStatus: OtexWorkspaceAction["status"] = "cancelled";
+      if (choice === "delete_project" && action.project_id) {
+        await api.otex.deleteProject(action.project_id);
+        const list = await api.otex.listProjects();
+        setProjects(list.projects);
+        if (activeProjectId === action.project_id) {
+          await attachProject(list.projects[0]?.id ?? null, true);
+        }
+        nextStatus = "completed_deleted_project";
+        showToast(`Deleted "${action.project_name}"`);
+      } else if (choice === "clear_files" && action.project_id) {
+        await api.otex.clearProjectFiles(action.project_id);
+        if (activeProjectId === action.project_id) {
+          setFiles([]);
+          setSelectedFileIds([]);
+          setOpenFileIds([]);
+          setActiveFileId(null);
+          setDraftsByFileId({});
+          void refreshProjectMeta(action.project_id);
+        }
+        nextStatus = "completed_cleared_files";
+        showToast(`Cleared files in "${action.project_name}" (backups saved in Snapshots)`);
+      } else if (choice === "clear_chat") {
+        if (activeConvId) {
+          await api.otex.deleteConversation(activeConvId);
+          setConversations((prev) => prev.filter((c) => c.id !== activeConvId));
+        }
+        setActiveConvId(null);
+        saveUiState({ activeOtexConversationId: null });
+        setMessages([]);
+        showToast("Conversation cleared.");
+        return;
+      }
+
+      if (msgId > 0) {
+        await api.otex.updateWorkspaceActionStatus(msgId, nextStatus).catch(() => {});
+      }
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msgId && m.meta?.workspace_action
+            ? {
+                ...m,
+                meta: {
+                  ...m.meta,
+                  workspace_action: { ...m.meta.workspace_action, status: nextStatus },
+                },
+              }
+            : m
+        )
+      );
+      if (choice === "cancel") {
+        showToast("Cancelled — project kept safely.");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to complete workspace action.");
+    } finally {
+      setApplyingKey(null);
+    }
   };
 
   const handleAppliedTemplate = async (project: OtexProject, tplFiles: OtexProjectFile[]) => {
@@ -1735,15 +2110,14 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
     );
   }
 
-  // Server-enforced paid gate (preserved cleanly)
   if (!status?.unlocked) {
     return (
       <div className="flex-1 overflow-y-auto bg-[var(--j-bg)] p-6 sm:p-10 flex items-center justify-center">
         <div className="w-full max-w-2xl rounded-2xl border border-[var(--j-border)] bg-[var(--j-surface)] p-7 sm:p-9 space-y-6">
           <div className="space-y-2">
             <div className="inline-flex items-center gap-1.5 text-[11px] font-mono text-[var(--j-text-faint)]">
-              <Lock className="w-3.5 h-3.5" />
-              <span>Paid module · OTEX Code</span>
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Free Workspace · OTEX Code</span>
             </div>
             <h1 className="font-display text-2xl font-semibold tracking-tight text-[var(--j-text)]">
               OTEX Code
@@ -1771,7 +2145,7 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--j-border)]">
             <span className="text-xs text-[var(--j-text-faint)]">
-              Verified server-side for OTEX Code and OTen Pro subscribers.
+              OTEX Code is free and active for every signed-in OTen account.
             </span>
             <div className="flex items-center gap-2">
               <button
@@ -1856,6 +2230,7 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
               { id: "chat", label: "Chat", icon: MessageSquare },
               { id: "code", label: "Code", icon: Code2 },
               { id: "preview", label: "Preview", icon: Eye },
+              { id: "media", label: "Photos", icon: ImageIcon },
             ] as const
           ).map(({ id, label, icon: Icon }) => {
             const active = mainView === id;
@@ -2020,21 +2395,24 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
                   </div>
                   <select
                     value={selectedModel}
-                    onChange={(e) => setSelectedModel(e.target.value)}
+                    onChange={(e) => setSelectedModel(normalizeOtenModelId(e.target.value))}
                     className="w-full h-7 px-2 rounded-md border border-[var(--j-border)] bg-[var(--j-bg)] text-[11px] text-[var(--j-text)]"
                   >
-                    <option value="auto">Auto ({activeModeConfig.preferredModel})</option>
+                    <option value="auto">Auto ({formatOtenModelLabel(activeModeConfig.preferredModel)})</option>
                     {models.length > 0 ? (
-                      models.map((mo) => (
-                        <option key={mo.id} value={mo.id}>
-                          {mo.label} {mo.available ? "" : "(fallback)"}
-                        </option>
-                      ))
+                      models
+                        .filter((mo) => mo.id !== "auto")
+                        .map((mo) => (
+                          <option key={mo.id} value={mo.id}>
+                            {mo.label} {mo.available ? "" : "(fallback)"}
+                          </option>
+                        ))
                     ) : (
                       <>
-                        <option value="gemini-helium">Gemini Helium</option>
-                        <option value="gemini-4-neon">Gemini 4 Neon</option>
-                        <option value="gemini-4-carbon">Gemini 4 Carbon</option>
+                        <option value="oten-pro">OTen Pro (Fast Coding &amp; Chat)</option>
+                        <option value="oten-fast">OTen Fast (Instant)</option>
+                        <option value="oten-code">OTen Code (Architecture)</option>
+                        <option value="oten-ultra">OTen Ultra (Deep)</option>
                       </>
                     )}
                   </select>
@@ -2067,6 +2445,20 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
             {error || toast || (exportReadyProject ? `Project "${exportReadyProject.name}" is ready to export.` : "")}
           </span>
           <div className="flex items-center gap-2 shrink-0">
+            {error && lastFailedBuildRunId && !sending && (
+              <button
+                type="button"
+                onClick={() => {
+                  const resumeId = lastFailedBuildRunId;
+                  setError(null);
+                  void handleResumeBuild(resumeId);
+                }}
+                className="h-6 px-2.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <Play className="w-3 h-3" />
+                <span>Resume Build</span>
+              </button>
+            )}
             {error && lastFailedPrompt && lastErrorRetryable && !sending && (
               <button
                 type="button"
@@ -2074,6 +2466,7 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
                   const retryPrompt = lastFailedPrompt;
                   setError(null);
                   setLastFailedPrompt(null);
+                  setLastFailedBuildRunId(null);
                   setLastErrorRetryable(false);
                   void handleSend(retryPrompt);
                 }}
@@ -2102,6 +2495,7 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
                 if (error) {
                   setError(null);
                   setLastFailedPrompt(null);
+                  setLastFailedBuildRunId(null);
                   setLastErrorRetryable(false);
                 } else {
                   setToast(null);
@@ -2451,7 +2845,7 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
                   <div className="flex-1 min-h-0 overflow-y-auto">
                     <div
                       className={
-                        !loadingMessages && messages.length === 0
+                        !loadingMessages && messages.length === 0 && !sending
                           ? "h-full min-h-[280px] flex items-center justify-center px-6"
                           : "max-w-3xl mx-auto px-5 py-6 space-y-6"
                       }
@@ -2462,20 +2856,22 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
                           <span>Loading conversation...</span>
                         </div>
                       ) : messages.length === 0 ? (
-                        <div className="relative flex items-center justify-center py-8">
-                          <div
-                            aria-hidden="true"
-                            className="oten-hero-halo pointer-events-none absolute -inset-x-10 -inset-y-6 rounded-full bg-[radial-gradient(closest-side,var(--j-accent-soft),transparent)] blur-2xl"
-                          />
-                          <h1 className="oten-hero-enter relative font-display text-5xl sm:text-6xl md:text-7xl font-semibold tracking-[-0.035em] leading-[1.08] text-center select-none flex flex-col items-center gap-1.5">
-                            <span className="inline-block oten-hero-shimmer">
-                              Build anything
-                            </span>
-                            <span className="inline-block oten-hero-shimmer text-3xl sm:text-4xl md:text-5xl font-medium tracking-[-0.025em]">
-                              With OTex
-                            </span>
-                          </h1>
-                        </div>
+                        !sending ? (
+                          <div className="relative flex items-center justify-center py-8">
+                            <div
+                              aria-hidden="true"
+                              className="oten-hero-halo pointer-events-none absolute -inset-x-10 -inset-y-6 rounded-full bg-[radial-gradient(closest-side,var(--j-accent-soft),transparent)] blur-2xl"
+                            />
+                            <h1 className="oten-hero-enter relative font-display text-5xl sm:text-6xl md:text-7xl font-semibold tracking-[-0.035em] leading-[1.08] text-center select-none flex flex-col items-center gap-1.5">
+                              <span className="inline-block oten-hero-shimmer">
+                                Build anything
+                              </span>
+                              <span className="inline-block oten-hero-shimmer text-3xl sm:text-4xl md:text-5xl font-medium tracking-[-0.025em]">
+                                With OTex
+                              </span>
+                            </h1>
+                          </div>
+                        ) : null
                       ) : (
                         messages.map((msg) => {
                           const isUser = msg.role === "user";
@@ -2500,20 +2896,20 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
                           return (
                             <article key={msg.id} className="space-y-3 text-sm leading-relaxed text-[var(--j-text)]">
                               {/* Quiet unboxed metadata line */}
-                              {(meta.intelligence_mode || meta.model_used || (meta.loaded_skills && meta.loaded_skills.length > 0)) && (
-                                <div className="text-[11px] font-mono text-[var(--j-text-faint)] tabular-nums">
-                                  {[
-                                    meta.intelligence_mode?.toUpperCase(),
-                                    meta.model_used,
-                                    meta.fallback_from ? `fallback from ${meta.fallback_from}` : null,
-                                    meta.loaded_skills && meta.loaded_skills.length > 0
-                                      ? `Skills: ${meta.loaded_skills.map((s) => s.name).join(", ")}`
-                                      : null,
-                                  ]
-                                    .filter(Boolean)
-                                    .join(" · ")}
-                                </div>
-                              )}
+                                {(meta.intelligence_mode || meta.model_used || (meta.loaded_skills && meta.loaded_skills.length > 0)) && (
+                                  <div className="text-[11px] font-mono text-[var(--j-text-faint)] tabular-nums">
+                                    {[
+                                      meta.intelligence_mode?.toUpperCase(),
+                                      meta.model_used ? formatOtenModelLabel(meta.model_used) : null,
+                                      meta.fallback_from ? `fallback from ${formatOtenModelLabel(meta.fallback_from)}` : null,
+                                      meta.loaded_skills && meta.loaded_skills.length > 0
+                                        ? `Skills: ${meta.loaded_skills.map((s) => s.name).join(", ")}`
+                                        : null,
+                                    ]
+                                      .filter(Boolean)
+                                      .join(" · ")}
+                                  </div>
+                                )}
 
                               {/* Collapsible Tool Activity / Plan Trace */}
                               {hasTrace && (
@@ -2558,8 +2954,8 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
                                               <span className={s.status === "warning" ? "text-amber-500" : "text-emerald-500"}>
                                                 {s.status === "warning" ? "!" : "✓"}
                                               </span>
-                                              <span className="text-[var(--j-text)] shrink-0">{s.label}</span>
-                                              <span className="text-[var(--j-text-faint)] truncate">{s.detail}</span>
+                                              <span className="text-[var(--j-text)] shrink-0">{sanitizeOtenModelMentions(s.label)}</span>
+                                              <span className="text-[var(--j-text-faint)] truncate">{sanitizeOtenModelMentions(s.detail)}</span>
                                             </div>
                                           ))}
                                         </div>
@@ -2658,6 +3054,87 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
                                       </div>
                                     );
                                   })}
+                                </div>
+                              )}
+
+                              {/* Safe One-Click Workspace Delete / Clear Confirmation */}
+                              {!isStreamingThis && meta.workspace_action && (
+                                <div className="rounded-lg border border-red-500/25 bg-red-500/[0.04] px-3 py-2.5 space-y-2 text-xs">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="font-medium text-[var(--j-text)] inline-flex items-center gap-1.5">
+                                      <Trash2 className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                                      <span>
+                                        {meta.workspace_action.project_name}
+                                        {meta.workspace_action.file_count > 0 ? ` · ${meta.workspace_action.file_count} file(s)` : ""}
+                                      </span>
+                                    </span>
+                                    {meta.workspace_action.status !== "pending" && (
+                                      <span className="text-[11px] font-medium text-[var(--j-text-dim)]">
+                                        {meta.workspace_action.status === "completed_deleted_project"
+                                          ? "Project deleted ✓"
+                                          : meta.workspace_action.status === "completed_cleared_files"
+                                            ? "Files cleared ✓"
+                                            : meta.workspace_action.status === "completed_cleared_chat"
+                                              ? "Chat cleared ✓"
+                                              : "Cancelled"}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {meta.workspace_action.status === "pending" && (
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      {(meta.workspace_action.type === "delete_project" ||
+                                        meta.workspace_action.type === "choose_delete_or_clear") &&
+                                        meta.workspace_action.project_id && (
+                                          <button
+                                            type="button"
+                                            disabled={applyingKey === `ws-${msg.id}`}
+                                            onClick={() =>
+                                              void handleExecuteWorkspaceAction(msg.id, meta.workspace_action!, "delete_project")
+                                            }
+                                            className="h-7 px-3 rounded-md bg-red-600 hover:bg-red-700 text-white text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                          >
+                                            <Trash2 className="w-3 h-3" />
+                                            <span>Delete Project</span>
+                                          </button>
+                                        )}
+                                      {meta.workspace_action.type === "choose_delete_or_clear" &&
+                                        meta.workspace_action.project_id && (
+                                          <button
+                                            type="button"
+                                            disabled={applyingKey === `ws-${msg.id}`}
+                                            onClick={() =>
+                                              void handleExecuteWorkspaceAction(msg.id, meta.workspace_action!, "clear_files")
+                                            }
+                                            className="h-7 px-3 rounded-md border border-red-500/40 text-red-600 dark:text-red-400 hover:bg-red-500/10 text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                          >
+                                            <span>Clear Files Only</span>
+                                          </button>
+                                        )}
+                                      {meta.workspace_action.type === "clear_chat" && (
+                                        <button
+                                          type="button"
+                                          disabled={applyingKey === `ws-${msg.id}`}
+                                          onClick={() =>
+                                            void handleExecuteWorkspaceAction(msg.id, meta.workspace_action!, "clear_chat")
+                                          }
+                                          className="h-7 px-3 rounded-md bg-red-600 hover:bg-red-700 text-white text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                        >
+                                          <Trash2 className="w-3 h-3" />
+                                          <span>Clear Chat</span>
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        disabled={applyingKey === `ws-${msg.id}`}
+                                        onClick={() =>
+                                          void handleExecuteWorkspaceAction(msg.id, meta.workspace_action!, "cancel")
+                                        }
+                                        className="h-7 px-2.5 rounded-md border border-[var(--j-border)] hover:bg-[var(--j-surface-hover)] text-[11px] text-[var(--j-text-dim)] cursor-pointer disabled:opacity-50"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  )}
                                 </div>
                               )}
 
@@ -2770,11 +3247,20 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
                         })
                       )}
 
-                      {sending && (
+                      {sending && liveStreamText && (
+                        <article className="space-y-2 text-sm leading-relaxed text-[var(--j-text)]">
+                          <div dir="auto" className="whitespace-pre-wrap leading-7">
+                            {liveStreamText}
+                            <span className="inline-block w-1.5 h-4 ms-0.5 bg-[var(--j-text)] align-middle animate-pulse" />
+                          </div>
+                        </article>
+                      )}
+
+                      {sending && !liveStreamText && (
                         <div className="flex items-center gap-2.5 text-xs text-[var(--j-text-dim)] py-2">
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          <span>{activityLabel}</span>
-                          <span className="text-[var(--j-text-faint)] font-mono">({intelligenceMode.toUpperCase()})</span>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                          <span className="truncate">{streamStatusDetail || activityLabel}</span>
+                          <span className="text-[var(--j-text-faint)] font-mono shrink-0">({intelligenceMode.toUpperCase()})</span>
                         </div>
                       )}
                       <div ref={chatEndRef} />
@@ -2834,8 +3320,204 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
                           </div>
                         </div>
 
-                        {/* Right composer controls: LOW / MEDIUM / HIGH / ULTRA + Send / Stop */}
+                        {/* Right composer controls: Studio Options + LOW/MEDIUM/HIGH/ULTRA + Send/Stop */}
                         <div className="flex items-center gap-1.5 shrink-0">
+                          <div className="relative" ref={studioPopoverRef}>
+                            <button
+                              type="button"
+                              onClick={() => setShowStudioPopover((v) => !v)}
+                              title="Pro Studio Design, Motion & Feature Options"
+                              className={`h-7 px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+                                showStudioPopover || activeStudioOptionCount > 0
+                                  ? "border-[var(--j-border-strong)] bg-[var(--j-surface-active)] text-[var(--j-text)]"
+                                  : "border-[var(--j-border)] bg-[var(--j-bg-sub)] hover:bg-[var(--j-surface-hover)] text-[var(--j-text-dim)] hover:text-[var(--j-text)]"
+                              }`}
+                            >
+                              <SlidersHorizontal className="w-3 h-3" />
+                              <span className="hidden sm:inline">Studio</span>
+                              {activeStudioOptionCount > 0 && (
+                                <span className="tabular-nums text-[10px] font-mono opacity-80">
+                                  {activeStudioOptionCount}
+                                </span>
+                              )}
+                            </button>
+
+                            {showStudioPopover && (
+                              <div className="absolute right-0 bottom-9 z-50 w-[320px] sm:w-[360px] max-h-[70vh] overflow-y-auto rounded-xl border border-[var(--j-border-strong)] bg-[var(--j-surface)] shadow-2xl p-3 space-y-3.5 text-xs">
+                                <div className="flex items-center justify-between border-b border-[var(--j-border)] pb-2">
+                                  <div>
+                                    <div className="font-semibold text-[var(--j-text)]">Studio Options</div>
+                                    <div className="text-[10px] text-[var(--j-text-faint)]">
+                                      Style, motion, real photos & interactive features
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => setDesignOptions(DEFAULT_DESIGN_OPTIONS)}
+                                    className="text-[10px] text-[var(--j-text-dim)] hover:text-[var(--j-text)] cursor-pointer"
+                                  >
+                                    Reset
+                                  </button>
+                                </div>
+
+                                {/* Visual Style */}
+                                <div className="space-y-1.5">
+                                  <div className="text-[11px] font-medium text-[var(--j-text-dim)]">Visual Style</div>
+                                  <div className="flex flex-wrap gap-1">
+                                    {VISUAL_STYLE_CHOICES.map((c) => {
+                                      const active = designOptions.style === c.id;
+                                      return (
+                                        <button
+                                          key={c.id}
+                                          type="button"
+                                          onClick={() => setDesignOptions((prev) => ({ ...prev, style: c.id }))}
+                                          className={`px-2 py-1 rounded-md text-[11px] border cursor-pointer transition-colors ${
+                                            active
+                                              ? "border-[var(--j-border-strong)] bg-[var(--j-accent)] text-[var(--j-accent-fg)] font-medium"
+                                              : "border-[var(--j-border)] bg-[var(--j-bg-sub)] text-[var(--j-text-dim)] hover:text-[var(--j-text)]"
+                                          }`}
+                                        >
+                                          {c.label}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+
+                                {/* Motion & Effects */}
+                                <div className="space-y-1.5">
+                                  <div className="text-[11px] font-medium text-[var(--j-text-dim)]">Motion &amp; Effects</div>
+                                  <div className="grid grid-cols-4 gap-1 p-0.5 rounded-lg bg-[var(--j-bg-sub)] border border-[var(--j-border)]">
+                                    {MOTION_CHOICES.map((m) => {
+                                      const active = designOptions.motion === m.id;
+                                      return (
+                                        <button
+                                          key={m.id}
+                                          type="button"
+                                          onClick={() => setDesignOptions((prev) => ({ ...prev, motion: m.id }))}
+                                          className={`py-1 rounded-md text-[11px] cursor-pointer transition-colors ${
+                                            active
+                                              ? "bg-[var(--j-surface-active)] text-[var(--j-text)] font-medium"
+                                              : "text-[var(--j-text-dim)] hover:text-[var(--j-text)]"
+                                          }`}
+                                        >
+                                          {m.label}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+
+                                {/* Accent Color */}
+                                <div className="space-y-1.5">
+                                  <div className="text-[11px] font-medium text-[var(--j-text-dim)]">Accent Color</div>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {ACCENT_CHOICES.map((a) => {
+                                      const active = designOptions.accent === a.id;
+                                      return (
+                                        <button
+                                          key={a.id}
+                                          type="button"
+                                          onClick={() => setDesignOptions((prev) => ({ ...prev, accent: a.id }))}
+                                          className={`h-7 px-2 rounded-md border text-[11px] inline-flex items-center gap-1.5 cursor-pointer ${
+                                            active
+                                              ? "border-[var(--j-border-strong)] bg-[var(--j-surface-active)] text-[var(--j-text)] font-medium"
+                                              : "border-[var(--j-border)] bg-[var(--j-bg-sub)] text-[var(--j-text-dim)] hover:text-[var(--j-text)]"
+                                          }`}
+                                        >
+                                          <span
+                                            aria-hidden="true"
+                                            className="w-2.5 h-2.5 rounded-full shrink-0"
+                                            style={{ background: a.swatch }}
+                                          />
+                                          <span>{a.label}</span>
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+
+                                {/* Typography */}
+                                <div className="space-y-1.5">
+                                  <div className="text-[11px] font-medium text-[var(--j-text-dim)]">Typography</div>
+                                  <div className="flex flex-wrap gap-1">
+                                    {FONT_CHOICES.map((f) => {
+                                      const active = designOptions.fonts === f.id;
+                                      return (
+                                        <button
+                                          key={f.id}
+                                          type="button"
+                                          onClick={() => setDesignOptions((prev) => ({ ...prev, fonts: f.id }))}
+                                          className={`px-2 py-1 rounded-md text-[11px] border cursor-pointer ${
+                                            active
+                                              ? "border-[var(--j-border-strong)] bg-[var(--j-surface-active)] text-[var(--j-text)] font-medium"
+                                              : "border-[var(--j-border)] bg-[var(--j-bg-sub)] text-[var(--j-text-dim)] hover:text-[var(--j-text)]"
+                                          }`}
+                                        >
+                                          {f.label}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+
+                                {/* Interactive Feature Toggles */}
+                                <div className="space-y-1.5 border-t border-[var(--j-border)] pt-2.5">
+                                  <div className="text-[11px] font-medium text-[var(--j-text-dim)]">Features</div>
+                                  <div className="grid grid-cols-2 gap-1.5">
+                                    {(
+                                      [
+                                        { key: "include_images", label: "Real Photos" },
+                                        { key: "interactive_forms", label: "Forms & Booking" },
+                                        { key: "dark_mode_toggle", label: "Dark / Light Switch" },
+                                        { key: "multilingual", label: "EN / FR / AR + RTL" },
+                                        { key: "filters_search", label: "Filters & Search" },
+                                        { key: "charts_metrics", label: "Charts & Counters" },
+                                      ] as const
+                                    ).map((feat) => {
+                                      const on = Boolean(designOptions[feat.key]);
+                                      return (
+                                        <button
+                                          key={feat.key}
+                                          type="button"
+                                          onClick={() =>
+                                            setDesignOptions((prev) => ({ ...prev, [feat.key]: !prev[feat.key] }))
+                                          }
+                                          className={`h-8 px-2 rounded-lg border text-[11px] flex items-center justify-between gap-1.5 cursor-pointer ${
+                                            on
+                                              ? "border-[var(--j-border-strong)] bg-[var(--j-surface-active)] text-[var(--j-text)] font-medium"
+                                              : "border-[var(--j-border)] bg-[var(--j-bg-sub)] text-[var(--j-text-dim)]"
+                                          }`}
+                                        >
+                                          <span className="truncate">{feat.label}</span>
+                                          <span className={`w-3.5 h-3.5 rounded flex items-center justify-center shrink-0 ${on ? "bg-[var(--j-accent)] text-[var(--j-accent-fg)]" : "border border-[var(--j-border-strong)]"}`}>
+                                            {on && <Check className="w-2.5 h-2.5" />}
+                                          </span>
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+
+                                {/* Auto-open preview */}
+                                <div className="flex items-center justify-between border-t border-[var(--j-border)] pt-2">
+                                  <span className="text-[11px] text-[var(--j-text-dim)]">Auto-open Preview after build</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setAutoOpenPreview((v) => !v)}
+                                    className={`h-6 px-2 rounded-md border text-[10px] font-medium cursor-pointer ${
+                                      autoOpenPreview
+                                        ? "border-[var(--j-border-strong)] bg-[var(--j-accent)] text-[var(--j-accent-fg)]"
+                                        : "border-[var(--j-border)] bg-[var(--j-bg-sub)] text-[var(--j-text-dim)]"
+                                    }`}
+                                  >
+                                    {autoOpenPreview ? "ON" : "OFF"}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+
                           <div className="relative" ref={modePopoverRef}>
                             <button
                               type="button"
@@ -3109,9 +3791,30 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
                 </>
               )}
 
-              {/* PREVIEW VIEW (Unchanged LivePreviewPane) */}
+              {/* PREVIEW VIEW (Pro LivePreviewPane with Quick Enhance & Fullscreen) */}
               {mainView === "preview" && (
-                <LivePreviewPane files={files} entryPath={intelligence?.preview_entry} />
+                <LivePreviewPane
+                  files={files}
+                  entryPath={intelligence?.preview_entry}
+                  disabledActions={sending}
+                  onQuickUpgrade={(prompt) => void handleSend(prompt)}
+                  onExportZip={activeProject ? () => setShowExportModal(true) : undefined}
+                />
+              )}
+
+              {/* MEDIA LIBRARY VIEW (Real High-Res Photo Finder) */}
+              {mainView === "media" && (
+                <MediaLibraryPane
+                  onUseInChat={(img: OtexMediaImage) => {
+                    const snippet = `Add this real photo to the active website (use referrerpolicy="no-referrer" and crisp object-fit: cover framing):\n- URL: ${img.url}\n- Alt: ${img.alt}`;
+                    setComposer((prev) => (prev.trim() ? `${prev.trim()}\n\n${snippet}` : snippet));
+                    setMainView("chat");
+                    showToast("Photo added to chat composer.");
+                    setTimeout(() => composerRef.current?.focus(), 60);
+                  }}
+                  onNotify={showToast}
+                  onError={(m) => setError(m)}
+                />
               )}
 
               {/* Preserved Templates & Docs Views (accessible via More menu) */}

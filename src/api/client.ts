@@ -17,6 +17,10 @@ import type {
   Conversation,
   CookieConsentChoice,
   CookieConsentState,
+  ErrorEventRecord,
+  ErrorMonitoringSummary,
+  ErrorSeverity,
+  ErrorSource,
   GameProject,
   GameScale,
   ModelOption,
@@ -28,10 +32,12 @@ import type {
   OtexChatResponse,
   OtexCommandRun,
   OtexConversation,
+  OtexDesignOptions,
   OtexDocFormat,
   OtexFileSnapshot,
   OtexGeneratedDoc,
   OtexIntelligenceMode,
+  OtexMediaImage,
   OtexModeConfig,
   OtexModelOption,
   OtexProject,
@@ -43,12 +49,15 @@ import type {
   OtexTemplateSummary,
   PricingConfig,
   PricingCurrency,
+  ProfileResponse,
   QuotaState,
   SeasonStats,
   SupportMessageRecord,
+  SystemHealthReport,
   UpgradeRequestRecord,
   UploadedDocument,
   UserPlan,
+  UserProfile,
   Workflow,
   WorkflowRunStepResult,
   WorkflowStep,
@@ -88,6 +97,25 @@ export function getApiBaseUrl(): string {
   return memoryApiBaseUrl;
 }
 
+export function getExpectedBackendOrigin(): string {
+  if (memoryApiBaseUrl) {
+    try {
+      return new URL(memoryApiBaseUrl).origin;
+    } catch {
+      // Fallback to current window origin
+    }
+  }
+  return typeof window !== "undefined" ? window.location.origin : "";
+}
+
+const initialViteApiBase =
+  typeof import.meta !== "undefined" && import.meta.env
+    ? (import.meta.env.VITE_API_BASE_URL as string | undefined)
+    : undefined;
+if (initialViteApiBase) {
+  setApiBaseUrl(initialViteApiBase);
+}
+
 function resolveApiUrl(url: string): string {
   if (!memoryApiBaseUrl || /^https?:\/\//i.test(url)) return url;
   return `${memoryApiBaseUrl}${url.startsWith("/") ? url : `/${url}`}`;
@@ -123,6 +151,237 @@ export function setUnauthorizedHandler(handler: (() => void) | null) {
   unauthorizedHandler = handler;
 }
 
+const clientErrorHistory: number[] = [];
+const recentClientErrorSigs = new Map<string, number>();
+
+function scrubClientText(input: string, maxLen = 1500): string {
+  const cleaned = String(input || "")
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*/gi, "$1 [REDACTED]")
+    .replace(/\bAIza[0-9A-Za-z_-]{16,}\b/g, "[REDACTED_KEY]")
+    .replace(/\bsk-(?:live|test|proj|ant)?[A-Za-z0-9_-]{14,}\b/g, "[REDACTED_KEY]")
+    .replace(/\bgh[pousr]_[A-Za-z0-9_]{16,}\b/g, "[REDACTED_TOKEN]");
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen)}…` : cleaned;
+}
+
+export function reportClientError(payload: {
+  severity?: ErrorSeverity;
+  component?: string;
+  message: string;
+  stack?: string;
+  route?: string;
+  status_code?: number;
+}): void {
+  if (typeof window === "undefined" || typeof fetch !== "function") return;
+  const now = Date.now();
+  while (clientErrorHistory.length > 0 && now - clientErrorHistory[0] > 60_000) {
+    clientErrorHistory.shift();
+  }
+  if (clientErrorHistory.length >= 12) return;
+  const sig = `${payload.component || "ui"}:${payload.message.slice(0, 120)}`;
+  const prevAt = recentClientErrorSigs.get(sig) || 0;
+  if (now - prevAt < 5000) return;
+  recentClientErrorSigs.set(sig, now);
+  if (recentClientErrorSigs.size > 40) {
+    const firstKey = recentClientErrorSigs.keys().next().value;
+    if (firstKey) recentClientErrorSigs.delete(firstKey);
+  }
+  clientErrorHistory.push(now);
+
+  try {
+    void fetch(resolveApiUrl("/api/monitoring/client-error"), {
+      method: "POST",
+      credentials: "include",
+      keepalive: true,
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        ...(memoryAuthToken ? { Authorization: `Bearer ${memoryAuthToken}` } : {}),
+      },
+      body: JSON.stringify({
+        severity: payload.severity || "error",
+        component: String(payload.component || "frontend").slice(0, 80),
+        message: scrubClientText(payload.message, 800),
+        stack: payload.stack ? scrubClientText(payload.stack, 1800) : "",
+        route: String(payload.route || window.location.pathname || "/").slice(0, 180),
+        status_code: typeof payload.status_code === "number" ? payload.status_code : null,
+      }),
+    }).catch(() => {});
+  } catch {
+    // Telemetry must never throw
+  }
+}
+
+export interface OtexStreamCallbacks {
+  onStart?: (payload: { conversation?: OtexConversation | null; user_message?: OtexChatMessage }) => void;
+  onStatus?: (payload: { phase: string; label: string; detail?: string; build_run_id?: number }) => void;
+  onDelta?: (delta: string) => void;
+  onPlan?: (payload: {
+    name: string;
+    stack: string;
+    totalFiles: number;
+    totalBatches: number;
+    files: Array<{ path: string; role: string }>;
+    modelUsed?: string;
+  }) => void;
+  onBatchDone?: (payload: { batchIndex: number; totalBatches: number; filesGenerated: number; modelUsed: string }) => void;
+  onFile?: (payload: { project?: OtexProject | null; file: OtexProjectFile; files: OtexProjectFile[] }) => void;
+  onDone?: (payload: OtexChatResponse) => void;
+}
+
+export type OtexStreamError = Error & {
+  status?: number;
+  errorKind?: string;
+  retryable?: boolean;
+  buildRunId?: number;
+  partialProject?: OtexProject | null;
+  partialFiles?: OtexProjectFile[];
+  conversation?: OtexConversation | null;
+  userMessage?: OtexChatMessage;
+};
+
+async function consumeOtexSseStream(
+  url: string,
+  body: Record<string, unknown>,
+  callbacks?: OtexStreamCallbacks,
+  options?: { signal?: AbortSignal }
+): Promise<OtexChatResponse> {
+  const res = await fetch(resolveApiUrl(url), {
+    method: "POST",
+    credentials: "include",
+    signal: options?.signal,
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "text/event-stream",
+      "X-Requested-With": "XMLHttpRequest",
+      ...(memoryAuthToken ? { Authorization: `Bearer ${memoryAuthToken}` } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+
+  if (res.status === 401) {
+    unauthorizedHandler?.();
+  }
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    const err = new Error(String(data.detail || data.error || `Request failed (${res.status})`)) as OtexStreamError;
+    err.status = res.status;
+    if (typeof data.error_kind === "string") err.errorKind = data.error_kind;
+    if (typeof data.retryable === "boolean") err.retryable = data.retryable;
+    if (typeof data.build_run_id === "number") err.buildRunId = data.build_run_id;
+    if (data.partial_project) err.partialProject = data.partial_project as OtexProject;
+    if (Array.isArray(data.partial_files)) err.partialFiles = data.partial_files as OtexProjectFile[];
+    if (data.conversation) err.conversation = data.conversation as OtexConversation;
+    if (data.user_message) err.userMessage = data.user_message as OtexChatMessage;
+    throw err;
+  }
+  if (!res.body) {
+    throw new Error("Streaming response is not supported by this browser.");
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let donePayload: OtexChatResponse | null = null;
+  let streamErr: OtexStreamError | null = null;
+
+  const processBlock = (rawBlock: string) => {
+    const lines = rawBlock.split(/\r?\n/);
+    let eventName = "message";
+    const dataLines: string[] = [];
+    for (const line of lines) {
+      if (line.startsWith("event:")) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+    if (dataLines.length === 0) return;
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    if (eventName === "start") {
+      callbacks?.onStart?.(parsed as { conversation?: OtexConversation | null; user_message?: OtexChatMessage });
+    } else if (eventName === "status") {
+      callbacks?.onStatus?.(parsed as { phase: string; label: string; detail?: string; build_run_id?: number });
+    } else if (eventName === "delta") {
+      if (typeof parsed.text === "string" && parsed.text.length > 0) {
+        callbacks?.onDelta?.(parsed.text);
+      }
+    } else if (eventName === "plan") {
+      const filesArr = Array.isArray(parsed.files)
+        ? (parsed.files as Array<{ path: string; role: string }>)
+        : [];
+      const totalFilesRaw = Number(parsed.total_files ?? parsed.totalFiles ?? filesArr.length);
+      const totalBatchesRaw = Number(parsed.total_batches ?? parsed.totalBatches ?? 1);
+      callbacks?.onPlan?.({
+        name: String(parsed.project_name || parsed.name || "Project"),
+        stack: String(parsed.stack || "web"),
+        totalFiles: Number.isFinite(totalFilesRaw) && totalFilesRaw >= 0 ? totalFilesRaw : filesArr.length,
+        totalBatches: Number.isFinite(totalBatchesRaw) && totalBatchesRaw > 0 ? totalBatchesRaw : 1,
+        files: filesArr,
+        modelUsed: typeof parsed.model_used === "string" ? parsed.model_used : undefined,
+      });
+    } else if (eventName === "batch_done") {
+      const filesArr = Array.isArray(parsed.files) ? parsed.files : [];
+      const batchIndexRaw = Number(parsed.batch_index ?? parsed.batchIndex ?? 1);
+      const totalBatchesRaw = Number(parsed.total_batches ?? parsed.totalBatches ?? 1);
+      const filesGeneratedRaw = Number(parsed.files_generated ?? parsed.filesGenerated ?? filesArr.length);
+      callbacks?.onBatchDone?.({
+        batchIndex: Number.isFinite(batchIndexRaw) && batchIndexRaw > 0 ? batchIndexRaw : 1,
+        totalBatches: Number.isFinite(totalBatchesRaw) && totalBatchesRaw > 0 ? totalBatchesRaw : 1,
+        filesGenerated: Number.isFinite(filesGeneratedRaw) && filesGeneratedRaw >= 0 ? filesGeneratedRaw : filesArr.length,
+        modelUsed: String(parsed.model_used || parsed.modelUsed || "OTen AI"),
+      });
+    } else if (eventName === "file") {
+      callbacks?.onFile?.(parsed as { project?: OtexProject | null; file: OtexProjectFile; files: OtexProjectFile[] });
+    } else if (eventName === "done") {
+      donePayload = parsed as unknown as OtexChatResponse;
+      callbacks?.onDone?.(donePayload);
+    } else if (eventName === "error") {
+      const err = new Error(String(parsed.error || "OTEX agent stream failed.")) as OtexStreamError;
+      if (typeof parsed.error_kind === "string") err.errorKind = parsed.error_kind;
+      err.retryable = typeof parsed.retryable === "boolean" ? parsed.retryable : true;
+      if (typeof parsed.build_run_id === "number") err.buildRunId = parsed.build_run_id;
+      if (parsed.partial_project) err.partialProject = parsed.partial_project as OtexProject;
+      if (Array.isArray(parsed.partial_files)) err.partialFiles = parsed.partial_files as OtexProjectFile[];
+      if (parsed.conversation) err.conversation = parsed.conversation as OtexConversation;
+      if (parsed.user_message) err.userMessage = parsed.user_message as OtexChatMessage;
+      streamErr = err;
+    }
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let sepIdx = buffer.indexOf("\n\n");
+    while (sepIdx !== -1) {
+      const block = buffer.slice(0, sepIdx);
+      buffer = buffer.slice(sepIdx + 2);
+      if (block.trim()) processBlock(block);
+      sepIdx = buffer.indexOf("\n\n");
+    }
+  }
+  if (buffer.trim()) {
+    processBlock(buffer);
+  }
+
+  if (streamErr) {
+    throw streamErr;
+  }
+  if (!donePayload) {
+    const incomplete = new Error("Connection closed before OTEX Code finished responding.") as OtexStreamError;
+    incomplete.errorKind = "network";
+    incomplete.retryable = true;
+    throw incomplete;
+  }
+  return donePayload;
+}
+
 async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -146,20 +405,28 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
     unauthorizedHandler?.();
   }
   if (!res.ok) {
-    const err = new Error(data.detail || data.error || `Request failed (${res.status})`) as Error & {
+    const message = String(data.detail || data.error || `Request failed (${res.status})`);
+    if (res.status >= 500 && !url.startsWith("/api/monitoring/")) {
+      reportClientError({
+        severity: "error",
+        component: "api_client",
+        message,
+        route: url,
+        status_code: res.status,
+      });
+    }
+    const err = new Error(message) as OtexStreamError & {
       noAccountsYet?: boolean;
       upgradeRequired?: boolean;
-      status?: number;
-      errorKind?: string;
-      retryable?: boolean;
-      conversation?: unknown;
-      userMessage?: unknown;
     };
     err.status = res.status;
     if (data.no_accounts_yet) err.noAccountsYet = true;
     if (data.upgrade_required) err.upgradeRequired = true;
     if (typeof data.error_kind === "string") err.errorKind = data.error_kind;
     if (typeof data.retryable === "boolean") err.retryable = data.retryable;
+    if (typeof data.build_run_id === "number") err.buildRunId = data.build_run_id;
+    if (data.partial_project) err.partialProject = data.partial_project;
+    if (Array.isArray(data.partial_files)) err.partialFiles = data.partial_files;
     if (data.conversation) err.conversation = data.conversation;
     if (data.user_message) err.userMessage = data.user_message;
     throw err;
@@ -201,10 +468,13 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ email, code }),
     }),
-  loginWithFirebaseToken: (idToken: string) =>
+  loginWithFirebaseToken: (idToken: string, firebaseCreatedAt?: string | null) =>
     requestJson<AuthLoginSuccess>("/api/auth/firebase-session", {
       method: "POST",
-      body: JSON.stringify({ id_token: idToken }),
+      body: JSON.stringify({
+        id_token: idToken,
+        ...(firebaseCreatedAt ? { firebase_created_at: firebaseCreatedAt } : {}),
+      }),
     }),
   getOAuthProviders: () =>
     requestJson<{ github: boolean; discord: boolean; callback_url: string }>("/api/auth/oauth/providers"),
@@ -779,6 +1049,40 @@ export const api = {
         method: "DELETE",
         headers: memoryAdminConsoleToken ? { "X-Admin-Console-Token": memoryAdminConsoleToken } : {},
       }),
+    getHealthDashboard: (probeAi = false) =>
+      requestJson<SystemHealthReport>(`/api/admin-console/health-dashboard${probeAi ? "?probe_ai=true" : ""}`, {
+        headers: memoryAdminConsoleToken ? { "X-Admin-Console-Token": memoryAdminConsoleToken } : {},
+      }),
+    listErrors: (filters?: {
+      status?: "all" | "open" | "resolved";
+      severity?: "all" | ErrorSeverity;
+      source?: "all" | ErrorSource;
+      q?: string;
+    }) => {
+      const params = new URLSearchParams();
+      if (filters?.status && filters.status !== "all") params.set("status", filters.status);
+      if (filters?.severity && filters.severity !== "all") params.set("severity", filters.severity);
+      if (filters?.source && filters.source !== "all") params.set("source", filters.source);
+      if (filters?.q?.trim()) params.set("q", filters.q.trim());
+      const qs = params.toString();
+      return requestJson<{ errors: ErrorEventRecord[]; summary: ErrorMonitoringSummary }>(
+        `/api/admin-console/errors${qs ? `?${qs}` : ""}`,
+        {
+          headers: memoryAdminConsoleToken ? { "X-Admin-Console-Token": memoryAdminConsoleToken } : {},
+        }
+      );
+    },
+    resolveError: (id: number, resolved = true) =>
+      requestJson<{ ok: boolean; id: number; is_resolved: number }>(`/api/admin-console/errors/${id}/resolve`, {
+        method: "POST",
+        headers: memoryAdminConsoleToken ? { "X-Admin-Console-Token": memoryAdminConsoleToken } : {},
+        body: JSON.stringify({ resolved }),
+      }),
+    clearErrors: (mode: "resolved" | "all" = "resolved") =>
+      requestJson<{ ok: boolean; deleted: number }>(`/api/admin-console/errors?mode=${encodeURIComponent(mode)}`, {
+        method: "DELETE",
+        headers: memoryAdminConsoleToken ? { "X-Admin-Console-Token": memoryAdminConsoleToken } : {},
+      }),
   },
 
   submitSupportMessage: (payload: { name: string; email: string; subject: string; message: string }) =>
@@ -860,6 +1164,7 @@ export const api = {
         model?: string;
         auto_apply?: boolean;
         request_id?: string;
+        design_options?: OtexDesignOptions;
       },
       options?: { signal?: AbortSignal }
     ) =>
@@ -868,8 +1173,52 @@ export const api = {
         body: JSON.stringify(payload),
         signal: options?.signal,
       }),
+    sendChatStream: (
+      payload: {
+        message: string;
+        project_id: number | null;
+        conversation_id?: number | null;
+        file_ids?: number[];
+        intelligence_mode?: OtexIntelligenceMode;
+        model?: string;
+        auto_apply?: boolean;
+        request_id?: string;
+        design_options?: OtexDesignOptions;
+      },
+      callbacks?: OtexStreamCallbacks,
+      options?: { signal?: AbortSignal }
+    ) => consumeOtexSseStream("/api/otex/chat/stream", payload, callbacks, options),
+    resumeChatStream: (
+      buildRunId: number,
+      callbacks?: OtexStreamCallbacks,
+      options?: { signal?: AbortSignal }
+    ) => consumeOtexSseStream("/api/otex/chat/resume", { build_run_id: buildRunId, stream: true }, callbacks, options),
+    searchMedia: (
+      query: string,
+      opts?: { limit?: number; orientation?: "landscape" | "portrait" | "any" }
+    ) => {
+      const qs = new URLSearchParams({
+        q: query,
+        limit: String(opts?.limit ?? 9),
+        orientation: opts?.orientation ?? "landscape",
+      });
+      return requestJson<{ query: string; images: OtexMediaImage[] }>(`/api/otex/media/search?${qs.toString()}`);
+    },
     getModels: () =>
       requestJson<{ configured: boolean; modes: OtexModeConfig[]; models: OtexModelOption[] }>("/api/otex/models"),
+    clearProjectFiles: (projectId: number) =>
+      requestJson<{ cleared: boolean; deleted_files: number; files: OtexProjectFile[] }>(
+        `/api/otex/projects/${projectId}/clear-files`,
+        { method: "POST" }
+      ),
+    updateWorkspaceActionStatus: (
+      messageId: number,
+      status: "completed_deleted_project" | "completed_cleared_files" | "completed_cleared_chat" | "cancelled"
+    ) =>
+      requestJson<{ ok: boolean }>(`/api/otex/chat/messages/${messageId}/workspace-action`, {
+        method: "PATCH",
+        body: JSON.stringify({ status }),
+      }),
     getProject: (projectId: number) =>
       requestJson<{ project: OtexProject; files: OtexProjectFile[] }>(`/api/otex/projects/${projectId}`),
     updateProject: (
@@ -1147,6 +1496,15 @@ export const api = {
     },
   },
 
+  profile: {
+    get: () => requestJson<ProfileResponse>("/api/profile"),
+    updateUsername: (username: string) =>
+      requestJson<{ ok: boolean; profile: UserProfile }>("/api/profile", {
+        method: "PATCH",
+        body: JSON.stringify({ username }),
+      }),
+  },
+
   plugins: {
     getStatus: () =>
       requestJson<{
@@ -1159,7 +1517,13 @@ export const api = {
     getOAuthUrl: (provider: "github" | "canva" | "spotify") =>
       requestJson<{ url: string }>(`/api/plugins/oauth/url?provider=${encodeURIComponent(provider)}`),
     disconnect: (provider: "github" | "canva" | "spotify") =>
-      requestJson<{ ok: boolean }>(`/api/plugins/${encodeURIComponent(provider)}/disconnect`, {
+      requestJson<{
+        ok: boolean;
+        provider?: string;
+        disconnected?: boolean;
+        revoked_remotely?: boolean;
+        revocation_supported?: boolean;
+      }>(`/api/plugins/${encodeURIComponent(provider)}/disconnect`, {
         method: "POST",
       }),
     sendGmail: (googleAccessToken: string, payload: { to: string; subject: string; body: string }) =>

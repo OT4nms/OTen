@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { CheckCircle2, Clock, Crown, Lock, RefreshCw, Sparkles, TerminalSquare } from "lucide-react";
+import { CheckCircle2, Crown, RefreshCw, Sparkles, TerminalSquare } from "lucide-react";
 import { api } from "../api/client";
 import type { PricingConfig, PricingCurrency, QuotaState } from "../types";
 
@@ -22,8 +22,6 @@ function formatCurrency(amount: number, currency: PricingCurrency): string {
 
 export function PricingPanel({
   isAuthenticated,
-  quota,
-  userEmail,
   onRefreshSession,
   onAuthPrompt,
   onOpenOtex,
@@ -31,33 +29,7 @@ export function PricingPanel({
   const [pricing, setPricing] = useState<PricingConfig | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshingStatus, setRefreshingStatus] = useState(false);
-  const [requestingOtex, setRequestingOtex] = useState(false);
-  const [otexNotice, setOtexNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-
-  const otexUnlocked = Boolean(
-    quota?.otex_code_unlocked ||
-      quota?.plan === "pro" ||
-      String(userEmail || "").trim().toLowerCase() === "popstare22@gmail.com"
-  );
-
-  const handleRequestOtexAccess = async () => {
-    if (!isAuthenticated) {
-      onAuthPrompt?.("register");
-      return;
-    }
-    setRequestingOtex(true);
-    setError(null);
-    setOtexNotice(null);
-    try {
-      await api.requestProUpgrade("monthly", "Requesting paid access to OTEX Code.", "otex_code");
-      setOtexNotice("Upgrade request sent. Access activates once approved by the administrator.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not submit upgrade request.");
-    } finally {
-      setRequestingOtex(false);
-    }
-  };
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -66,7 +38,7 @@ export function PricingPanel({
       const pRes = await api.getPricing();
       setPricing(pRes.pricing);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load pricing.");
+      setError(err instanceof Error ? err.message : "Failed to load plans.");
     } finally {
       setLoading(false);
     }
@@ -108,11 +80,11 @@ export function PricingPanel({
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="space-y-1.5 max-w-2xl">
             <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[var(--j-text)] [text-wrap:balance]">
-              OTen Plans &amp; Roadmap
+              OTen Plans &amp; Access
             </h1>
             <p className="text-xs sm:text-sm text-[var(--j-text-dim)] leading-relaxed">
-              OTen Standard is active for everyone with unlimited chat, unlimited tokens, unlimited photos, and
-              unlimited PDF files. OTen Pro is coming soon.
+              OTen Standard, OTen Pro, and OTEX Code are completely free and active for everyone with unlimited chat,
+              tokens, photos, PDFs, Deep OSINT, and AI project engineering.
             </p>
           </div>
 
@@ -122,7 +94,7 @@ export function PricingPanel({
               onClick={() => void handleRefreshPlan()}
               disabled={refreshingStatus}
               title="Refresh plan status"
-              className="h-9 px-3 rounded-xl bg-[var(--j-surface)] border border-[var(--j-border)] text-xs font-medium text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] inline-flex items-center gap-1.5 whitespace-nowrap"
+              className="h-9 px-3 rounded-xl bg-[var(--j-surface)] border border-[var(--j-border)] text-xs font-medium text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshingStatus ? "animate-spin" : ""}`} />
               <span>Refresh</span>
@@ -134,22 +106,16 @@ export function PricingPanel({
           <div className="rounded-xl border border-red-500/35 bg-red-950/60 px-4 py-3 text-xs text-red-200">{error}</div>
         )}
 
-        {otexNotice && (
-          <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/50 px-4 py-3 text-xs text-emerald-200">
-            {otexNotice}
-          </div>
-        )}
-
         {/* Active Unlimited Strip */}
         {isAuthenticated && (
           <div className="rounded-2xl bg-[var(--j-surface)] border border-[var(--j-border)] p-4 flex flex-wrap items-center justify-between gap-4">
             <div className="space-y-0.5">
               <div className="text-xs font-semibold text-[var(--j-text)] flex flex-wrap items-center gap-2">
                 <Sparkles className="w-3.5 h-3.5 text-white" />
-                <span>Current Plan: OTen Standard (Unlimited){otexUnlocked ? " + OTEX Code" : ""}</span>
+                <span>Current Plan: OTen Pro + OTEX Code (Free &amp; Unlocked)</span>
               </div>
               <div className="text-xs text-[var(--j-text-dim)] font-mono tabular-nums">
-                Unlimited Chat · Unlimited Tokens · Unlimited Photos · Unlimited PDF &amp; Code Files
+                Unlimited Chat · OTen Pro OSINT &amp; Memory · OTEX Code Workspace · $0 / forever
               </div>
             </div>
           </div>
@@ -157,17 +123,17 @@ export function PricingPanel({
 
         {/* Three Cards */}
         <div className="grid md:grid-cols-3 gap-5 items-stretch">
-          {/* Standard OTen (Unlimited) */}
-          <div className="rounded-2xl oten-panel border-2 border-white p-6 flex flex-col justify-between gap-6">
+          {/* Standard OTen (Free) */}
+          <div className="rounded-2xl bg-[var(--j-surface)] border border-[var(--j-border-strong)] p-6 flex flex-col justify-between gap-6">
             <div className="space-y-4">
               <div className="space-y-1">
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="font-display text-lg font-bold text-[var(--j-text)]">OTen Standard</h2>
                   <span className="px-2 py-0.5 rounded-md bg-white text-black text-[10px] font-bold uppercase tracking-wider">
-                    Active
+                    Free · Active
                   </span>
                 </div>
-                <p className="text-xs text-[var(--j-text-dim)]">Full unlimited access for everyone</p>
+                <p className="text-xs text-[var(--j-text-dim)]">Full unlimited core chat &amp; documents</p>
               </div>
 
               <div className="pt-2 border-t border-[var(--j-border)]">
@@ -182,18 +148,32 @@ export function PricingPanel({
                 </p>
               </div>
 
+              <div className="space-y-2.5 text-xs text-[var(--j-text-dim)]">
+                <div className="flex items-start gap-2.5">
+                  <CheckCircle2 className="w-4 h-4 text-[var(--j-text)] shrink-0 mt-0.5" />
+                  <span>Unlimited multilingual chat &amp; voice input</span>
+                </div>
+                <div className="flex items-start gap-2.5">
+                  <CheckCircle2 className="w-4 h-4 text-[var(--j-text)] shrink-0 mt-0.5" />
+                  <span>Unlimited PDF, code, and photo uploads</span>
+                </div>
+                <div className="flex items-start gap-2.5">
+                  <CheckCircle2 className="w-4 h-4 text-[var(--j-text)] shrink-0 mt-0.5" />
+                  <span>OTen Fast mode &amp; offline local Ollama support</span>
+                </div>
+              </div>
             </div>
 
             <div>
               {isAuthenticated ? (
-                <div className="h-11 rounded-xl bg-white text-black text-xs font-semibold flex items-center justify-center">
-                  Your Active Unlimited Plan
+                <div className="h-11 rounded-xl border border-[var(--j-border-strong)] bg-[var(--j-bg)] text-[var(--j-text)] text-xs font-semibold flex items-center justify-center">
+                  Included Free
                 </div>
               ) : (
                 <button
                   type="button"
                   onClick={() => onAuthPrompt?.("register")}
-                  className="w-full h-11 rounded-xl bg-white text-black text-xs font-semibold hover:bg-neutral-200"
+                  className="w-full h-11 rounded-xl bg-white text-black text-xs font-semibold hover:bg-neutral-200 cursor-pointer"
                 >
                   Start Free · Unlimited
                 </button>
@@ -201,14 +181,8 @@ export function PricingPanel({
             </div>
           </div>
 
-          {/* OTEX Code — Paid Engineering & Security Studio */}
-          <div
-            className={`rounded-2xl p-6 flex flex-col justify-between gap-6 ${
-              otexUnlocked
-                ? "oten-panel border-2 border-white"
-                : "bg-[var(--j-surface)] border border-[var(--j-border-strong)]"
-            }`}
-          >
+          {/* OTEX Code — Free Engineering & Security Studio */}
+          <div className="rounded-2xl oten-panel border-2 border-white p-6 flex flex-col justify-between gap-6">
             <div className="space-y-4">
               <div className="space-y-1">
                 <div className="flex items-center justify-between gap-2">
@@ -216,31 +190,24 @@ export function PricingPanel({
                     <TerminalSquare className="w-4 h-4 text-white" />
                     <span>OTEX Code</span>
                   </h2>
-                  <span
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-mono font-bold uppercase tracking-wider ${
-                      otexUnlocked
-                        ? "bg-white text-black"
-                        : "border border-[var(--j-border-strong)] bg-[var(--j-bg)] text-[var(--j-text)]"
-                    }`}
-                  >
-                    {!otexUnlocked && <Lock className="w-3 h-3" />}
-                    <span>{otexUnlocked ? "Unlocked" : "Paid"}</span>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-mono font-bold uppercase tracking-wider bg-white text-black">
+                    <span>Free · Unlocked</span>
                   </span>
                 </div>
                 <p className="text-xs text-[var(--j-text-dim)]">
-                  Paid AI coding &amp; vulnerability auditing workspace
+                  Free AI coding &amp; vulnerability auditing workspace for all users
                 </p>
               </div>
 
               <div className="pt-2 border-t border-[var(--j-border)]">
                 <div className="flex items-baseline gap-1.5">
                   <span className="text-3xl font-bold font-mono tabular-nums text-[var(--j-text)]">
-                    {formatCurrency(pricing.price_monthly > 0 ? pricing.price_monthly : 15, pricing.currency)}
+                    {formatCurrency(0, pricing.currency)}
                   </span>
-                  <span className="text-xs text-[var(--j-text-dim)]">/ month</span>
+                  <span className="text-xs text-[var(--j-text-dim)]">/ forever</span>
                 </div>
                 <p className="text-[11px] text-[var(--j-text-faint)] mt-1">
-                  Server-verified license · included with OTen Pro
+                  Free forever · unlocked automatically for every account
                 </p>
               </div>
 
@@ -259,16 +226,16 @@ export function PricingPanel({
                 </div>
                 <div className="flex items-start gap-2.5">
                   <CheckCircle2 className="w-4 h-4 text-[var(--j-text)] shrink-0 mt-0.5" />
-                  <span>One-click Apply Patch, secure fix generation &amp; export bundle</span>
+                  <span>One-click Apply Patch, terminal runner &amp; ZIP export</span>
                 </div>
               </div>
             </div>
 
-            {otexUnlocked ? (
+            {isAuthenticated ? (
               <button
                 type="button"
                 onClick={onOpenOtex}
-                className="w-full h-11 rounded-xl bg-white text-black text-xs font-semibold hover:bg-neutral-200 inline-flex items-center justify-center gap-2"
+                className="w-full h-11 rounded-xl bg-white text-black text-xs font-semibold hover:bg-neutral-200 inline-flex items-center justify-center gap-2 cursor-pointer"
               >
                 <TerminalSquare className="w-3.5 h-3.5" />
                 <span>Open OTEX Code</span>
@@ -276,18 +243,17 @@ export function PricingPanel({
             ) : (
               <button
                 type="button"
-                onClick={() => void handleRequestOtexAccess()}
-                disabled={requestingOtex}
-                className="w-full h-11 rounded-xl bg-white text-black text-xs font-semibold hover:bg-neutral-200 disabled:opacity-50 inline-flex items-center justify-center gap-2"
+                onClick={() => onAuthPrompt?.("register")}
+                className="w-full h-11 rounded-xl bg-white text-black text-xs font-semibold hover:bg-neutral-200 inline-flex items-center justify-center gap-2 cursor-pointer"
               >
-                <Lock className="w-3.5 h-3.5" />
-                <span>{requestingOtex ? "Sending Request..." : "Request OTEX Code Access"}</span>
+                <TerminalSquare className="w-3.5 h-3.5" />
+                <span>Start Free with OTEX Code</span>
               </button>
             )}
           </div>
 
-          {/* OTen Pro — Is Coming */}
-          <div className="rounded-2xl bg-[var(--j-surface)] border border-[var(--j-border)] p-6 flex flex-col justify-between gap-6">
+          {/* OTen Pro — Free for Everyone */}
+          <div className="rounded-2xl oten-panel border-2 border-white p-6 flex flex-col justify-between gap-6">
             <div className="space-y-4">
               <div className="space-y-1">
                 <div className="flex items-center justify-between gap-2">
@@ -295,18 +261,22 @@ export function PricingPanel({
                     <Crown className="w-4 h-4 text-white" />
                     <span>OTen Pro</span>
                   </h2>
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--j-border-strong)] bg-[var(--j-bg)] text-[10px] font-mono font-bold uppercase tracking-wider text-[var(--j-text)]">
-                    <Clock className="w-3 h-3" />
-                    <span>Is Coming</span>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white text-black text-[10px] font-mono font-bold uppercase tracking-wider">
+                    <span>Free · Active</span>
                   </span>
                 </div>
-                <p className="text-xs text-[var(--j-text-dim)]">OTen Pro is coming soon</p>
+                <p className="text-xs text-[var(--j-text-dim)]">Full Deep OSINT, Image Intelligence &amp; Long-Term Memory</p>
               </div>
 
               <div className="pt-2 border-t border-[var(--j-border)]">
-                <div className="text-2xl font-bold font-display text-[var(--j-text)]">Is Coming</div>
+                <div className="flex items-baseline gap-1.5">
+                  <span className="text-3xl font-bold font-mono tabular-nums text-[var(--j-text)]">
+                    {formatCurrency(0, pricing.currency)}
+                  </span>
+                  <span className="text-xs text-[var(--j-text-dim)]">/ forever</span>
+                </div>
                 <p className="text-[11px] text-[var(--j-text-faint)] mt-1">
-                  Currently unavailable while Standard remains unlimited for everyone
+                  Completely free and active for all signed-in users
                 </p>
               </div>
 
@@ -332,21 +302,25 @@ export function PricingPanel({
                   <span>Private Long-Term Memory across all conversations</span>
                 </div>
               </div>
-
             </div>
 
-            <button
-              type="button"
-              disabled
-              className="w-full h-11 rounded-xl border border-[var(--j-border)] bg-[var(--j-bg)] text-xs font-semibold text-[var(--j-text-faint)] cursor-not-allowed inline-flex items-center justify-center gap-2"
-            >
-              <Clock className="w-3.5 h-3.5" />
-              <span>OTen Pro · Is Coming</span>
-            </button>
+            {isAuthenticated ? (
+              <div className="h-11 rounded-xl bg-white text-black text-xs font-semibold flex items-center justify-center gap-2">
+                <Crown className="w-3.5 h-3.5" />
+                <span>OTen Pro · Active &amp; Free</span>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onAuthPrompt?.("register")}
+                className="w-full h-11 rounded-xl bg-white text-black text-xs font-semibold hover:bg-neutral-200 inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Crown className="w-3.5 h-3.5" />
+                <span>Start Free with OTen Pro</span>
+              </button>
+            )}
           </div>
-
         </div>
-
       </div>
     </div>
   );

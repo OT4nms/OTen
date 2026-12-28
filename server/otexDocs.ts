@@ -411,15 +411,46 @@ export async function inspectZipBuffer(buffer: Buffer): Promise<{
   return { entries: entries.slice(0, 250), extractable_files: extractable };
 }
 
+const MAX_SPREADSHEET_BUFFER_BYTES = 5 * 1024 * 1024;
+const UNSAFE_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+export function sanitizeSpreadsheetRow(row: Record<string, unknown>): Record<string, unknown> {
+  const clean: Record<string, unknown> = Object.create(null);
+  let cols = 0;
+  for (const [k, v] of Object.entries(row)) {
+    if (cols >= 30) break;
+    const key = String(k).slice(0, 80);
+    if (!key || UNSAFE_OBJECT_KEYS.has(key) || /^(?:__proto__|constructor|prototype)(?:_NaN)?$/i.test(key)) continue;
+    clean[key] = typeof v === "string" ? v.slice(0, 500) : v;
+    cols += 1;
+  }
+  return { ...clean };
+}
+
 export function parseSpreadsheetBuffer(buffer: Buffer): {
   sheets: Array<{ name: string; rows: number; columns: string[]; preview: Array<Record<string, unknown>> }>;
 } {
-  const wb = XLSX.read(buffer, { type: "buffer" });
-  const sheets = wb.SheetNames.slice(0, 10).map((name) => {
-    const ws = wb.Sheets[name];
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+    throw new Error("Empty spreadsheet file.");
+  }
+  if (buffer.length > MAX_SPREADSHEET_BUFFER_BYTES) {
+    throw new Error("Spreadsheet exceeds the 5 MB inspection limit.");
+  }
+  const wb = XLSX.read(buffer, {
+    type: "buffer",
+    sheetRows: 500,
+    cellFormula: false,
+    cellHTML: false,
+    cellNF: false,
+    cellStyles: false,
+  });
+  const sheets = wb.SheetNames.slice(0, 10).map((rawName) => {
+    const name = String(rawName || "Sheet").slice(0, 64);
+    const ws = wb.Sheets[rawName];
     const json = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: "" });
-    const columns = json[0] ? Object.keys(json[0]).slice(0, 30) : [];
-    return { name, rows: json.length, columns, preview: json.slice(0, 25) };
+    const safeRows = json.map(sanitizeSpreadsheetRow);
+    const columns = safeRows[0] ? Object.keys(safeRows[0]).slice(0, 30) : [];
+    return { name, rows: safeRows.length, columns, preview: safeRows.slice(0, 25) };
   });
   return { sheets };
 }

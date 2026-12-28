@@ -1,11 +1,15 @@
 import { FormEvent, KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  AlertTriangle,
   Ban,
   CheckCircle2,
+  Cpu,
   CreditCard,
+  Database,
   Eye,
   EyeOff,
+  HeartPulse,
   History,
   Inbox,
   LayoutDashboard,
@@ -18,6 +22,7 @@ import {
   RefreshCw,
   ScrollText,
   Search,
+  Server,
   Shield,
   Terminal,
   Trash2,
@@ -33,9 +38,14 @@ import type {
   AdminUserDetails,
   AdminUserMessage,
   AdminUserRecord,
+  ErrorEventRecord,
+  ErrorMonitoringSummary,
+  ErrorSource,
+  HealthComponentStatus,
   PricingConfig,
   PricingCurrency,
   SupportMessageRecord,
+  SystemHealthReport,
   UpgradeRequestRecord,
 } from "../types";
 import {
@@ -48,6 +58,8 @@ import {
 
 export type AdminDashboardView =
   | "overview"
+  | "health"
+  | "errors"
   | "users"
   | "history"
   | "pricing"
@@ -83,12 +95,33 @@ function formatCompact(n: number): string {
   return String(n);
 }
 
+function formatDurationSeconds(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${s % 60}s`;
+  return `${s}s`;
+}
+
+function statusTextTone(status: HealthComponentStatus | "active" | "configured" | "ready" | "cooldown"): string {
+  if (status === "healthy" || status === "active" || status === "ready") return "text-emerald-300";
+  if (status === "configured") return "text-sky-300";
+  if (status === "degraded" || status === "cooldown") return "text-amber-300";
+  if (status === "unhealthy" || status === "unreachable") return "text-red-300";
+  return "text-[var(--j-text-dim)]";
+}
+
 function isOwnerEmail(email: string | null | undefined): boolean {
   return String(email || "").trim().toLowerCase() === "popstare22@gmail.com";
 }
 
 const NAV_ITEMS: Array<{ id: AdminDashboardView; label: string; icon: typeof LayoutDashboard }> = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
+  { id: "health", label: "System Health", icon: HeartPulse },
+  { id: "errors", label: "Error Monitor", icon: AlertTriangle },
   { id: "users", label: "Users", icon: Users },
   { id: "history", label: "History", icon: History },
   { id: "pricing", label: "Pricing", icon: CreditCard },
@@ -130,6 +163,15 @@ export function AdminTerminalModal({
   const [requests, setRequests] = useState<UpgradeRequestRecord[]>([]);
   const [supportMessages, setSupportMessages] = useState<SupportMessageRecord[]>([]);
   const [pricing, setPricing] = useState<PricingConfig | null>(null);
+  const [healthReport, setHealthReport] = useState<SystemHealthReport | null>(null);
+  const [loadingHealth, setLoadingHealth] = useState(false);
+  const [probingAi, setProbingAi] = useState(false);
+  const [errorEvents, setErrorEvents] = useState<ErrorEventRecord[]>([]);
+  const [errorSummary, setErrorSummary] = useState<ErrorMonitoringSummary | null>(null);
+  const [errorStatusFilter, setErrorStatusFilter] = useState<"all" | "open" | "resolved">("all");
+  const [errorSourceFilter, setErrorSourceFilter] = useState<"all" | ErrorSource>("all");
+  const [errorSearch, setErrorSearch] = useState("");
+  const [expandedErrorId, setExpandedErrorId] = useState<number | null>(null);
 
   // Pricing form state
   const [pCurrency, setPCurrency] = useState<PricingCurrency>("USD");
@@ -218,19 +260,54 @@ export function AdminTerminalModal({
     }
   }, []);
 
+  const loadHealthReport = useCallback(async (probeAi = false) => {
+    if (probeAi) setProbingAi(true);
+    else setLoadingHealth(true);
+    try {
+      const report = await api.adminConsole.getHealthDashboard(probeAi);
+      setHealthReport(report);
+      return report;
+    } finally {
+      setLoadingHealth(false);
+      setProbingAi(false);
+    }
+  }, []);
+
+  const loadErrorMonitorData = useCallback(
+    async (overrides?: { status?: "all" | "open" | "resolved"; source?: "all" | ErrorSource; q?: string }) => {
+      const res = await api.adminConsole.listErrors({
+        status: overrides?.status ?? errorStatusFilter,
+        source: overrides?.source ?? errorSourceFilter,
+        q: overrides?.q ?? errorSearch,
+      });
+      setErrorEvents(res.errors);
+      setErrorSummary(res.summary);
+      return res;
+    },
+    [errorSearch, errorSourceFilter, errorStatusFilter]
+  );
+
   const loadOverviewData = useCallback(async () => {
-    const [ov, uRes, lRes, rRes, sRes] = await Promise.all([
+    const [ov, uRes, lRes, rRes, sRes, errRes] = await Promise.all([
       api.adminConsole.getOverview(),
       api.adminConsole.listUsers("", "all"),
       api.adminConsole.getActivity(),
       api.adminConsole.getUpgradeRequests(),
       api.adminConsole.getSupportMessages().catch(() => ({ messages: [] as SupportMessageRecord[] })),
+      api.adminConsole.listErrors({ status: "all" }).catch(() => ({
+        errors: [] as ErrorEventRecord[],
+        summary: null as ErrorMonitoringSummary | null,
+      })),
     ]);
     setOverview(ov);
     setUsersList(uRes.users);
     setActivityLogs(lRes.logs);
     setRequests(rRes.requests);
     setSupportMessages(sRes.messages);
+    if (errRes.summary) {
+      setErrorSummary(errRes.summary);
+      setErrorEvents(errRes.errors);
+    }
     return uRes.users;
   }, []);
 
@@ -488,10 +565,51 @@ export function AdminTerminalModal({
     setBusy(true);
     try {
       await syncCloudQuietly();
-      await Promise.all([loadOverviewData(), loadPricingData()]);
+      await Promise.all([
+        loadOverviewData(),
+        loadPricingData(),
+        view === "health" ? loadHealthReport(false) : Promise.resolve(),
+        view === "errors" ? loadErrorMonitorData() : Promise.resolve(),
+      ]);
       flash("Dashboard refreshed.", "ok");
     } catch (err) {
       flash(err instanceof Error ? err.message : "Refresh failed.", "err");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!open || !unlocked) return;
+    if (view === "health" && !healthReport && !loadingHealth) {
+      void loadHealthReport(false).catch(() => {});
+    } else if (view === "errors") {
+      void loadErrorMonitorData().catch(() => {});
+    }
+  }, [open, unlocked, view, healthReport, loadingHealth, loadHealthReport, loadErrorMonitorData]);
+
+  const handleToggleErrorResolved = async (ev: ErrorEventRecord) => {
+    const nextResolved = Number(ev.is_resolved) !== 1;
+    setBusy(true);
+    try {
+      await api.adminConsole.resolveError(ev.id, nextResolved);
+      await loadErrorMonitorData();
+      flash(`Error #${ev.id} marked ${nextResolved ? "resolved" : "open"}.`, "ok");
+    } catch (err) {
+      flash(err instanceof Error ? err.message : "Failed to update error status.", "err");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleClearResolvedErrors = async () => {
+    setBusy(true);
+    try {
+      const res = await api.adminConsole.clearErrors("resolved");
+      await loadErrorMonitorData();
+      flash(`Cleared ${res.deleted} resolved error signature(s).`, "ok");
+    } catch (err) {
+      flash(err instanceof Error ? err.message : "Failed to clear errors.", "err");
     } finally {
       setBusy(false);
     }
@@ -965,11 +1083,13 @@ export function AdminTerminalModal({
                 const count =
                   item.id === "users"
                     ? usersList.length
-                    : item.id === "requests" && pendingRequestCount > 0
-                      ? pendingRequestCount
-                      : item.id === "support" && openSupportCount > 0
-                        ? openSupportCount
-                        : null;
+                    : item.id === "errors" && (errorSummary?.open_count || 0) > 0
+                      ? errorSummary?.open_count || 0
+                      : item.id === "requests" && pendingRequestCount > 0
+                        ? pendingRequestCount
+                        : item.id === "support" && openSupportCount > 0
+                          ? openSupportCount
+                          : null;
                 return (
                   <button
                     key={item.id}
@@ -1150,6 +1270,471 @@ export function AdminTerminalModal({
                         )}
                       </div>
                     </div>
+                  </div>
+                </div>
+              )}
+
+              {view === "health" && (
+                <div className="space-y-5 max-w-5xl">
+                  <div className="flex flex-wrap items-end justify-between gap-3">
+                    <div>
+                      <h2 className="font-display text-lg font-semibold text-[var(--j-text)]">System Health</h2>
+                      <p className="text-xs text-[var(--j-text-dim)] mt-0.5">
+                        Live availability, latency, database integrity, AI cooldowns, workers, and recent snapshots.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={loadingHealth || probingAi}
+                        onClick={() => void loadHealthReport(false)}
+                        className="h-8 px-3 rounded-lg border border-[var(--j-border)] bg-[var(--j-surface)] text-xs font-medium text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] inline-flex items-center gap-1.5 disabled:opacity-45 cursor-pointer"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${loadingHealth ? "animate-spin" : ""}`} />
+                        <span>Refresh Checks</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={loadingHealth || probingAi}
+                        onClick={() =>
+                          void loadHealthReport(true)
+                            .then(() => flash("Live AI health probe finished.", "ok"))
+                            .catch((err) => flash(err instanceof Error ? err.message : "Probe failed.", "err"))
+                        }
+                        className="h-8 px-3 rounded-lg bg-white text-black text-xs font-semibold hover:bg-neutral-200 inline-flex items-center gap-1.5 disabled:opacity-45 cursor-pointer"
+                      >
+                        <Cpu className="w-3.5 h-3.5" />
+                        <span>{probingAi ? "Probing AI..." : "Run Live AI Probe"}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {!healthReport ? (
+                    <div className="rounded-xl border border-[var(--j-border)] bg-[var(--j-surface)] p-8 text-center text-xs text-[var(--j-text-dim)]">
+                      {loadingHealth ? "Running system health checks..." : "Click Refresh Checks to run live system diagnostics."}
+                    </div>
+                  ) : (
+                    <>
+                      {/* Overall Rollup Strip */}
+                      <div className="rounded-xl border border-[var(--j-border)] bg-[var(--j-surface)] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 text-xs">
+                          <span className="text-[var(--j-text-dim)]">Overall Status</span>
+                          <span className={`font-mono font-semibold uppercase ${statusTextTone(healthReport.overall_status)}`}>
+                            {healthReport.overall_status}
+                          </span>
+                          <span className="text-[var(--j-text-faint)]">·</span>
+                          <span className="font-mono tabular-nums text-[var(--j-text-faint)]">
+                            Checked {healthReport.checked_at}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-4 text-xs font-mono tabular-nums text-[var(--j-text-dim)]">
+                          <span>Uptime {formatDurationSeconds(healthReport.backend.uptime_seconds)}</span>
+                          <span>Node {healthReport.backend.node_version}</span>
+                          <span>RSS {healthReport.backend.memory_rss_mb} MB</span>
+                        </div>
+                      </div>
+
+                      {/* 4 Core Subsystems Grid */}
+                      <div className="grid md:grid-cols-2 gap-3">
+                        {/* Backend & API */}
+                        <div className="rounded-xl border border-[var(--j-border)] bg-[var(--j-surface)] p-4 space-y-2.5">
+                          <div className="flex items-center justify-between">
+                            <span className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--j-text)]">
+                              <Server className="w-3.5 h-3.5 text-[var(--j-text-dim)]" />
+                              <span>Backend &amp; API</span>
+                            </span>
+                            <span className={`text-[11px] font-mono uppercase ${statusTextTone(healthReport.backend.status)}`}>
+                              {healthReport.backend.status}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-3 gap-2 text-xs font-mono tabular-nums pt-1">
+                            <div>
+                              <div className="text-[11px] text-[var(--j-text-faint)]">Avg / P95</div>
+                              <div className="text-[var(--j-text)]">
+                                {healthReport.backend.api_metrics.avg_latency_ms}ms / {healthReport.backend.api_metrics.p95_latency_ms}ms
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[11px] text-[var(--j-text-faint)]">Requests</div>
+                              <div className="text-[var(--j-text)]">
+                                {healthReport.backend.api_metrics.total_requests_since_boot}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[11px] text-[var(--j-text-faint)]">5xx Errors</div>
+                              <div className={healthReport.backend.api_metrics.window_errors_5xx > 0 ? "text-red-300" : "text-[var(--j-text)]"}>
+                                {healthReport.backend.api_metrics.total_5xx_since_boot}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Database & Persistence */}
+                        <div className="rounded-xl border border-[var(--j-border)] bg-[var(--j-surface)] p-4 space-y-2.5">
+                          <div className="flex items-center justify-between">
+                            <span className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--j-text)]">
+                              <Database className="w-3.5 h-3.5 text-[var(--j-text-dim)]" />
+                              <span>SQLite Database</span>
+                            </span>
+                            <span className={`text-[11px] font-mono uppercase ${statusTextTone(healthReport.database.status)}`}>
+                              {healthReport.database.status}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-3 gap-2 text-xs font-mono tabular-nums pt-1">
+                            <div>
+                              <div className="text-[11px] text-[var(--j-text-faint)]">Latency / Mode</div>
+                              <div className="text-[var(--j-text)]">
+                                {healthReport.database.latency_ms}ms · {healthReport.database.journal_mode.toUpperCase()}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[11px] text-[var(--j-text-faint)]">Size</div>
+                              <div className="text-[var(--j-text)]">{healthReport.database.db_size_mb} MB</div>
+                            </div>
+                            <div>
+                              <div className="text-[11px] text-[var(--j-text-faint)]">Projects / Files</div>
+                              <div className="text-[var(--j-text)]">
+                                {healthReport.database.counts.otex_projects} / {healthReport.database.counts.otex_files}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* AI Engine & Model Availability */}
+                        <div className="rounded-xl border border-[var(--j-border)] bg-[var(--j-surface)] p-4 space-y-2.5">
+                          <div className="flex items-center justify-between">
+                            <span className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--j-text)]">
+                              <Cpu className="w-3.5 h-3.5 text-[var(--j-text-dim)]" />
+                              <span>AI Engine &amp; Models</span>
+                            </span>
+                            <span className={`text-[11px] font-mono uppercase ${statusTextTone(healthReport.ai.status)}`}>
+                              {healthReport.ai.status}
+                            </span>
+                          </div>
+                          <div className="text-[11px] font-mono text-[var(--j-text-dim)] flex flex-wrap items-center gap-x-2">
+                            <span>Key: {healthReport.ai.key_configured ? healthReport.ai.key_source : "Missing"}</span>
+                            <span>·</span>
+                            <span>Default: {healthReport.ai.default_model}</span>
+                            {healthReport.ai.live_probe.executed && (
+                              <>
+                                <span>·</span>
+                                <span className={healthReport.ai.live_probe.ok ? "text-emerald-300" : "text-red-300"}>
+                                  Probe: {healthReport.ai.live_probe.ok ? `OK (${healthReport.ai.live_probe.latency_ms}ms)` : healthReport.ai.live_probe.error || "Failed"}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          <div className="divide-y divide-[var(--j-border)] border-t border-[var(--j-border)] pt-1">
+                            {healthReport.ai.models.map((m) => (
+                              <div key={m.id} className="py-1.5 flex items-center justify-between text-xs font-mono">
+                                <span className="text-[var(--j-text)]">{m.id}</span>
+                                <span className={statusTextTone(m.status)}>
+                                  {m.status === "cooldown"
+                                    ? `COOLDOWN (${m.cooldown_remaining_sec}s)`
+                                    : m.status.toUpperCase()}
+                                </span>
+                              </div>
+                            ))}
+                            <div className="py-1.5 flex items-center justify-between text-xs font-mono">
+                              <span className="text-[var(--j-text-dim)]">Ollama Local</span>
+                              <span className="text-[var(--j-text-faint)] truncate max-w-[210px]">
+                                {healthReport.ai.ollama.reachable ? `ONLINE · ${healthReport.ai.ollama.detail}` : "Offline"}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Firebase & Workers */}
+                        <div className="rounded-xl border border-[var(--j-border)] bg-[var(--j-surface)] p-4 space-y-3">
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-semibold text-[var(--j-text)]">Firebase &amp; Background Workers</span>
+                            <span className={`text-[11px] font-mono uppercase ${statusTextTone(healthReport.firebase.status)}`}>
+                              {healthReport.firebase.status}
+                            </span>
+                          </div>
+                          <div className="text-[11px] font-mono text-[var(--j-text-dim)] truncate">
+                            {healthReport.firebase.project_id ? `${healthReport.firebase.project_id} · ` : ""}
+                            {healthReport.firebase.detail}
+                            {healthReport.firebase.latency_ms !== null ? ` (${healthReport.firebase.latency_ms}ms)` : ""}
+                          </div>
+                          <div className="grid grid-cols-3 gap-2 text-xs font-mono tabular-nums border-t border-[var(--j-border)] pt-2.5">
+                            <div>
+                              <div className="text-[11px] text-[var(--j-text-faint)]">Active Builds</div>
+                              <div className="text-[var(--j-text)]">
+                                {healthReport.workers.active_build_runs} ({healthReport.workers.failed_resumable_builds} resumable)
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[11px] text-[var(--j-text-faint)]">Terminal PIDs</div>
+                              <div className="text-[var(--j-text)]">{healthReport.workers.active_terminal_processes}</div>
+                            </div>
+                            <div>
+                              <div className="text-[11px] text-[var(--j-text-faint)]">Sandbox Disk</div>
+                              <div className="text-[var(--j-text)]">
+                                {healthReport.workers.sandbox_mb} MB ({healthReport.workers.sandbox_files})
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Integrations / Plugins Status */}
+                      <div className="rounded-xl border border-[var(--j-border)] bg-[var(--j-surface)] overflow-hidden">
+                        <div className="px-4 py-3 border-b border-[var(--j-border)] flex items-center justify-between">
+                          <h3 className="text-xs font-semibold text-[var(--j-text)]">Integrations &amp; Providers</h3>
+                          <span className="text-[11px] font-mono text-[var(--j-text-faint)]">
+                            Open errors: {healthReport.errors.open_count} ({healthReport.errors.critical_open_count} critical)
+                          </span>
+                        </div>
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left border-collapse text-xs">
+                            <thead>
+                              <tr className="border-b border-[var(--j-border)] text-[11px] text-[var(--j-text-faint)]">
+                                <th className="py-2 px-4 font-medium">Integration</th>
+                                <th className="py-2 px-3 font-medium">Status</th>
+                                <th className="py-2 px-4 font-medium text-right">Connected Accounts</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-[var(--j-border)]">
+                              {healthReport.plugins.providers.map((p) => (
+                                <tr key={p.id}>
+                                  <td className="py-2 px-4 text-[var(--j-text)]">{p.label}</td>
+                                  <td className={`py-2 px-3 font-mono uppercase ${statusTextTone(p.status)}`}>{p.status}</td>
+                                  <td className="py-2 px-4 text-right font-mono tabular-nums text-[var(--j-text-dim)]">
+                                    {p.connected_users}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+
+                      {/* Service Health History */}
+                      <div className="rounded-xl border border-[var(--j-border)] bg-[var(--j-surface)] overflow-hidden">
+                        <div className="px-4 py-3 border-b border-[var(--j-border)] flex items-center justify-between">
+                          <h3 className="text-xs font-semibold text-[var(--j-text)]">Health Check History</h3>
+                          <span className="text-[11px] font-mono text-[var(--j-text-faint)]">Last {healthReport.history.length} probes</span>
+                        </div>
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left border-collapse text-xs">
+                            <thead>
+                              <tr className="border-b border-[var(--j-border)] text-[11px] text-[var(--j-text-faint)]">
+                                <th className="py-2 px-4 font-medium">Checked At</th>
+                                <th className="py-2 px-3 font-medium">Overall</th>
+                                <th className="py-2 px-3 font-medium">API P95</th>
+                                <th className="py-2 px-3 font-medium">DB Latency</th>
+                                <th className="py-2 px-3 font-medium">AI</th>
+                                <th className="py-2 px-4 font-medium text-right">Open Errors</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-[var(--j-border)] font-mono tabular-nums">
+                              {healthReport.history.map((h) => (
+                                <tr key={h.id}>
+                                  <td className="py-2 px-4 text-[var(--j-text-dim)] whitespace-nowrap">{h.checked_at}</td>
+                                  <td className={`py-2 px-3 uppercase ${statusTextTone(h.overall_status as HealthComponentStatus)}`}>
+                                    {h.overall_status}
+                                  </td>
+                                  <td className="py-2 px-3 text-[var(--j-text)]">{h.api_p95_ms}ms</td>
+                                  <td className="py-2 px-3 text-[var(--j-text)]">{h.db_latency_ms}ms</td>
+                                  <td className={`py-2 px-3 uppercase ${statusTextTone(h.ai_status as HealthComponentStatus)}`}>
+                                    {h.ai_status}
+                                  </td>
+                                  <td className="py-2 px-4 text-right text-[var(--j-text)]">{h.open_errors}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {view === "errors" && (
+                <div className="space-y-4 max-w-5xl">
+                  <div className="flex flex-wrap items-end justify-between gap-3">
+                    <div>
+                      <h2 className="font-display text-lg font-semibold text-[var(--j-text)]">Error Monitor</h2>
+                      <p className="text-xs text-[var(--j-text-dim)] mt-0.5">
+                        Redacted runtime failures, recurring error signatures, and client crash reports.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleClearResolvedErrors()}
+                      className="h-8 px-3 rounded-lg border border-[var(--j-border)] bg-[var(--j-surface)] text-xs font-medium text-[var(--j-text-dim)] hover:text-[var(--j-text)] disabled:opacity-45 cursor-pointer"
+                    >
+                      Clear Resolved
+                    </button>
+                  </div>
+
+                  {/* Summary Metrics */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    {[
+                      { label: "Open Signatures", value: errorSummary?.open_count ?? 0 },
+                      { label: "Recurring (>=2x)", value: errorSummary?.recurring_count ?? 0 },
+                      { label: "Critical Open", value: errorSummary?.critical_open_count ?? 0 },
+                      { label: "Seen Last 24h", value: errorSummary?.last_24h_count ?? 0 },
+                    ].map((card) => (
+                      <div key={card.label} className="rounded-xl border border-[var(--j-border)] bg-[var(--j-surface)] p-3.5 space-y-1">
+                        <div className="text-[11px] text-[var(--j-text-dim)]">{card.label}</div>
+                        <div className="text-xl font-semibold font-mono tabular-nums text-[var(--j-text)]">{card.value}</div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Filters */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative flex-1 min-w-[200px]">
+                      <Search className="w-3.5 h-3.5 text-[var(--j-text-faint)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={errorSearch}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setErrorSearch(val);
+                          void loadErrorMonitorData({ q: val }).catch(() => {});
+                        }}
+                        placeholder="Search error message, component, route..."
+                        className="w-full h-9 pl-8 pr-3 rounded-xl bg-[var(--j-surface)] border border-[var(--j-border)] text-xs text-[var(--j-text)] placeholder:text-[var(--j-text-faint)] focus-visible:outline-none focus-visible:border-[var(--j-border-strong)]"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--j-surface)] border border-[var(--j-border)]">
+                      {(["all", "open", "resolved"] as const).map((st) => (
+                        <button
+                          key={st}
+                          type="button"
+                          onClick={() => {
+                            setErrorStatusFilter(st);
+                            void loadErrorMonitorData({ status: st }).catch(() => {});
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-medium capitalize cursor-pointer ${
+                            errorStatusFilter === st
+                              ? "bg-white text-black font-semibold"
+                              : "text-[var(--j-text-dim)] hover:text-[var(--j-text)]"
+                          }`}
+                        >
+                          {st}
+                        </button>
+                      ))}
+                    </div>
+                    <select
+                      value={errorSourceFilter}
+                      onChange={(e) => {
+                        const src = e.target.value as "all" | ErrorSource;
+                        setErrorSourceFilter(src);
+                        void loadErrorMonitorData({ source: src }).catch(() => {});
+                      }}
+                      className="h-9 px-3 rounded-xl bg-[var(--j-surface)] border border-[var(--j-border)] text-xs text-[var(--j-text)]"
+                    >
+                      <option value="all">All sources</option>
+                      <option value="backend">Backend</option>
+                      <option value="frontend">Frontend</option>
+                      <option value="ai">AI</option>
+                      <option value="worker">Worker</option>
+                    </select>
+                  </div>
+
+                  {/* Error List */}
+                  <div className="rounded-xl border border-[var(--j-border)] bg-[var(--j-surface)] divide-y divide-[var(--j-border)] overflow-hidden">
+                    {errorEvents.length === 0 ? (
+                      <div className="p-8 text-center text-xs text-[var(--j-text-faint)]">
+                        No captured errors match your filters.
+                      </div>
+                    ) : (
+                      errorEvents.map((ev) => {
+                        const resolved = Number(ev.is_resolved) === 1;
+                        const expanded = expandedErrorId === ev.id;
+                        return (
+                          <div key={ev.id} className="p-4 space-y-2">
+                            <div className="flex flex-wrap items-start justify-between gap-3">
+                              <div className="min-w-0 space-y-1 flex-1">
+                                <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+                                  <span
+                                    className={
+                                      ev.severity === "critical"
+                                        ? "text-red-300 font-semibold uppercase"
+                                        : ev.severity === "warning"
+                                          ? "text-amber-300 uppercase"
+                                          : "text-rose-300 uppercase"
+                                    }
+                                  >
+                                    {ev.severity}
+                                  </span>
+                                  <span className="text-[var(--j-text-faint)]">·</span>
+                                  <span className="text-[var(--j-text)]">{ev.component}</span>
+                                  <span className="text-[var(--j-text-faint)]">·</span>
+                                  <span className="text-[var(--j-text-dim)]">{ev.source}</span>
+                                  {ev.occurrence_count >= 2 && (
+                                    <>
+                                      <span className="text-[var(--j-text-faint)]">·</span>
+                                      <span className="text-amber-300 font-semibold tabular-nums">
+                                        {ev.occurrence_count}x recurring
+                                      </span>
+                                    </>
+                                  )}
+                                  {resolved && (
+                                    <>
+                                      <span className="text-[var(--j-text-faint)]">·</span>
+                                      <span className="text-emerald-300">Resolved</span>
+                                    </>
+                                  )}
+                                </div>
+                                <div className="text-xs text-[var(--j-text)] break-words font-medium">{ev.message}</div>
+                                <div className="text-[11px] font-mono text-[var(--j-text-faint)] flex flex-wrap items-center gap-x-2">
+                                  <span>{ev.last_seen_at}</span>
+                                  {ev.route && (
+                                    <>
+                                      <span>·</span>
+                                      <span>
+                                        {ev.method ? `${ev.method} ` : ""}
+                                        {ev.route}
+                                        {ev.status_code ? ` (${ev.status_code})` : ""}
+                                      </span>
+                                    </>
+                                  )}
+                                  {ev.last_request_id && (
+                                    <>
+                                      <span>·</span>
+                                      <span>req:{ev.last_request_id}</span>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {ev.stack && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedErrorId(expanded ? null : ev.id)}
+                                    className="h-8 px-2.5 rounded-lg border border-[var(--j-border)] bg-[var(--j-bg)] text-xs text-[var(--j-text-dim)] hover:text-[var(--j-text)] cursor-pointer"
+                                  >
+                                    {expanded ? "Hide Stack" : "Stack"}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handleToggleErrorResolved(ev)}
+                                  className="h-8 px-2.5 rounded-lg border border-[var(--j-border)] bg-[var(--j-bg)] text-xs font-medium text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] disabled:opacity-45 cursor-pointer"
+                                >
+                                  {resolved ? "Reopen" : "Resolve"}
+                                </button>
+                              </div>
+                            </div>
+
+                            {expanded && ev.stack && (
+                              <pre className="rounded-lg border border-[var(--j-border)] bg-[var(--j-bg)] p-3 text-[11px] font-mono text-[var(--j-text-dim)] overflow-x-auto whitespace-pre-wrap leading-relaxed">
+                                {ev.stack}
+                              </pre>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
                   </div>
                 </div>
               )}

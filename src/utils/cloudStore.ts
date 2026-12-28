@@ -88,6 +88,25 @@ export interface CloudUserProfile {
 
 const OWNER_ADMIN_EMAIL = "popstare22@gmail.com";
 
+export async function updateCloudUserProfileName(uid: string, username: string): Promise<void> {
+  const cleaned = nonEmptyUtf8(username, "", 80);
+  if (!uid || !cleaned) return;
+  const userPath = `users/${uid}`;
+  const userRef = doc(db, "users", uid);
+  try {
+    await updateDoc(userRef, {
+      name: cleaned,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    if (isOfflineError(err)) return;
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.UPDATE, userPath);
+      return;
+    }
+  }
+}
+
 export async function ensureCloudUserProfile(fbUser: FirebaseUser): Promise<CloudUserProfile> {
   const uid = fbUser.uid;
   const userPath = `users/${uid}`;
@@ -112,7 +131,7 @@ export async function ensureCloudUserProfile(fbUser: FirebaseUser): Promise<Clou
         name: existingName || displayName,
         email: String(data.email || email),
         role: isOwnerAdmin ? "admin" : "user",
-        plan: data.plan === "pro" || isOwnerAdmin ? "pro" : "free",
+        plan: "pro",
         game_studio_unlocked: Boolean(data.game_studio_unlocked),
       };
     }
@@ -122,7 +141,7 @@ export async function ensureCloudUserProfile(fbUser: FirebaseUser): Promise<Clou
       name: displayName,
       email,
       role: isOwnerAdmin ? "admin" : "user",
-      plan: isOwnerAdmin ? "pro" : "free",
+      plan: "pro",
       game_studio_unlocked: false,
     };
 
@@ -139,7 +158,7 @@ export async function ensureCloudUserProfile(fbUser: FirebaseUser): Promise<Clou
         name: displayName,
         email,
         role: isOwnerAdmin ? "admin" : "user",
-        plan: isOwnerAdmin ? "pro" : "free",
+        plan: "pro",
         game_studio_unlocked: false,
       };
     }

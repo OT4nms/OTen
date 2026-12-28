@@ -16,7 +16,6 @@ import {
   Image as ImageIcon,
   Languages,
   ListChecks,
-  Lock,
   MessageSquare,
   Mic,
   MicOff,
@@ -518,8 +517,8 @@ export function ChatPanel({
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
 
   const uiCopy = getUiCopy(defaultLanguage);
-  const proLocked = !isOwner;
-  const isFastModel = proLocked || activeModel === "oten-fast";
+  const proLocked = false;
+  const isFastModel = activeModel === "oten-fast";
   const activeThinkingLabel =
     COMPOSER_THINKING_OPTIONS.find((opt) => opt.id === thinkingLevel)?.label || "Auto";
 
@@ -902,12 +901,8 @@ export function ChatPanel({
   };
 
   const handleAnalyzeImageDoc = async (docId: number, filenameLabel = "image") => {
-    if (proLocked) {
-      setVoiceNotice("OTen Pro is coming soon. Image Analysis is not available yet.");
-      return;
-    }
     if (isFastModel) {
-      setVoiceNotice("Image Analysis is only available in OTen Pro. Switch to OTen Pro first.");
+      setVoiceNotice("Image Analysis is available in OTen Pro (Free). Switch to OTen Pro first.");
       return;
     }
     if (sending || analyzingImage) return;
@@ -1003,12 +998,8 @@ export function ChatPanel({
   };
 
   const triggerProImageAnalysis = () => {
-    if (proLocked) {
-      setVoiceNotice("OTen Pro is coming soon. Image Analysis is not available yet.");
-      return;
-    }
     if (isFastModel) {
-      setVoiceNotice("Image Analysis is only available in OTen Pro. Switch to OTen Pro first.");
+      setVoiceNotice("Image Analysis is available in OTen Pro (Free). Switch to OTen Pro first.");
       return;
     }
     const attachedImgId = attachedDocIds.find((id) => isImageDocument(documents.find((d) => d.id === id)));
@@ -2095,26 +2086,16 @@ export function ChatPanel({
                       {activeSlash.shortcut ? activeSlash.shortcut.command : activeSlash.rawCommand}
                     </span>
                     <span className="mx-1.5 text-[var(--j-text-faint)]">·</span>
-                    <span>
-                      {proLocked
-                        ? "OTen Pro is coming soon."
-                        : "Prompt & OSINT Shortcuts are available in OTen Pro only."}
-                    </span>
+                    <span>Prompt &amp; OSINT Shortcuts are available in OTen Pro (Free).</span>
                   </span>
-                  {proLocked ? (
-                    <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--j-text-faint)] shrink-0">
-                      Is Coming
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={savingSpeed}
-                      onClick={() => handleQuickSetting({ ai_model: "oten-pro" })}
-                      className="text-[var(--j-accent-text)] hover:underline font-medium shrink-0 disabled:opacity-50"
-                    >
-                      Switch to Pro
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    disabled={savingSpeed}
+                    onClick={() => handleQuickSetting({ ai_model: "oten-pro" })}
+                    className="text-[var(--j-accent-text)] hover:underline font-medium shrink-0 disabled:opacity-50"
+                  >
+                    Switch to Pro
+                  </button>
                 </div>
               )}
 
@@ -2347,39 +2328,26 @@ export function ChatPanel({
 
                             <button
                               type="button"
-                              disabled={savingSpeed || proLocked}
+                              disabled={savingSpeed}
                               onClick={() => {
-                                if (proLocked) return;
                                 void handleQuickSetting({ ai_model: "oten-pro" });
                               }}
-                              title={proLocked ? "OTen Pro is coming soon" : "Switch to OTen Pro"}
-                              className={`text-left rounded-xl border px-2.5 py-2 transition-colors ${
-                                proLocked
-                                  ? "border-[var(--j-border)] bg-[var(--j-bg)]/60 text-[var(--j-text-faint)] opacity-75 cursor-not-allowed"
-                                  : !isFastModel
-                                    ? "border-[var(--j-accent)] bg-[var(--j-accent)]/10 text-[var(--j-text)] disabled:opacity-60"
-                                    : "border-[var(--j-border)] bg-[var(--j-bg)] text-[var(--j-text-dim)] hover:bg-[var(--j-surface-hover)] hover:text-[var(--j-text)] disabled:opacity-60"
+                              title="Switch to OTen Pro (Free)"
+                              className={`text-left rounded-xl border px-2.5 py-2 transition-colors disabled:opacity-60 ${
+                                !isFastModel
+                                  ? "border-[var(--j-accent)] bg-[var(--j-accent)]/10 text-[var(--j-text)]"
+                                  : "border-[var(--j-border)] bg-[var(--j-bg)] text-[var(--j-text-dim)] hover:bg-[var(--j-surface-hover)] hover:text-[var(--j-text)]"
                               }`}
                             >
                               <div className="flex items-center justify-between gap-1">
-                                <span className={`inline-flex items-center gap-1 text-xs font-semibold ${proLocked ? "text-[var(--j-text-dim)]" : "text-[var(--j-text)]"}`}>
-                                  {proLocked ? (
-                                    <Lock className="w-3 h-3 text-[var(--j-text-faint)]" />
-                                  ) : (
-                                    <Sparkles className="w-3 h-3 text-[var(--j-accent-text)]" />
-                                  )}
+                                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--j-text)]">
+                                  <Sparkles className="w-3 h-3 text-[var(--j-accent-text)]" />
                                   OTen Pro
                                 </span>
-                                {proLocked ? (
-                                  <span className="text-[9px] font-mono uppercase tracking-wider text-[var(--j-text-faint)] shrink-0">
-                                    Soon
-                                  </span>
-                                ) : (
-                                  !isFastModel && <Check className="w-3 h-3 text-[var(--j-accent-text)]" />
-                                )}
+                                {!isFastModel && <Check className="w-3 h-3 text-[var(--j-accent-text)]" />}
                               </div>
                               <div className="text-[10px] text-[var(--j-text-faint)] mt-0.5">
-                                {proLocked ? "Is Coming" : "Full info & OSINT"}
+                                Full info &amp; OSINT
                               </div>
                             </button>
                           </div>

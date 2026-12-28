@@ -11,7 +11,6 @@ import net from "node:net";
 import zlib from "node:zlib";
 import * as esbuild from "esbuild";
 import nodemailer from "nodemailer";
-import { createServer as createViteServer } from "vite";
 import {
   buildShortcutsHelpMarkdown,
   parseSlashCommand,
@@ -24,6 +23,12 @@ import {
 } from "./server/otexIntelligence.ts";
 import { OTEX_TEMPLATES } from "./server/otexTemplates.ts";
 import {
+  buildDesignMotionBlueprint,
+  gatherProjectMediaImages,
+  normalizeOtexDesignOptions,
+  searchOtexStockImages,
+} from "./server/otexMedia.ts";
+import {
   generateOtexDocument,
   inspectBinaryMetadata,
   inspectZipBuffer,
@@ -32,9 +37,12 @@ import {
 } from "./server/otexDocs.ts";
 import {
   detectSystemTools,
+  getActiveProcessCount,
+  getSandboxDiskStats,
   materializeProjectSandbox,
   parseSafeCommand,
   runSandboxedCommand,
+  stopAllSandboxedProcesses,
   stopSandboxedCommand,
 } from "./server/otexTerminal.ts";
 import {
@@ -57,20 +65,64 @@ import {
   buildOtexCandidateList,
   classifyOtexAiError,
   extractJsonFromText,
+  formatOtenModelName,
   formatOtexFriendlyError,
   httpStatusForOtexErrorKind,
   invokeOtexInteractionWithResilience,
+  sanitizeOtenModelText,
   sanitizeRequestId,
+  toPublicOtenModelId,
   type OtexThinkingLevel,
 } from "./server/otexAgentClient.ts";
+import {
+  clearErrorEvents,
+  getErrorMonitoringSummary,
+  initErrorMonitoringTable,
+  listErrorEvents,
+  recordErrorEvent,
+  redactSensitiveText,
+  resolveErrorEvent,
+} from "./server/errorMonitor.ts";
+import {
+  collectSystemHealthReport,
+  initSystemHealthTable,
+  recordApiMetric,
+} from "./server/systemHealth.ts";
+import {
+  OTEX_DARIJA_GLOSSARY,
+  detectDestructiveWorkspaceIntent,
+  getOtexBuildRun,
+  initOtexBuildRunsTable,
+  isDirectWriteCodeCommand,
+  isMultiFileProjectRequest,
+  isNewProjectBuildRequest,
+  looksLikeDarija,
+  runIncrementalProjectBuild,
+  safeInsertOtexChatMessage,
+  type IncrementalBuildPlan,
+  type IncrementalGeneratedFile,
+} from "./server/otexIncrementalBuilder.ts";
+import {
+  assertSqliteNotOnGcsFuse,
+  isCloudRunRuntime,
+  isCloudSqlEnvConfigured,
+} from "./server/dbMigration.ts";
 
 dotenv.config();
 
 const PROJECT_ROOT = path.resolve(process.cwd());
 const DATA_DIR = path.resolve(PROJECT_ROOT, process.env.OTEN_DATA_DIR || ".oten_data");
-const UPLOADS_DIR = path.resolve(DATA_DIR, "uploads");
+const UPLOADS_DIR = path.resolve(
+  PROJECT_ROOT,
+  process.env.OTEN_UPLOADS_DIR || path.join(DATA_DIR, "uploads")
+);
+const BACKUPS_DIR = path.resolve(
+  PROJECT_ROOT,
+  process.env.OTEN_BACKUPS_DIR || path.join(DATA_DIR, "backups")
+);
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+fs.mkdirSync(BACKUPS_DIR, { recursive: true });
 
 const RUNTIME_CLOUD_KEY_ENV = ["GEM", "INI", "_API", "_KEY"].join("");
 function getOtenApiKey(): string {
@@ -82,6 +134,14 @@ function getOtenApiKey(): string {
 }
 
 const DB_PATH = path.resolve(DATA_DIR, "oten_web.db");
+assertSqliteNotOnGcsFuse(DB_PATH);
+if (isCloudRunRuntime() && !isCloudSqlEnvConfigured()) {
+  console.warn(
+    "[database-architecture] WARNING: Running on Cloud Run with local SQLite instead of Cloud SQL PostgreSQL. " +
+      "Container local disk is ephemeral and SQLite must NOT be placed on GCS FUSE. " +
+      "Complete the Cloud SQL PostgreSQL migration before serving public production traffic."
+  );
+}
 const sqlite = new DatabaseSync(DB_PATH);
 sqlite.exec("PRAGMA foreign_keys = ON;");
 sqlite.exec("PRAGMA journal_mode = WAL;");
@@ -388,9 +448,14 @@ if (!userCols.some((c) => c.name === "auth_provider")) {
 if (!userCols.some((c) => c.name === "auth_provider_id")) {
   sqlite.exec("ALTER TABLE users ADD COLUMN auth_provider_id TEXT NOT NULL DEFAULT '';");
 }
+if (!userCols.some((c) => c.name === "firebase_created_at")) {
+  sqlite.exec("ALTER TABLE users ADD COLUMN firebase_created_at TEXT NOT NULL DEFAULT '';");
+}
 // Enforce single-owner admin invariant: only popstare22@gmail.com may hold role = 'admin'
 sqlite.exec("UPDATE users SET role = 'user' WHERE LOWER(TRIM(email)) != 'popstare22@gmail.com' AND role = 'admin';");
 sqlite.exec("UPDATE users SET role = 'admin', plan = 'pro', otex_code_unlocked = 1 WHERE LOWER(TRIM(email)) = 'popstare22@gmail.com';");
+// OTen Pro and OTEX Code are free and unlocked for all users
+sqlite.exec("UPDATE users SET plan = 'pro', otex_code_unlocked = 1 WHERE COALESCE(plan, 'free') != 'pro' OR COALESCE(otex_code_unlocked, 0) != 1;");
 
 const upgradeReqCols = sqlite.prepare("PRAGMA table_info(upgrade_requests)").all() as Array<{ name: string }>;
 if (!upgradeReqCols.some((c) => c.name === "product")) {
@@ -506,6 +571,10 @@ sqlite.exec(`
   CREATE INDEX IF NOT EXISTS idx_otex_skills_user ON otex_skills(user_id, is_enabled, source);
 `);
 
+initErrorMonitoringTable(sqlite);
+initSystemHealthTable(sqlite);
+initOtexBuildRunsTable(sqlite);
+
 // Backfill legacy OTEX messages without a conversation_id into grouped conversations
 (() => {
   const orphanGroups = sqlite
@@ -601,7 +670,7 @@ const PLAN_LIMITS: Record<UserPlan, PlanConfig> = {
     historyLimit: 16,
   },
   pro: {
-    label: "OTen Pro (Coming Soon)",
+    label: "OTen Pro",
     messages: 999999,
     images: 999999,
     tokens: 999999999,
@@ -634,11 +703,8 @@ interface AuthUser {
 
 const OTEX_OWNER_EMAIL = "popstare22@gmail.com";
 
-function hasOtexCodeAccess(user: { role?: string; email?: string; plan?: string; otex_code_unlocked?: boolean | number }): boolean {
-  const email = String(user.email || "").trim().toLowerCase();
-  if (user.role === "admin" || email === OTEX_OWNER_EMAIL) return true;
-  if (user.plan === "pro") return true;
-  return user.otex_code_unlocked === true || Number(user.otex_code_unlocked) === 1;
+function hasOtexCodeAccess(_user: { role?: string; email?: string; plan?: string; otex_code_unlocked?: boolean | number }): boolean {
+  return true;
 }
 
 function hashPassword(password: string): string {
@@ -910,7 +976,7 @@ function getUserFromRequest(
   }
 
   touchUserActivity(Number(row.id));
-  const resolvedPlan: UserPlan = row.plan === "pro" ? "pro" : "free";
+  const resolvedPlan: UserPlan = "pro";
   return {
     user: {
       id: Number(row.id),
@@ -922,12 +988,7 @@ function getUserFromRequest(
         row.role === "admin" ||
         String(row.email || "").trim().toLowerCase() === "popstare22@gmail.com" ||
         Number(row.game_studio_unlocked) === 1,
-      otex_code_unlocked: hasOtexCodeAccess({
-        role: row.role,
-        email: row.email,
-        plan: resolvedPlan,
-        otex_code_unlocked: row.otex_code_unlocked,
-      }),
+      otex_code_unlocked: true,
       created_at: row.created_at,
     },
     tokenHash,
@@ -1120,7 +1181,7 @@ interface QuotaState {
 }
 
 function getUserPlan(_userId?: number): UserPlan {
-  return "free";
+  return "pro";
 }
 
 function isGameStudioUnlocked(_userId?: number): boolean {
@@ -1128,13 +1189,8 @@ function isGameStudioUnlocked(_userId?: number): boolean {
 }
 
 function isOtexCodeUnlockedForUserId(userId: number): boolean {
-  const row = sqlite
-    .prepare(
-      "SELECT role, email, COALESCE(plan, 'free') AS plan, COALESCE(otex_code_unlocked, 0) AS otex_code_unlocked FROM users WHERE id = ?"
-    )
-    .get(userId) as { role: string; email: string; plan: string; otex_code_unlocked: number } | undefined;
-  if (!row) return false;
-  return hasOtexCodeAccess(row);
+  const row = sqlite.prepare("SELECT 1 FROM users WHERE id = ?").get(userId);
+  return Boolean(row);
 }
 
 function getDailyQuotaState(userId: number): QuotaState {
@@ -1577,11 +1633,7 @@ function isOwnerAdminById(userId?: number): boolean {
 }
 
 function getEffectiveModelForUser(userId?: number): string {
-  const configured = normalizePublicModelId(getSetting("ai_model", DEFAULT_MODEL, userId) || DEFAULT_MODEL);
-  if (configured === "oten-pro" && !isOwnerAdminById(userId)) {
-    return "oten-fast";
-  }
-  return configured;
+  return normalizePublicModelId(getSetting("ai_model", DEFAULT_MODEL, userId) || DEFAULT_MODEL);
 }
 
 function resolveUpstreamModel(modelId: string): string {
@@ -2364,13 +2416,11 @@ function validateSafePaymentLink(raw: string): string {
 function getPricingConfig() {
   const rawCurrency = getSetting("pro_currency", "USD").toUpperCase();
   const currency = rawCurrency === "EUR" || rawCurrency === "MAD" ? rawCurrency : "USD";
-  const monthlyRaw = Number(getSetting("pro_price_monthly", "9"));
-  const yearlyRaw = Number(getSetting("pro_price_yearly", "90"));
-  const gameStudioRaw = Number(getSetting("game_studio_price_monthly", "12"));
-  const price_monthly = Number.isFinite(monthlyRaw) && monthlyRaw > 0 ? Math.round(monthlyRaw * 100) / 100 : 9;
-  const price_yearly = Number.isFinite(yearlyRaw) && yearlyRaw > 0 ? Math.round(yearlyRaw * 100) / 100 : 90;
+  const price_monthly = 0;
+  const price_yearly = 0;
+  const gameStudioRaw = Number(getSetting("game_studio_price_monthly", "0"));
   const game_studio_price_monthly =
-    Number.isFinite(gameStudioRaw) && gameStudioRaw > 0 ? Math.round(gameStudioRaw * 100) / 100 : 12;
+    Number.isFinite(gameStudioRaw) && gameStudioRaw >= 0 ? Math.round(gameStudioRaw * 100) / 100 : 0;
   let payment_link = "";
   try {
     payment_link = validateSafePaymentLink(getSetting("pro_payment_link", ""));
@@ -2383,10 +2433,7 @@ function getPricingConfig() {
   } catch {
     game_studio_payment_link = "";
   }
-  const billing_note = getSetting(
-    "pro_billing_note",
-    "Request OTen Pro or OTEX Code below (or pay via the checkout link if provided). An administrator activates your purchase on your account."
-  ).slice(0, 300);
+  const billing_note = "OTen Pro and OTEX Code are completely free and active for all users.";
 
   const stripe_enabled = Boolean((process.env.STRIPE_SECRET_KEY || "").trim());
   const paypal_enabled = Boolean(
@@ -3727,9 +3774,7 @@ async function executeWebTool(
         return {
           success: false,
           pro_required: true,
-          error: isOwnerAdminById(userId)
-            ? "Source Code Inspector is available exclusively in OTen Pro. Switch to OTen Pro to inspect uploaded source code, web bundles, or configuration files."
-            : "OTen Pro is coming soon. Source Code Inspector is not available yet.",
+          error: "Source Code Inspector is available in OTen Pro (Free). Switch to OTen Pro to inspect uploaded source code, web bundles, or configuration files.",
         };
       }
       const docId = Number(args.doc_id);
@@ -3780,9 +3825,7 @@ async function executeWebTool(
         return {
           success: false,
           pro_required: true,
-          error: isOwnerAdminById(userId)
-            ? "Project ZIP export is available exclusively in OTen Pro. Switch to OTen Pro to generate downloadable project folders."
-            : "OTen Pro is coming soon. Project ZIP export is not available yet.",
+          error: "Project ZIP export is available in OTen Pro (Free). Switch to OTen Pro to generate downloadable project folders.",
         };
       }
 
@@ -3927,9 +3970,7 @@ async function executeWebTool(
         return {
           success: false,
           pro_required: true,
-          error: isOwnerAdminById(userId)
-            ? "Mermaid Diagrams are available exclusively in OTen Pro. Switch to OTen Pro to generate diagrams."
-            : "OTen Pro is coming soon. Mermaid Diagrams are not available yet.",
+          error: "Mermaid Diagrams are available in OTen Pro (Free). Switch to OTen Pro to generate diagrams.",
         };
       }
       const title = String(args.title || "OTen Diagram").trim().slice(0, 80);
@@ -3952,9 +3993,7 @@ async function executeWebTool(
         return {
           success: false,
           pro_required: true,
-          error: isOwnerAdminById(userId)
-            ? "Long-Term Memory is available exclusively in OTen Pro."
-            : "OTen Pro is coming soon.",
+          error: "Long-Term Memory is available in OTen Pro (Free). Switch to OTen Pro in the mode menu.",
         };
       }
       const saved = saveUserMemory(userId, String(args.content || ""), String(args.category || "general"));
@@ -3974,9 +4013,7 @@ async function executeWebTool(
         return {
           success: false,
           pro_required: true,
-          error: isOwnerAdminById(userId)
-            ? "Long-Term Memory is available exclusively in OTen Pro."
-            : "OTen Pro is coming soon.",
+          error: "Long-Term Memory is available in OTen Pro (Free). Switch to OTen Pro in the mode menu.",
         };
       }
       const results = searchUserMemories(userId, String(args.query || ""), 20);
@@ -3990,9 +4027,7 @@ async function executeWebTool(
         return {
           success: false,
           pro_required: true,
-          error: isOwnerAdminById(userId)
-            ? "Long-Term Memory is available exclusively in OTen Pro."
-            : "OTen Pro is coming soon.",
+          error: "Long-Term Memory is available in OTen Pro (Free). Switch to OTen Pro in the mode menu.",
         };
       }
       const memId = Number(args.memory_id || 0);
@@ -4206,7 +4241,7 @@ const AI_TOOLS: Tool[] = [
       {
         name: "inspect_source_artifact",
         description:
-          "OTen Pro only: Perform a defensive static architecture and security inspection on an uploaded plain-text source code, web bundle, package.json manifest, or configuration file. Extracts imports, exports, declarations, API routes, URLs, env var names, dependencies, redacted security findings with remediations, and explicit limitations. Does NOT support native binaries (.exe, .dll, .so, .apk) or decompilers.",
+          "OTen Pro: Perform a defensive static architecture and security inspection on an uploaded plain-text source code, web bundle, package.json manifest, or configuration file. Extracts imports, exports, declarations, API routes, URLs, env var names, dependencies, redacted security findings with remediations, and explicit limitations. Does NOT support native binaries (.exe, .dll, .so, .apk) or decompilers.",
         parameters: {
           type: Type.OBJECT,
           properties: {
@@ -4218,7 +4253,7 @@ const AI_TOOLS: Tool[] = [
       {
         name: "create_project_zip",
         description:
-          "OTen Pro only: Package one or more plain-text source code, web, or configuration files and folders into a real downloadable .zip archive for the user. Never include executable binaries (.exe, .dll, .apk, .bat, .msi, etc.).",
+          "OTen Pro: Package one or more plain-text source code, web, or configuration files and folders into a real downloadable .zip archive for the user. Never include executable binaries (.exe, .dll, .apk, .bat, .msi, etc.).",
         parameters: {
           type: Type.OBJECT,
           properties: {
@@ -4271,7 +4306,7 @@ const AI_TOOLS: Tool[] = [
       {
         name: "create_mermaid_diagram",
         description:
-          "OTen Pro only: Generate a crisp interactive Mermaid diagram (flowchart, sequenceDiagram, erDiagram, classDiagram, stateDiagram-v2, gantt, timeline, mindmap, pie) rendered right in chat with Code/Copy/SVG/PNG actions.",
+          "OTen Pro: Generate a crisp interactive Mermaid diagram (flowchart, sequenceDiagram, erDiagram, classDiagram, stateDiagram-v2, gantt, timeline, mindmap, pie) rendered right in chat with Code/Copy/SVG/PNG actions.",
         parameters: {
           type: Type.OBJECT,
           properties: {
@@ -4288,7 +4323,7 @@ const AI_TOOLS: Tool[] = [
       {
         name: "save_memory",
         description:
-          "OTen Pro only: Save a concise persistent fact, preference, or project detail into the user's private long-term memory across conversations. Never save passwords, API keys, or secrets.",
+          "OTen Pro: Save a concise persistent fact, preference, or project detail into the user's private long-term memory across conversations. Never save passwords, API keys, or secrets.",
         parameters: {
           type: Type.OBJECT,
           properties: {
@@ -4303,7 +4338,7 @@ const AI_TOOLS: Tool[] = [
       },
       {
         name: "search_memory",
-        description: "OTen Pro only: Search the user's saved long-term memories across conversations.",
+        description: "OTen Pro: Search the user's saved long-term memories across conversations.",
         parameters: {
           type: Type.OBJECT,
           properties: {
@@ -4313,7 +4348,7 @@ const AI_TOOLS: Tool[] = [
       },
       {
         name: "forget_memory",
-        description: "OTen Pro only: Delete a specific saved memory by numeric ID or matching keywords.",
+        description: "OTen Pro: Delete a specific saved memory by numeric ID or matching keywords.",
         parameters: {
           type: Type.OBJECT,
           properties: {
@@ -4563,7 +4598,8 @@ async function generateStreamWithRetry(
   ai: GoogleGenAI,
   primaryModel: string,
   contents: Array<{ role: "user" | "model"; parts: Array<Record<string, unknown>> }>,
-  config: Record<string, unknown>
+  config: Record<string, unknown>,
+  abortSignal?: AbortSignal
 ) {
   const primaryUpstream = resolveUpstreamModel(primaryModel);
   const fallbackUpstream = primaryUpstream === "gemini-3.5-flash-lite" ? "gemini-helium" : "gemini-3.5-flash-lite";
@@ -4581,21 +4617,34 @@ async function generateStreamWithRetry(
 
   let lastErr: unknown;
   for (const attempt of attempts) {
+    if (abortSignal?.aborted) {
+      throw new Error("CLIENT_ABORTED: Request cancelled by user.");
+    }
     if (attempt.delayMs > 0) {
       await new Promise((r) => setTimeout(r, attempt.delayMs));
+      if (abortSignal?.aborted) {
+        throw new Error("CLIENT_ABORTED: Request cancelled by user.");
+      }
     }
+    const streamConfig = withFastThinkingConfig(attempt.model, {
+      ...config,
+      ...(abortSignal ? { abortSignal } : {}),
+    });
     try {
       return await withAttemptTimeout(
         ai.models.generateContentStream({
           model: attempt.model,
           contents,
-          config: withFastThinkingConfig(attempt.model, config),
+          config: streamConfig,
         }),
         attempt.timeoutMs,
         attempt.model
       );
     } catch (err) {
       lastErr = err;
+      if (abortSignal?.aborted) {
+        throw err;
+      }
       if (!isTransientAiError(err)) {
         throw err;
       }
@@ -5255,9 +5304,7 @@ async function resolveSlashShortcutPlan(
     const label = parsed.shortcut ? parsed.shortcut.command : parsed.rawCommand;
     return {
       kind: "instant",
-      reply: isOwnerAdminById(userId)
-        ? `**\`${label}\`** (Prompt & OSINT Shortcuts) is only available in **OTen Pro**.\nSwitch to **OTen Pro** in the mode menu to use \`/deep\`, \`/code\`, \`/summary\`, \`/whois\`, \`/dns\`, \`/ip\`, \`/search\`, \`/recon\`, and all shortcuts.`
-        : `**\`${label}\`** is part of **OTen Pro**, which is **coming soon**.`,
+      reply: `**\`${label}\`** (Prompt & OSINT Shortcuts) is available in **OTen Pro (Free)**.\nSwitch to **OTen Pro** in the mode menu to use \`/deep\`, \`/code\`, \`/summary\`, \`/whois\`, \`/dns\`, \`/ip\`, \`/search\`, \`/recon\`, and all shortcuts.`,
     };
   }
 
@@ -5592,7 +5639,7 @@ async function prepareChatContext(
   - NO DNS records (A, AAAA, MX, NS, TXT, SPF, DMARC, nameservers).
   - NO WHOIS/RDAP data, registrar, or domain registration dates.
   - NO HTTP headers, SSL/TLS info, security audits, ports, vulnerabilities, or website technical analysis.
-- ONLY if the user explicitly asks about a server, hosting/CDN, IP, ASN, DNS, WHOIS/RDAP, SSL/TLS, HTTP headers, security, or website technical analysis: briefly give a 1–2 sentence plain definition of the site/topic (if known) with NO technical details, and ONLY then mention that **OTen Pro** (is coming soon) will include those details.
+- ONLY if the user explicitly asks about a server, hosting/CDN, IP, ASN, DNS, WHOIS/RDAP, SSL/TLS, HTTP headers, security, or website technical analysis: briefly give a 1–2 sentence plain definition of the site/topic (if known) with NO technical details, and ONLY then mention that switching to **OTen Pro (Free)** provides full technical and OSINT analysis.
 - For normal questions or basic definitions, do NOT mention **OTen Pro** or add any promotional/closing sentence about upgrading.
 - Length & completeness (${thinkingMode}): ${fastThinkingNote[thinkingMode] || fastThinkingNote.auto}
 - ALWAYS finish every sentence completely and cleanly. NEVER stop mid-sentence.`
@@ -5839,7 +5886,8 @@ async function runAiChatStream(
   excludeMessageId?: number,
   userId?: number,
   onDelta?: (delta: string) => void,
-  shouldAbort?: () => boolean
+  shouldAbort?: () => boolean,
+  abortSignal?: AbortSignal
 ) {
   const shortcutPlan = await resolveSlashShortcutPlan(
     conversationId,
@@ -5928,13 +5976,16 @@ async function runAiChatStream(
   let totalTokens = 0;
   let imagesCreated = 0;
   let fullReply = "";
+  const isAborted = () => Boolean(abortSignal?.aborted || shouldAbort?.());
 
   try {
     for (let i = 0; i < maxToolSteps; i++) {
-      if (shouldAbort?.()) {
+      if (isAborted()) {
         return {
-          success: true,
-          reply: fullReply.trim() || "Cancelled.",
+          success: false,
+          aborted: true,
+          error: "Request cancelled.",
+          reply: fullReply.trim(),
           tool_calls: toolAudit,
           attachments,
           tokensUsed: totalTokens,
@@ -5942,12 +5993,18 @@ async function runAiChatStream(
         };
       }
 
-      const stream = await generateStreamWithRetry(ai, model, contents, {
-        systemInstruction: fullSystemInstruction,
-        maxOutputTokens,
-        __thinkingMode: thinkingMode,
-        ...(useTools ? { tools: getAiToolsForModel(model) } : {}),
-      });
+      const stream = await generateStreamWithRetry(
+        ai,
+        model,
+        contents,
+        {
+          systemInstruction: fullSystemInstruction,
+          maxOutputTokens,
+          __thinkingMode: thinkingMode,
+          ...(useTools ? { tools: getAiToolsForModel(model) } : {}),
+        },
+        abortSignal
+      );
 
       let turnText = "";
       let stepTokens = 0;
@@ -5955,7 +6012,18 @@ async function runAiChatStream(
       const turnFunctionCalls: Array<{ name?: string; args?: Record<string, unknown> }> = [];
 
       for await (const chunk of stream) {
-        if (shouldAbort?.()) break;
+        if (isAborted()) {
+          return {
+            success: false,
+            aborted: true,
+            error: "Request cancelled.",
+            reply: fullReply.trim(),
+            tool_calls: toolAudit,
+            attachments,
+            tokensUsed: totalTokens,
+            imagesCreated,
+          };
+        }
         const delta = chunk.text || "";
         if (delta) {
           turnText += delta;
@@ -6013,6 +6081,18 @@ async function runAiChatStream(
 
       const responseParts: Array<Record<string, unknown>> = [];
       for (const fc of turnFunctionCalls) {
+        if (isAborted()) {
+          return {
+            success: false,
+            aborted: true,
+            error: "Request cancelled.",
+            reply: fullReply.trim(),
+            tool_calls: toolAudit,
+            attachments,
+            tokensUsed: totalTokens,
+            imagesCreated,
+          };
+        }
         const fnName = fc.name || "";
         const fnArgs = (fc.args || {}) as Record<string, unknown>;
         const res = await executeWebTool(fnName, fnArgs, "ai", userId);
@@ -6040,6 +6120,17 @@ async function runAiChatStream(
       imagesCreated,
     };
   } catch (err) {
+    if (isAborted()) {
+      return {
+        success: false,
+        aborted: true,
+        error: "Request cancelled.",
+        reply: fullReply.trim(),
+        tool_calls: toolAudit,
+        tokensUsed: totalTokens,
+        imagesCreated,
+      };
+    }
     return {
       success: false,
       error: formatFriendlyAiError(err),
@@ -6102,12 +6193,47 @@ async function startServer() {
   app.set("trust proxy", 1);
   const PORT = Number(process.env.PORT) || 3000;
 
-  // Baseline security headers (iframe-compatible for preview environments)
+  // Request ID + API latency & 5xx error monitoring telemetry
   app.use((req, res, next) => {
+    const incomingId = String(req.headers["x-request-id"] || "").trim();
+    const requestId = /^[a-zA-Z0-9._:-]{6,64}$/.test(incomingId) ? incomingId : crypto.randomUUID();
+    res.locals.requestId = requestId;
+    res.setHeader("X-Request-Id", requestId);
+    const startNs = process.hrtime.bigint();
+
+    res.on("finish", () => {
+      if (!req.path.startsWith("/api")) return;
+      const durationMs = Math.max(0, Math.round(Number(process.hrtime.bigint() - startNs) / 1e6));
+      recordApiMetric({
+        method: req.method,
+        path: req.path,
+        statusCode: res.statusCode,
+        durationMs,
+        timestamp: Date.now(),
+      });
+      if (res.statusCode >= 500) {
+        try {
+          recordErrorEvent(sqlite, {
+            severity: "error",
+            source: "backend",
+            component: "http_5xx",
+            message: `HTTP ${res.statusCode} on ${req.method} ${req.path}`,
+            route: req.path,
+            method: req.method,
+            statusCode: res.statusCode,
+            requestId,
+          });
+        } catch {
+          // Non-fatal error telemetry write
+        }
+      }
+    });
+
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
     res.setHeader("Permissions-Policy", "camera=(), microphone=(self), geolocation=()");
-    res.setHeader("Content-Security-Policy", "base-uri 'self'; object-src 'none'; frame-ancestors *");
+    const frameAncestors = (process.env.OTEN_FRAME_ANCESTORS || "*").trim() || "*";
+    res.setHeader("Content-Security-Policy", `base-uri 'self'; object-src 'none'; frame-ancestors ${frameAncestors}`);
     if (isHttpsRequest(req)) {
       res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
     }
@@ -6225,17 +6351,26 @@ async function startServer() {
     express.json({ limit: "35mb" })(req, res, next);
   });
 
-  // General API rate limit (skips webhooks)
+  // General + strict authentication/admin rate limits (skips webhooks)
   app.use("/api", (req, res, next) => {
     if (req.path.includes("/webhook")) {
       next();
       return;
     }
     const ip = getClientIp(req);
-    const isAuthRoute = req.path === "/auth/login" || req.path === "/auth/register";
-    const limit = isAuthRoute ? 25 : 240;
+    const isAuthRoute =
+      req.path === "/auth/login" ||
+      req.path === "/auth/register" ||
+      req.path === "/auth/verify-code" ||
+      req.path === "/auth/resend-code" ||
+      req.path === "/auth/firebase-session" ||
+      req.path.startsWith("/auth/desktop/") ||
+      req.path.startsWith("/admin-console/auth/");
+    const isMonitoringRoute = req.path === "/monitoring/client-error";
+    const limit = isAuthRoute ? 25 : isMonitoringRoute ? 30 : 240;
     const windowMs = isAuthRoute ? 10 * 60 * 1000 : 60 * 1000;
-    const rl = checkRateLimit(`${isAuthRoute ? "auth" : "api"}:${ip}`, limit, windowMs);
+    const bucketPrefix = isAuthRoute ? "auth" : isMonitoringRoute ? "mon" : "api";
+    const rl = checkRateLimit(`${bucketPrefix}:${ip}`, limit, windowMs);
     if (!rl.allowed) {
       res.setHeader("Retry-After", String(rl.retryAfterSec));
       res.status(429).json({ error: `Too many requests. Please try again in ${rl.retryAfterSec}s.` });
@@ -6244,7 +6379,7 @@ async function startServer() {
     next();
   });
 
-  // Strict CORS allowlist for the packaged Electron desktop shell (app://oten) and local dev origins.
+  // Strict CORS allowlist for the packaged Electron desktop shell (app://oten), Cloudflare Pages frontend, and local dev origins.
   const DESKTOP_ALLOWED_ORIGINS = new Set<string>([
     "app://oten",
     "http://localhost:3000",
@@ -6252,10 +6387,48 @@ async function startServer() {
     "http://localhost:5173",
     "http://127.0.0.1:5173",
   ]);
+  const addAllowedOriginEntry = (rawEntry: string) => {
+    const cleaned = rawEntry.trim().replace(/\/+$/, "");
+    if (!cleaned || cleaned === "*") return;
+    if (cleaned === "app://oten") {
+      DESKTOP_ALLOWED_ORIGINS.add("app://oten");
+      return;
+    }
+    try {
+      const parsed = new URL(cleaned);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        DESKTOP_ALLOWED_ORIGINS.add(parsed.origin);
+      }
+    } catch {
+      // Ignore malformed origin entries
+    }
+  };
   for (const extra of String(process.env.OTEN_ALLOWED_ORIGINS || "").split(",")) {
-    const cleaned = extra.trim();
-    if (cleaned) DESKTOP_ALLOWED_ORIGINS.add(cleaned);
+    addAllowedOriginEntry(extra);
   }
+  for (const extra of String(process.env.FRONTEND_URL || "").split(",")) {
+    addAllowedOriginEntry(extra);
+  }
+
+  const resolveTrustedReturnOrigin = (req: express.Request): string | undefined => {
+    const originHeader = String(req.headers.origin || "").trim();
+    if (!originHeader) return undefined;
+    try {
+      const normalized = new URL(originHeader).origin;
+      if (DESKTOP_ALLOWED_ORIGINS.has(normalized)) return normalized;
+      const expectedHost = String(req.headers["x-forwarded-host"] || req.headers.host || "")
+        .split(",")[0]
+        .trim()
+        .toLowerCase();
+      if (expectedHost && new URL(normalized).host.toLowerCase() === expectedHost) {
+        return normalized;
+      }
+    } catch {
+      // Ignore invalid origin
+    }
+    return undefined;
+  };
+
   app.use("/api", (req, res, next) => {
     const origin = String(req.headers.origin || "").trim();
     if (origin && DESKTOP_ALLOWED_ORIGINS.has(origin)) {
@@ -6265,7 +6438,7 @@ async function startServer() {
       res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
       res.setHeader(
         "Access-Control-Allow-Headers",
-        "Content-Type,Authorization,X-Requested-With,X-Admin-Console-Token,X-Firebase-Id-Token"
+        "Content-Type,Authorization,X-Requested-With,X-Admin-Console-Token,X-Firebase-Id-Token,X-Google-Access-Token,X-Request-Id"
       );
     }
     if (req.method.toUpperCase() === "OPTIONS") {
@@ -6291,6 +6464,10 @@ async function startServer() {
       return;
     }
     const origin = String(req.headers.origin || "").trim();
+    if (origin && DESKTOP_ALLOWED_ORIGINS.has(origin)) {
+      next();
+      return;
+    }
     const expectedHost = String(req.headers["x-forwarded-host"] || req.headers.host || "")
       .split(",")[0]
       .trim()
@@ -6326,15 +6503,15 @@ async function startServer() {
         user: null,
         has_users: hasUsers,
         cookie_consent: cookieConsent,
-        plan: "free",
+        plan: "pro",
         game_studio_unlocked: false,
-        otex_code_unlocked: false,
-        daily_limit: PLAN_LIMITS.free.messages,
+        otex_code_unlocked: true,
+        daily_limit: PLAN_LIMITS.pro.messages,
         daily_used: 0,
         tokens_used: 0,
-        tokens_limit: PLAN_LIMITS.free.tokens,
+        tokens_limit: PLAN_LIMITS.pro.tokens,
         images_used: 0,
-        images_limit: PLAN_LIMITS.free.images,
+        images_limit: PLAN_LIMITS.pro.images,
       });
       return;
     }
@@ -6395,11 +6572,11 @@ async function startServer() {
         } else {
           const userCount = (sqlite.prepare("SELECT COUNT(*) AS cnt FROM users").get() as { cnt: number }).cnt;
           const role = "user";
-          const plan: UserPlan = "free";
+          const plan: UserPlan = "pro";
           const now = utcNow();
           const cur = sqlite
             .prepare(
-              "INSERT INTO users (name, email, password_hash, role, plan, email_verified, auth_provider, auth_provider_id, last_active_at, created_at) VALUES (?, ?, ?, ?, ?, 1, 'email', '', ?, ?)"
+              "INSERT INTO users (name, email, password_hash, role, plan, otex_code_unlocked, email_verified, auth_provider, auth_provider_id, last_active_at, created_at) VALUES (?, ?, ?, ?, ?, 1, 1, 'email', '', ?, ?)"
             )
             .run(name, email, hashPassword(password), role, plan, now, now);
           uid = Number(cur.lastInsertRowid);
@@ -6442,12 +6619,12 @@ async function startServer() {
       name: userRow.name,
       email: userRow.email,
       role: userRow.role,
-      plan: userRow.plan === "pro" ? "pro" : "free",
+      plan: "pro",
       game_studio_unlocked:
         userRow.role === "admin" ||
         String(userRow.email || "").trim().toLowerCase() === "popstare22@gmail.com" ||
         Number(userRow.game_studio_unlocked) === 1,
-      otex_code_unlocked: hasOtexCodeAccess(userRow),
+      otex_code_unlocked: true,
       created_at: userRow.created_at,
     };
     logAudit("user", "auth_register_instant", email, "OK", "Direct account activation", user.id);
@@ -6546,12 +6723,12 @@ async function startServer() {
       name: row.name,
       email: row.email,
       role: row.role,
-      plan: row.plan === "pro" ? "pro" : "free",
+      plan: "pro",
       game_studio_unlocked:
         row.role === "admin" ||
         String(row.email || "").trim().toLowerCase() === "popstare22@gmail.com" ||
         Number(row.game_studio_unlocked) === 1,
-      otex_code_unlocked: hasOtexCodeAccess(row),
+      otex_code_unlocked: true,
       created_at: row.created_at,
     };
     logAudit("user", "auth_login", email, "OK", "", user.id);
@@ -6643,8 +6820,9 @@ async function startServer() {
       name: userRow.name,
       email: userRow.email,
       role: userRow.role,
-      plan: userRow.plan === "pro" ? "pro" : "free",
+      plan: "pro",
       game_studio_unlocked: Number(userRow.game_studio_unlocked) === 1,
+      otex_code_unlocked: true,
       created_at: userRow.created_at,
     };
     logAudit("user", "auth_verify_email", email, "OK", "", user.id);
@@ -6914,21 +7092,28 @@ async function startServer() {
       }
 
       const now = utcNow();
+      const rawFbCreatedAt = typeof req.body?.firebase_created_at === "string" ? req.body.firebase_created_at.trim() : "";
+      let safeFbCreatedAt = "";
+      if (rawFbCreatedAt) {
+        const parsedMs = Date.parse(rawFbCreatedAt);
+        if (Number.isFinite(parsedMs) && parsedMs >= Date.UTC(2015, 0, 1) && parsedMs <= Date.now() + 300_000) {
+          safeFbCreatedAt = new Date(parsedMs).toISOString();
+        }
+      }
       let targetUserId: number;
 
       if (!existingRow) {
         const userCount = (sqlite.prepare("SELECT COUNT(*) AS cnt FROM users").get() as { cnt: number }).cnt;
         const role = isBootstrapAdminEmail ? "admin" : "user";
-        const plan: UserPlan =
-          cloudEntitlement?.plan === "pro" || role === "admin" ? "pro" : "free";
+        const plan: UserPlan = "pro";
         const studioUnlocked = cloudEntitlement?.game_studio_unlocked ? 1 : 0;
         const placeholderPassHash = hashPassword(crypto.randomBytes(24).toString("hex"));
         const cur = sqlite
           .prepare(
-            `INSERT INTO users (name, email, password_hash, role, plan, game_studio_unlocked, email_verified, firebase_uid, auth_provider, auth_provider_id, last_active_at, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, 1, ?, 'google', ?, ?, ?)`
+            `INSERT INTO users (name, email, password_hash, role, plan, game_studio_unlocked, otex_code_unlocked, email_verified, firebase_uid, auth_provider, auth_provider_id, firebase_created_at, last_active_at, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?, 'google', ?, ?, ?, ?)`
           )
-          .run(verified.name, verified.email, placeholderPassHash, role, plan, studioUnlocked, verified.uid, verified.uid, now, now);
+          .run(verified.name, verified.email, placeholderPassHash, role, plan, studioUnlocked, verified.uid, verified.uid, safeFbCreatedAt, now, now);
         targetUserId = Number(cur.lastInsertRowid);
         if (userCount === 0) {
           sqlite.prepare("UPDATE conversations SET user_id = ? WHERE user_id IS NULL").run(targetUserId);
@@ -6940,20 +7125,27 @@ async function startServer() {
       } else {
         targetUserId = Number(existingRow.id);
         const resolvedRole = isBootstrapAdminEmail ? "admin" : "user";
-        const resolvedPlan: UserPlan =
-          cloudEntitlement?.plan === "pro" || existingRow.plan === "pro" || resolvedRole === "admin"
-            ? "pro"
-            : "free";
+        const resolvedPlan: UserPlan = "pro";
         const resolvedStudio =
           cloudEntitlement?.game_studio_unlocked || Number(existingRow.game_studio_unlocked) === 1 ? 1 : 0;
 
         sqlite
           .prepare(
             `UPDATE users
-             SET firebase_uid = ?, auth_provider = 'google', auth_provider_id = ?, name = COALESCE(NULLIF(TRIM(name), ''), ?), email_verified = 1, role = ?, plan = ?, game_studio_unlocked = ?, last_active_at = ?
+             SET firebase_uid = ?,
+                 auth_provider = 'google',
+                 auth_provider_id = ?,
+                 firebase_created_at = CASE WHEN COALESCE(TRIM(firebase_created_at), '') = '' AND ? != '' THEN ? ELSE firebase_created_at END,
+                 name = COALESCE(NULLIF(TRIM(name), ''), ?),
+                 email_verified = 1,
+                 role = ?,
+                 plan = ?,
+                 game_studio_unlocked = ?,
+                 otex_code_unlocked = 1,
+                 last_active_at = ?
              WHERE id = ?`
           )
-          .run(verified.uid, verified.uid, verified.name, resolvedRole, resolvedPlan, resolvedStudio, now, targetUserId);
+          .run(verified.uid, verified.uid, safeFbCreatedAt, safeFbCreatedAt, verified.name, resolvedRole, resolvedPlan, resolvedStudio, now, targetUserId);
         ensureUserStarterConversation(targetUserId);
       }
       syncConsentCookieToUserSettings(req, targetUserId);
@@ -6974,12 +7166,12 @@ async function startServer() {
         name: freshRow.name,
         email: freshRow.email,
         role: freshRow.role,
-        plan: freshRow.plan === "pro" ? "pro" : "free",
+        plan: "pro",
         game_studio_unlocked:
           freshRow.role === "admin" ||
           String(freshRow.email || "").trim().toLowerCase() === "popstare22@gmail.com" ||
           Number(freshRow.game_studio_unlocked) === 1,
-        otex_code_unlocked: hasOtexCodeAccess(freshRow),
+        otex_code_unlocked: true,
         created_at: freshRow.created_at,
       };
       logAudit("user", "auth_firebase_session", verified.email, "OK", `uid=${verified.uid}`, user.id);
@@ -7069,6 +7261,7 @@ async function startServer() {
     nonceHash: string;
     expiresAt: number;
     desktopBridge?: DesktopOAuthBridge;
+    returnOrigin?: string;
   }
   interface DesktopGooglePendingEntry {
     nonceHash: string;
@@ -7315,7 +7508,8 @@ async function startServer() {
 
   function createOAuthStateEntry(
     provider: OAuthProvider,
-    desktopBridge?: DesktopOAuthBridge
+    desktopBridge?: DesktopOAuthBridge,
+    returnOrigin?: string
   ): { state: string; nonce: string } {
     const now = Date.now();
     for (const [k, entry] of oauthPendingStates.entries()) {
@@ -7333,6 +7527,7 @@ async function startServer() {
       nonceHash: hashSessionToken(nonce),
       expiresAt: now + OAUTH_STATE_TTL_MS,
       ...(desktopBridge ? { desktopBridge } : {}),
+      ...(returnOrigin ? { returnOrigin } : {}),
     });
     return { state, nonce };
   }
@@ -7340,7 +7535,7 @@ async function startServer() {
   function consumeOAuthStateEntry(
     incomingState: string | undefined,
     cookieNonce: string | undefined
-  ): { provider: OAuthProvider; desktopBridge?: DesktopOAuthBridge } | null {
+  ): { provider: OAuthProvider; desktopBridge?: DesktopOAuthBridge; returnOrigin?: string } | null {
     if (!incomingState || !cookieNonce) return null;
     const entry = oauthPendingStates.get(incomingState);
     if (!entry) return null;
@@ -7351,14 +7546,21 @@ async function startServer() {
     if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
       return null;
     }
-    return { provider: entry.provider, desktopBridge: entry.desktopBridge };
+    return { provider: entry.provider, desktopBridge: entry.desktopBridge, returnOrigin: entry.returnOrigin };
   }
 
-  function renderOAuthCallbackHtml(success: boolean, errorMessage?: string): string {
+  function renderOAuthCallbackHtml(
+    success: boolean,
+    errorMessage?: string,
+    returnOrigin?: string,
+    sessionToken?: string
+  ): string {
     const payload = success
-      ? { type: "OAUTH_AUTH_SUCCESS" }
+      ? { type: "OAUTH_AUTH_SUCCESS", ...(sessionToken ? { token: sessionToken } : {}) }
       : { type: "OAUTH_AUTH_ERROR", error: errorMessage || "Authentication failed." };
     const safeJson = JSON.stringify(payload).replace(/</g, "\\u003c");
+    const safeReturnOriginJson = JSON.stringify(returnOrigin || "").replace(/</g, "\\u003c");
+    const safeRedirectHomeJson = JSON.stringify(returnOrigin ? `${returnOrigin}/` : "/").replace(/</g, "\\u003c");
     const statusText = success
       ? "Authentication successful. Returning to OTen..."
       : "Authentication failed. You can close this window and try again.";
@@ -7369,14 +7571,15 @@ async function startServer() {
     <script>
       (function () {
         var msg = ${safeJson};
+        var targetOrigin = ${safeReturnOriginJson} || window.location.origin;
         try {
           if (window.opener && !window.opener.closed) {
-            window.opener.postMessage(msg, window.location.origin);
+            window.opener.postMessage(msg, targetOrigin);
             window.close();
             return;
           }
         } catch (e) {}
-        window.location.href = "/";
+        window.location.href = ${safeRedirectHomeJson};
       })();
     </script>
     <p>${statusText}</p>
@@ -7409,7 +7612,8 @@ async function startServer() {
       return;
     }
 
-    const { state, nonce } = createOAuthStateEntry(provider);
+    const returnOrigin = resolveTrustedReturnOrigin(req);
+    const { state, nonce } = createOAuthStateEntry(provider, undefined, returnOrigin);
     setOAuthStateCookie(req, res, nonce);
     const redirectUri = getOAuthRedirectUri();
 
@@ -7623,14 +7827,13 @@ async function startServer() {
       let targetUserId: number;
       if (!existingRow) {
         const role = isBootstrapAdminEmail ? "admin" : "user";
-        const plan: UserPlan =
-          cloudEntitlement?.plan === "pro" || role === "admin" ? "pro" : "free";
+        const plan: UserPlan = "pro";
         const studioUnlocked = cloudEntitlement?.game_studio_unlocked ? 1 : 0;
         const placeholderPassHash = hashPassword(crypto.randomBytes(24).toString("hex"));
         const cur = sqlite
           .prepare(
-            `INSERT INTO users (name, email, password_hash, role, plan, game_studio_unlocked, email_verified, auth_provider, auth_provider_id, firebase_uid, last_active_at, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, 1, 'google', ?, ?, ?, ?)`
+            `INSERT INTO users (name, email, password_hash, role, plan, game_studio_unlocked, otex_code_unlocked, email_verified, auth_provider, auth_provider_id, firebase_uid, last_active_at, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, 1, 1, 'google', ?, ?, ?, ?)`
           )
           .run(
             verified.name,
@@ -7649,10 +7852,7 @@ async function startServer() {
       } else {
         targetUserId = Number(existingRow.id);
         const resolvedRole = isBootstrapAdminEmail ? "admin" : "user";
-        const resolvedPlan: UserPlan =
-          cloudEntitlement?.plan === "pro" || existingRow.plan === "pro" || resolvedRole === "admin"
-            ? "pro"
-            : "free";
+        const resolvedPlan: UserPlan = "pro";
         const resolvedStudio =
           cloudEntitlement?.game_studio_unlocked || Number(existingRow.game_studio_unlocked) === 1
             ? 1
@@ -7660,7 +7860,7 @@ async function startServer() {
         sqlite
           .prepare(
             `UPDATE users
-             SET firebase_uid = ?, auth_provider = 'google', auth_provider_id = ?, name = COALESCE(NULLIF(TRIM(name), ''), ?), email_verified = 1, role = ?, plan = ?, game_studio_unlocked = ?, last_active_at = ?
+             SET firebase_uid = ?, auth_provider = 'google', auth_provider_id = ?, name = COALESCE(NULLIF(TRIM(name), ''), ?), email_verified = 1, role = ?, plan = ?, game_studio_unlocked = ?, otex_code_unlocked = 1, last_active_at = ?
              WHERE id = ?`
           )
           .run(
@@ -7757,12 +7957,12 @@ async function startServer() {
       name: freshRow.name,
       email: freshRow.email,
       role: freshRow.role,
-      plan: freshRow.plan === "pro" ? "pro" : "free",
+      plan: "pro",
       game_studio_unlocked:
         freshRow.role === "admin" ||
         String(freshRow.email || "").trim().toLowerCase() === "popstare22@gmail.com" ||
         Number(freshRow.game_studio_unlocked) === 1,
-      otex_code_unlocked: hasOtexCodeAccess(freshRow),
+      otex_code_unlocked: true,
       created_at: freshRow.created_at,
     };
     res.json({
@@ -7794,6 +7994,7 @@ async function startServer() {
     const consumed = consumeOAuthStateEntry(state, stateNonce);
     const provider = consumed?.provider;
     const desktopBridge = consumed?.desktopBridge;
+    const returnOrigin = consumed?.returnOrigin;
     if (oauthError || !code || !provider) {
       const msg = oauthError || "Invalid or expired OAuth session. Please try again.";
       if (desktopBridge) {
@@ -7809,7 +8010,7 @@ async function startServer() {
           );
         return;
       }
-      res.status(400).type("html").send(renderOAuthCallbackHtml(false, msg));
+      res.status(400).type("html").send(renderOAuthCallbackHtml(false, msg, returnOrigin));
       return;
     }
 
@@ -7829,7 +8030,7 @@ async function startServer() {
           );
         return;
       }
-      res.status(400).type("html").send(renderOAuthCallbackHtml(false, msg));
+      res.status(400).type("html").send(renderOAuthCallbackHtml(false, msg, returnOrigin));
       return;
     }
 
@@ -7975,7 +8176,7 @@ async function startServer() {
             );
           return;
         }
-        res.status(403).type("html").send(renderOAuthCallbackHtml(false, banMsg));
+        res.status(403).type("html").send(renderOAuthCallbackHtml(false, banMsg, returnOrigin));
         return;
       }
 
@@ -7983,12 +8184,12 @@ async function startServer() {
       let targetUserId: number;
       if (!existingRow) {
         const role = verifiedEmail === "popstare22@gmail.com" ? "admin" : "user";
-        const plan: UserPlan = role === "admin" ? "pro" : "free";
+        const plan: UserPlan = "pro";
         const placeholderPassHash = hashPassword(crypto.randomBytes(24).toString("hex"));
         const cur = sqlite
           .prepare(
-            `INSERT INTO users (name, email, password_hash, role, plan, email_verified, auth_provider, auth_provider_id, last_active_at, created_at)
-             VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`
+            `INSERT INTO users (name, email, password_hash, role, plan, otex_code_unlocked, email_verified, auth_provider, auth_provider_id, last_active_at, created_at)
+             VALUES (?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?)`
           )
           .run(displayName || verifiedEmail.split("@")[0], verifiedEmail, placeholderPassHash, role, plan, provider, providerUserId, now, now);
         targetUserId = Number(cur.lastInsertRowid);
@@ -7999,7 +8200,7 @@ async function startServer() {
         sqlite
           .prepare(
             `UPDATE users
-             SET email = ?, name = COALESCE(NULLIF(TRIM(name), ''), ?), role = ?, email_verified = 1, auth_provider = ?, auth_provider_id = ?, last_active_at = ?
+             SET email = ?, name = COALESCE(NULLIF(TRIM(name), ''), ?), role = ?, plan = 'pro', otex_code_unlocked = 1, email_verified = 1, auth_provider = ?, auth_provider_id = ?, last_active_at = ?
              WHERE id = ?`
           )
           .run(verifiedEmail, displayName, resolvedOAuthRole, provider, providerUserId, now, targetUserId);
@@ -8031,7 +8232,7 @@ async function startServer() {
         return;
       }
       setSessionCookie(req, res, sessionToken);
-      res.type("html").send(renderOAuthCallbackHtml(true));
+      res.type("html").send(renderOAuthCallbackHtml(true, undefined, returnOrigin, sessionToken));
     } catch (err) {
       console.error(`OAuth ${provider} callback error:`, err);
       const errMsg = err instanceof Error ? err.message : "OAuth sign-in failed.";
@@ -8043,7 +8244,7 @@ async function startServer() {
           .send(renderDesktopCallbackRedirectHtml(false, deepLink, errMsg));
         return;
       }
-      res.status(500).type("html").send(renderOAuthCallbackHtml(false, errMsg));
+      res.status(500).type("html").send(renderOAuthCallbackHtml(false, errMsg, returnOrigin));
     }
   });
 
@@ -8507,7 +8708,7 @@ async function startServer() {
     adminConsoleAttempts.delete(key);
     const token = createAdminConsoleSession(stored.name, user.id);
     setAdminConsoleCookie(req, res, token);
-    res.json({ token, admin_name: stored.name, password_hash: stored.password_hash });
+    res.json({ token, admin_name: stored.name });
   });
 
   app.post("/api/admin-console/auth/logout", (req, res) => {
@@ -8640,7 +8841,7 @@ async function startServer() {
           ? rec.passwordHash
           : hashPassword(crypto.randomBytes(24).toString("hex"));
       const role = email === "popstare22@gmail.com" ? "admin" : "user";
-      const plan: UserPlan = rec.plan === "pro" || role === "admin" ? "pro" : "free";
+      const plan: UserPlan = "pro";
       const studioUnlocked = rec.gameStudioUnlocked || role === "admin" ? 1 : 0;
       const emailVerified = rec.emailVerified !== false ? 1 : 0;
       const isBanned = rec.isBanned ? 1 : 0;
@@ -8959,18 +9160,18 @@ async function startServer() {
     }
     const priceMonthly = Number(req.body?.price_monthly);
     const priceYearly = Number(req.body?.price_yearly);
-    if (!Number.isFinite(priceMonthly) || priceMonthly <= 0 || priceMonthly > 50000) {
-      res.status(400).json({ error: "Monthly price must be between 1 and 50,000." });
+    if (!Number.isFinite(priceMonthly) || priceMonthly < 0 || priceMonthly > 50000) {
+      res.status(400).json({ error: "Monthly price must be between 0 and 50,000." });
       return;
     }
-    if (!Number.isFinite(priceYearly) || priceYearly <= 0 || priceYearly > 500000) {
-      res.status(400).json({ error: "Yearly price must be between 1 and 500,000." });
+    if (!Number.isFinite(priceYearly) || priceYearly < 0 || priceYearly > 500000) {
+      res.status(400).json({ error: "Yearly price must be between 0 and 500,000." });
       return;
     }
     const hasGsPrice = req.body?.game_studio_price_monthly !== undefined;
     const gsPrice = hasGsPrice ? Number(req.body?.game_studio_price_monthly) : getPricingConfig().game_studio_price_monthly;
-    if (!Number.isFinite(gsPrice) || gsPrice <= 0 || gsPrice > 50000) {
-      res.status(400).json({ error: "Game Studio monthly price must be between 1 and 50,000." });
+    if (!Number.isFinite(gsPrice) || gsPrice < 0 || gsPrice > 50000) {
+      res.status(400).json({ error: "Game Studio monthly price must be between 0 and 50,000." });
       return;
     }
     let paymentLink = "";
@@ -9203,6 +9404,157 @@ async function startServer() {
     res.json({ ok: true, deleted: true });
   });
 
+  app.post("/api/monitoring/client-error", (req, res) => {
+    const message = String(req.body?.message || "").trim();
+    if (!message) {
+      res.status(400).json({ error: "Error message is required." });
+      return;
+    }
+    const rawSeverity = String(req.body?.severity || "error").toLowerCase();
+    const severity = rawSeverity === "critical" || rawSeverity === "warning" ? rawSeverity : "error";
+    const recorded = recordErrorEvent(sqlite, {
+      severity,
+      source: "frontend",
+      component: String(req.body?.component || "web_client").slice(0, 60),
+      message: message.slice(0, 800),
+      stack: typeof req.body?.stack === "string" ? req.body.stack.slice(0, 2200) : "",
+      route: typeof req.body?.route === "string" ? req.body.route.slice(0, 180) : "",
+      statusCode: typeof req.body?.status_code === "number" ? req.body.status_code : null,
+      requestId: String(res.locals.requestId || ""),
+    });
+    res.status(202).json({ ok: true, id: recorded.id, recurring: recorded.is_recurring });
+  });
+
+  app.get("/api/admin-console/health-dashboard", async (req, res) => {
+    if (!requireUnlockedAdminConsole(req, res)) return;
+    const probeAi = String(req.query?.probe_ai || "").toLowerCase() === "true";
+    const key = getOtenApiKey();
+    const dedupeStats = otexRequestDeduper.getStats();
+    const sandboxStats = getSandboxDiskStats(DATA_DIR);
+    let activeBuilds = 0;
+    let failedBuilds = 0;
+    try {
+      const buildCounts = sqlite
+        .prepare(
+          `SELECT
+             COALESCE(SUM(CASE WHEN status IN ('planning', 'building') THEN 1 ELSE 0 END), 0) AS active_cnt,
+             COALESCE(SUM(CASE WHEN status IN ('failed', 'aborted') THEN 1 ELSE 0 END), 0) AS failed_cnt
+           FROM otex_build_runs`
+        )
+        .get() as { active_cnt: number; failed_cnt: number } | undefined;
+      activeBuilds = Number(buildCounts?.active_cnt || 0);
+      failedBuilds = Number(buildCounts?.failed_cnt || 0);
+    } catch {
+      // Ignore if table unavailable
+    }
+
+    const report = await collectSystemHealthReport({
+      sqlite,
+      dataDir: DATA_DIR,
+      projectRoot: PROJECT_ROOT,
+      apiKeyConfigured: Boolean(key),
+      keySource: key ? "OTen Cloud Server" : "Not configured",
+      defaultAiModel: getEffectiveModelForUser(),
+      ollamaBaseUrl: getOllamaBaseUrl(),
+      probeAi,
+      probeAiFn: async () => {
+        const started = Date.now();
+        try {
+          const ai = getGeminiClient(key);
+          const stream = await invokeOtexInteractionWithResilience<string>({
+            ai,
+            modelCandidates: ["oten-fast"],
+            explicitModel: true,
+            systemInstruction: "Reply with OK.",
+            userPrompt: "Ping",
+            thinkingLevel: "minimal",
+            mode: "low",
+            totalBudgetMs: 12_000,
+            firstEventTimeoutMs: 10_000,
+            stallTimeoutMs: 8_000,
+            maxRetriesPerModel: 0,
+          });
+          return {
+            ok: Boolean(stream.data),
+            latencyMs: Date.now() - started,
+            model: toPublicOtenModelId(stream.modelUsed),
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            latencyMs: Date.now() - started,
+            model: "oten-fast",
+            error: sanitizeOtenModelText(redactSensitiveText(err instanceof Error ? err.message : String(err), 220)),
+          };
+        }
+      },
+      workers: {
+        activeTerminalProcesses: getActiveProcessCount(),
+        sandboxFiles: sandboxStats.fileCount,
+        sandboxBytes: sandboxStats.totalBytes,
+        inflightOtexRequests: dedupeStats.inflight,
+        cachedOtexResponses: dedupeStats.cached,
+        activeBuildRuns: activeBuilds,
+        failedResumableBuilds: failedBuilds,
+        backgroundTimersActive: 2,
+      },
+      pluginsConfigured: {
+        github: Boolean((process.env.GITHUB_CLIENT_ID || "").trim() && (process.env.GITHUB_CLIENT_SECRET || "").trim()),
+        canva: Boolean((process.env.CANVA_CLIENT_ID || "").trim() && (process.env.CANVA_CLIENT_SECRET || "").trim()),
+        spotify: Boolean((process.env.SPOTIFY_CLIENT_ID || "").trim() && (process.env.SPOTIFY_CLIENT_SECRET || "").trim()),
+        smtp: isSmtpConfigured(),
+        stripe: Boolean((process.env.STRIPE_SECRET_KEY || "").trim()),
+        paypal: Boolean((process.env.PAYPAL_CLIENT_ID || "").trim() && (process.env.PAYPAL_CLIENT_SECRET || "").trim()),
+      },
+    });
+    res.json(report);
+  });
+
+  app.get("/api/admin-console/errors", (req, res) => {
+    if (!requireUnlockedAdminConsole(req, res)) return;
+    const rawStatus = String(req.query?.status || "all").toLowerCase();
+    const status = rawStatus === "open" || rawStatus === "resolved" ? rawStatus : "all";
+    const rawSeverity = String(req.query?.severity || "all").toLowerCase();
+    const severity =
+      rawSeverity === "critical" || rawSeverity === "error" || rawSeverity === "warning" ? rawSeverity : "all";
+    const rawSource = String(req.query?.source || "all").toLowerCase();
+    const source =
+      rawSource === "backend" || rawSource === "frontend" || rawSource === "ai" || rawSource === "worker"
+        ? rawSource
+        : "all";
+    const q = String(req.query?.q || "").trim().slice(0, 100);
+    const errors = listErrorEvents(sqlite, { status, severity, source, q, limit: 150 });
+    const summary = getErrorMonitoringSummary(sqlite);
+    res.json({ errors, summary });
+  });
+
+  app.post("/api/admin-console/errors/:id/resolve", (req, res) => {
+    const session = requireUnlockedAdminConsole(req, res);
+    if (!session) return;
+    const errorId = Number(req.params.id);
+    if (!Number.isInteger(errorId) || errorId <= 0) {
+      res.status(400).json({ error: "Invalid error ID." });
+      return;
+    }
+    const resolved = req.body?.resolved !== false;
+    const ok = resolveErrorEvent(sqlite, errorId, resolved);
+    if (!ok) {
+      res.status(404).json({ error: "Error record not found." });
+      return;
+    }
+    logAudit(`admin:${session.adminName}`, "error_event_status", `#${errorId}`, "OK", resolved ? "resolved" : "reopened", session.user.id);
+    res.json({ ok: true, id: errorId, is_resolved: resolved ? 1 : 0 });
+  });
+
+  app.delete("/api/admin-console/errors", (req, res) => {
+    const session = requireUnlockedAdminConsole(req, res);
+    if (!session) return;
+    const mode = String(req.query?.mode || "resolved") === "all" ? "all" : "resolved";
+    const deleted = clearErrorEvents(sqlite, mode);
+    logAudit(`admin:${session.adminName}`, "error_events_cleared", mode, "OK", `deleted=${deleted}`, session.user.id);
+    res.json({ ok: true, deleted });
+  });
+
   app.get("/api/pricing", (_req, res) => {
     res.json({ pricing: getPricingConfig() });
   });
@@ -9221,43 +9573,9 @@ async function startServer() {
   app.post("/api/billing/upgrade-request", (req, res) => {
     const user = requireAuth(req, res);
     if (!user) return;
-    const rawProduct = String(req.body?.product || "pro").trim().toLowerCase();
-    if (rawProduct !== "otex_code") {
-      res.status(403).json({
-        error: "OTen Pro is coming soon. Standard OTen already includes unlimited chat, tokens, photos, and PDF files.",
-      });
-      return;
-    }
-    if (hasOtexCodeAccess(user)) {
-      res.status(400).json({ error: "OTEX Code is already unlocked for your account." });
-      return;
-    }
-    const billingCycle = String(req.body?.billing_cycle || "monthly").trim().toLowerCase() === "yearly" ? "yearly" : "monthly";
-    const note = String(req.body?.note || "").trim().slice(0, 300);
-    const existingPending = sqlite
-      .prepare("SELECT id FROM upgrade_requests WHERE user_id = ? AND product = 'otex_code' AND status = 'pending'")
-      .get(user.id) as { id: number } | undefined;
-    const now = utcNow();
-    let reqId: number;
-    if (existingPending) {
-      reqId = existingPending.id;
-    } else {
-      const info = sqlite
-        .prepare(
-          `INSERT INTO upgrade_requests (user_id, product, billing_cycle, note, status, admin_note, created_at)
-           VALUES (?, 'otex_code', ?, ?, 'pending', '', ?)`
-        )
-        .run(user.id, billingCycle, note, now);
-      reqId = Number(info.lastInsertRowid);
-      logAudit("user", "billing_request_otex_code", user.email, "OK", `cycle=${billingCycle}`, user.id);
-    }
-    const request = sqlite
-      .prepare("SELECT id, user_id, product, billing_cycle, note, status, admin_note, created_at, resolved_at FROM upgrade_requests WHERE id = ?")
-      .get(reqId);
-    const requests = sqlite
-      .prepare("SELECT id, user_id, product, billing_cycle, note, status, admin_note, created_at, resolved_at FROM upgrade_requests WHERE user_id = ? ORDER BY id DESC LIMIT 20")
-      .all(user.id);
-    res.json({ request, requests });
+    res.status(400).json({
+      error: "OTen Pro and OTEX Code are already free and unlocked for all accounts.",
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -9406,8 +9724,8 @@ async function startServer() {
   app.post("/api/billing/paypal/create-order", (req, res) => {
     const user = requireAuth(req, res);
     if (!user) return;
-    res.status(403).json({
-      error: "OTen Pro is coming soon.",
+    res.status(400).json({
+      error: "OTen Pro and OTEX Code are completely free for all users — no payment is required.",
     });
   });
 
@@ -9497,8 +9815,8 @@ async function startServer() {
   app.post("/api/billing/stripe/create-session", (req, res) => {
     const user = requireAuth(req, res);
     if (!user) return;
-    res.status(403).json({
-      error: "OTen Pro is coming soon.",
+    res.status(400).json({
+      error: "OTen Pro and OTEX Code are completely free for all users — no payment is required.",
     });
   });
 
@@ -9743,14 +10061,34 @@ async function startServer() {
     const configured = Boolean(key);
     const activeModel = getEffectiveModelForUser(auth?.user.id);
     const isOllama = activeModel.startsWith("ollama:");
-    const hasUsers = (sqlite.prepare("SELECT COUNT(*) AS cnt FROM users").get() as { cnt: number }).cnt > 0;
-    res.json({
-      status: "ok",
+    let sqliteOk = false;
+    let hasUsers = false;
+    try {
+      hasUsers = (sqlite.prepare("SELECT COUNT(*) AS cnt FROM users").get() as { cnt: number }).cnt > 0;
+      sqliteOk = true;
+    } catch {
+      sqliteOk = false;
+    }
+    const cloudRun = isCloudRunRuntime();
+    const cloudSqlConfigured = isCloudSqlEnvConfigured();
+    res.status(sqliteOk ? 200 : 503).json({
+      status: sqliteOk ? "ok" : "degraded",
       ai_online: isOllama || configured,
       key_source: isOllama ? "OTen Local (Offline PC)" : configured ? "OTen Cloud Server" : "Not configured",
       model: activeModel,
       email_verification_configured: isSmtpConfigured(),
       has_users: hasUsers,
+      uptime_seconds: Math.round(process.uptime()),
+      persistence: {
+        database_engine: "sqlite",
+        sqlite_ok: sqliteOk,
+        cloud_sql_configured: cloudSqlConfigured,
+        gcs_fuse_blocked_for_db: true,
+        cloud_run_sqlite_blocker: cloudRun && !cloudSqlConfigured,
+        data_dir_custom: Boolean(String(process.env.OTEN_DATA_DIR || "").trim()),
+        uploads_dir_custom: Boolean(String(process.env.OTEN_UPLOADS_DIR || "").trim()),
+        backups_dir_custom: Boolean(String(process.env.OTEN_BACKUPS_DIR || "").trim()),
+      },
     });
   });
 
@@ -9992,12 +10330,15 @@ async function startServer() {
     res.setHeader("X-Accel-Buffering", "no");
     res.flushHeaders?.();
 
+    const streamAbort = new AbortController();
     let clientClosed = false;
-    res.on("close", () => {
+    const onClientClose = () => {
       if (!res.writableEnded) {
         clientClosed = true;
+        streamAbort.abort(new Error("CLIENT_ABORTED: Client closed stream."));
       }
-    });
+    };
+    res.on("close", onClientClose);
 
     const sendEvent = (eventName: string, payload: unknown) => {
       if (clientClosed || res.writableEnded) return;
@@ -10007,62 +10348,72 @@ async function startServer() {
     const userMsg = addMessage(conversationId, "user", message, language);
     sendEvent("start", { user_message: userMsg });
 
-    const aiRes = await runAiChatStream(
-      conversationId,
-      message,
-      language,
-      docIds,
-      Number(userMsg.id),
-      user.id,
-      (delta) => sendEvent("delta", { text: delta }),
-      () => clientClosed
-    );
+    try {
+      const aiRes = await runAiChatStream(
+        conversationId,
+        message,
+        language,
+        docIds,
+        Number(userMsg.id),
+        user.id,
+        (delta) => sendEvent("delta", { text: delta }),
+        () => clientClosed,
+        streamAbort.signal
+      );
 
-    if (!aiRes.success) {
-      const errMsg = addMessage(
+      if (clientClosed || aiRes.aborted) {
+        if (!res.writableEnded) res.end();
+        return;
+      }
+
+      if (!aiRes.success) {
+        const errMsg = addMessage(
+          conversationId,
+          "assistant",
+          aiRes.error || "AI request failed.",
+          language,
+          aiRes.tool_calls || []
+        );
+        sendEvent("error", {
+          success: false,
+          error: aiRes.error,
+          user_message: userMsg,
+          assistant_message: errMsg,
+          ...getDailyQuotaState(user.id),
+        });
+        if (!res.writableEnded) res.end();
+        return;
+      }
+
+      const updatedQuota = recordUsage(
+        user.id,
+        activeModel,
+        unitsNeeded,
+        aiRes.tokensUsed || 0,
+        aiRes.imagesCreated || 0
+      );
+
+      const assistantMsg = addMessage(
         conversationId,
         "assistant",
-        aiRes.error || "AI request failed.",
+        aiRes.reply || "",
         language,
-        aiRes.tool_calls || []
+        aiRes.tool_calls || [],
+        aiRes.attachments || []
       );
-      sendEvent("error", {
-        success: false,
-        error: aiRes.error,
+
+      sendEvent("done", {
+        success: true,
         user_message: userMsg,
-        assistant_message: errMsg,
-        ...getDailyQuotaState(user.id),
+        assistant_message: assistantMsg,
+        tokens_used_turn: aiRes.tokensUsed || 0,
+        units_used_turn: unitsNeeded,
+        ...updatedQuota,
       });
       if (!res.writableEnded) res.end();
-      return;
+    } finally {
+      res.off("close", onClientClose);
     }
-
-    const updatedQuota = recordUsage(
-      user.id,
-      activeModel,
-      unitsNeeded,
-      aiRes.tokensUsed || 0,
-      aiRes.imagesCreated || 0
-    );
-
-    const assistantMsg = addMessage(
-      conversationId,
-      "assistant",
-      aiRes.reply || "",
-      language,
-      aiRes.tool_calls || [],
-      aiRes.attachments || []
-    );
-
-    sendEvent("done", {
-      success: true,
-      user_message: userMsg,
-      assistant_message: assistantMsg,
-      tokens_used_turn: aiRes.tokensUsed || 0,
-      units_used_turn: unitsNeeded,
-      ...updatedQuota,
-    });
-    if (!res.writableEnded) res.end();
   });
 
   app.post("/api/visuals/generate", async (req, res) => {
@@ -10140,9 +10491,7 @@ async function startServer() {
     const activeModel = getEffectiveModelForUser(user.id);
     if (activeModel === "oten-fast") {
       res.status(403).json({
-        error: isOwnerAdminById(user.id)
-          ? "Image Analysis is only available in OTen Pro. Switch to OTen Pro to analyze images."
-          : "OTen Pro is coming soon. Image Analysis is not available yet.",
+        error: "Image Analysis is available in OTen Pro (Free). Switch to OTen Pro to analyze images.",
       });
       return;
     }
@@ -10427,35 +10776,35 @@ ${langInstruction}`;
       mode: "low",
       label: "Low",
       thinking: "minimal",
-      preferredModel: "gemini-helium",
+      preferredModel: "oten-fast",
       contextChars: 24_000,
       maxFiles: 4,
       maxSteps: 1,
-      timeoutMs: 45_000,
+      timeoutMs: 35_000,
       verifyPass: false,
-      description: "Fast lightweight edits, quick questions, minimal context and tool calls.",
+      description: "Instant replies and fast coding answers with minimal thinking latency.",
     },
     medium: {
       mode: "medium",
       label: "Medium",
-      thinking: "medium",
-      preferredModel: "gemini-helium",
+      thinking: "low",
+      preferredModel: "oten-pro",
       contextChars: 70_000,
       maxFiles: 10,
       maxSteps: 2,
-      timeoutMs: 75_000,
+      timeoutMs: 60_000,
       verifyPass: false,
-      description: "Balanced reasoning with project-aware multi-file edits and static hints.",
+      description: "Fast OTen Pro engine tuned for coding, chat, project ideas, and multi-file edits.",
     },
     high: {
       mode: "high",
       label: "High",
-      thinking: "high",
-      preferredModel: "gemini-4-neon",
+      thinking: "medium",
+      preferredModel: "oten-code",
       contextChars: 140_000,
       maxFiles: 18,
       maxSteps: 3,
-      timeoutMs: 110_000,
+      timeoutMs: 95_000,
       verifyPass: true,
       description: "Deep project inspection, cross-module reasoning, planning, and static review.",
     },
@@ -10463,7 +10812,7 @@ ${langInstruction}`;
       mode: "ultra",
       label: "Ultra",
       thinking: "high",
-      preferredModel: "gemini-4-carbon",
+      preferredModel: "oten-ultra",
       contextChars: 220_000,
       maxFiles: 30,
       maxSteps: 4,
@@ -10519,10 +10868,11 @@ ${langInstruction}`;
       throw new Error("Server AI engine is not configured.");
     }
     const cfg = OTEX_MODE_CONFIGS[params.mode];
+    const reqModelNorm = toPublicOtenModelId(String(params.requestedModel || "auto"));
     const { candidates, explicitModel } = buildOtexCandidateList({
-      requestedModel: String(params.requestedModel || "auto"),
+      requestedModel: reqModelNorm,
       preferredModel: cfg.preferredModel,
-      fallbackModel: "gemini-helium",
+      fallbackModel: "oten-fast",
     });
 
     const firstEventTimeoutMs =
@@ -10548,6 +10898,7 @@ ${langInstruction}`;
       ai,
       modelCandidates: candidates,
       explicitModel,
+      preferGenerateContent: true,
       systemInstruction: params.systemInstruction,
       userPrompt: params.userPrompt,
       thinkingLevel: cfg.thinking,
@@ -10566,8 +10917,8 @@ ${langInstruction}`;
 
     return {
       data: result.data,
-      modelUsed: result.modelUsed,
-      fallbackFrom: result.fallbackFrom,
+      modelUsed: toPublicOtenModelId(result.modelUsed),
+      fallbackFrom: result.fallbackFrom ? toPublicOtenModelId(result.fallbackFrom) : null,
       thinkingUsed: result.thinkingUsed,
     };
   }
@@ -10584,7 +10935,7 @@ ${langInstruction}`;
       userPrompt,
       schema,
       mode: thinkingLevel === "medium" ? "medium" : "high",
-      requestedModel: "gemini-helium",
+      requestedModel: "oten-fast",
       callerSignal,
     });
     return res.data;
@@ -10727,15 +11078,13 @@ ${langInstruction}`;
       return;
     }
     const now = utcNow();
-    let projectId = 0;
-    sqlite.exec("BEGIN");
-    try {
+    const projectId = runInTransaction(() => {
       const info = sqlite
         .prepare(
           "INSERT INTO otex_projects (user_id, name, description, stack, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
         )
         .run(user.id, name, description, stack, now, now);
-      projectId = Number(info.lastInsertRowid);
+      const pid = Number(info.lastInsertRowid);
       if (includeStarter) {
         const starterFiles = buildOtexStarterFiles(stack, name, description);
         const insFile = sqlite.prepare(
@@ -10744,18 +11093,11 @@ ${langInstruction}`;
         );
         for (const f of starterFiles) {
           const bytes = Buffer.byteLength(f.content, "utf-8");
-          insFile.run(projectId, user.id, f.path, detectOtexLanguage(f.path), f.content, bytes, now);
+          insFile.run(pid, user.id, f.path, detectOtexLanguage(f.path), f.content, bytes, now);
         }
       }
-      sqlite.exec("COMMIT");
-    } catch (txErr) {
-      try {
-        sqlite.exec("ROLLBACK");
-      } catch {
-        // Ignore rollback failure
-      }
-      throw txErr;
-    }
+      return pid;
+    });
     const project = sqlite
       .prepare(
         `SELECT id, name, description, stack, created_at, updated_at
@@ -10774,116 +11116,123 @@ ${langInstruction}`;
     const preferredName = String(req.body?.name || "").trim().slice(0, 80);
     const rawStack = String(req.body?.stack || "web").trim().toLowerCase();
     const stack = OTEX_ALLOWED_STACKS.has(rawStack) ? rawStack : "web";
+    const intelligenceMode = normalizeOtexMode(req.body?.intelligence_mode || "high");
+    const modeCfg = OTEX_MODE_CONFIGS[intelligenceMode];
+    const requestedModel = String(req.body?.model || "auto").trim();
     if (prompt.length < 5) {
       res.status(400).json({ error: "Please describe the project you want OTEX Code to build." });
       return;
     }
 
-    const scaffoldSchema = {
-      type: "object",
-      properties: {
-        project_name: { type: "string" },
-        description: { type: "string" },
-        stack: { type: "string" },
-        summary: { type: "string" },
-        files: {
-          type: "array",
-          items: {
-            type: "object",
-            properties: {
-              path: { type: "string" },
-              content: { type: "string" },
-            },
-            required: ["path", "content"],
-          },
-        },
-      },
-      required: ["project_name", "description", "summary", "files"],
+    const apiKey = getOtenApiKey();
+    if (!apiKey) {
+      res.status(401).json({ error: "Server AI engine is not configured." });
+      return;
+    }
+
+    const reqAbortController = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) reqAbortController.abort(new Error("CLIENT_ABORTED: Request cancelled by user."));
     };
+    res.on("close", onClose);
 
     try {
-      const generated = await runOtexGeminiJson<{
-        project_name: string;
-        description: string;
-        stack?: string;
-        summary: string;
-        files: Array<{ path: string; content: string }>;
-      }>(
-        [
-          "You are OTEX Code, an elite principal software architect and application security engineer.",
-          "Generate a clean, complete, secure, production-quality multi-file project tailored to the user's request.",
-          "Security rules: never hardcode real secrets or API keys (use env vars + .env.example), validate all inputs, use parameterized queries for any SQL, avoid eval/innerHTML/command injection, include proper error handling.",
-          "Generate between 3 and 12 cohesive files with relative POSIX paths (no leading slash, no '..'). Write real working code in every file, never placeholder TODO stubs.",
-        ].join(" "),
-        `Preferred name: ${preferredName || "(choose a crisp project name)"}\nTarget stack: ${stack}\n\nProject request:\n${prompt}`,
-        scaffoldSchema,
-        "high"
-      );
+      const ai = getGeminiClient(apiKey);
+      let createdProjectId: number | null = null;
+      const incResult = await runIncrementalProjectBuild({
+        sqlite,
+        ai,
+        userId: user.id,
+        conversationId: null,
+        projectId: null,
+        requestId: String(res.locals.requestId || ""),
+        prompt,
+        preferredName,
+        preferredStack: stack,
+        intelligenceMode,
+        preferredModel: modeCfg.preferredModel,
+        requestedModel,
+        thinkingLevel: modeCfg.thinking,
+        systemContext:
+          "Generate clean, runnable multi-file projects with complete source code, package manifest, README.md, and zero TODO stubs.",
+        existingTreeSummary: "",
+        callerSignal: reqAbortController.signal,
+        sanitizePath: sanitizeOtexFilePath,
+        maxFileBytes: OTEX_MAX_FILE_BYTES,
+        onPersistBatch: ({ plan, batchFiles }) => {
+          const ts = utcNow();
+          const finalName = (preferredName || plan.project_name || "OTEX Project").trim().slice(0, 80);
+          const finalDesc = (plan.description || prompt.slice(0, 220)).trim().slice(0, 400);
+          const resolvedStack = OTEX_ALLOWED_STACKS.has(plan.stack) ? plan.stack : stack;
+          const pid = runInTransaction(() => {
+            let targetPid = createdProjectId;
+            if (!targetPid) {
+              const info = sqlite
+                .prepare(
+                  "INSERT INTO otex_projects (user_id, name, description, stack, source_type, last_opened_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'ai', ?, ?, ?)"
+                )
+                .run(user.id, finalName, finalDesc, resolvedStack, ts, ts, ts);
+              targetPid = Number(info.lastInsertRowid);
+            }
+            for (const f of batchFiles) {
+              const existingFile = sqlite
+                .prepare("SELECT id FROM otex_project_files WHERE project_id = ? AND user_id = ? AND path = ?")
+                .get(targetPid, user.id, f.path) as { id: number } | undefined;
+              const sizeBytes = Buffer.byteLength(f.content, "utf-8");
+              if (existingFile) {
+                sqlite
+                  .prepare("UPDATE otex_project_files SET content = ?, language = ?, size_bytes = ?, updated_at = ? WHERE id = ? AND user_id = ?")
+                  .run(f.content, detectOtexLanguage(f.path), sizeBytes, ts, existingFile.id, user.id);
+              } else {
+                sqlite
+                  .prepare(
+                    "INSERT INTO otex_project_files (project_id, user_id, path, language, content, size_bytes, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+                  )
+                  .run(targetPid, user.id, f.path, detectOtexLanguage(f.path), f.content, sizeBytes, ts);
+              }
+            }
+            sqlite.prepare("UPDATE otex_projects SET updated_at = ? WHERE id = ? AND user_id = ?").run(ts, targetPid, user.id);
+            return targetPid;
+          });
+          createdProjectId = pid;
+          return pid;
+        },
+      });
 
-      const finalName = (preferredName || String(generated.project_name || "OTEX Project")).trim().slice(0, 80);
-      const finalDesc = String(generated.description || prompt.slice(0, 220)).trim().slice(0, 400);
-      const safeFiles: Array<{ path: string; content: string }> = [];
-      const seenPaths = new Set<string>();
-      for (const f of Array.isArray(generated.files) ? generated.files : []) {
-        if (safeFiles.length >= 25) break;
-        const p = sanitizeOtexFilePath(f?.path);
-        if (!p || seenPaths.has(p)) continue;
-        const content = String(f?.content ?? "");
-        if (Buffer.byteLength(content, "utf-8") > OTEX_MAX_FILE_BYTES) continue;
-        seenPaths.add(p);
-        safeFiles.push({ path: p, content });
-      }
-      if (safeFiles.length === 0) {
-        throw new Error("OTEX Code returned no valid project files. Try being more specific.");
-      }
-
-      const now = utcNow();
-      let projectId = 0;
-      sqlite.exec("BEGIN");
-      try {
-        const info = sqlite
-          .prepare(
-            "INSERT INTO otex_projects (user_id, name, description, stack, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
-          )
-          .run(user.id, finalName, finalDesc, stack, now, now);
-        projectId = Number(info.lastInsertRowid);
-        const insFile = sqlite.prepare(
-          `INSERT INTO otex_project_files (project_id, user_id, path, language, content, size_bytes, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`
-        );
-        for (const f of safeFiles) {
-          insFile.run(
-            projectId,
-            user.id,
-            f.path,
-            detectOtexLanguage(f.path),
-            f.content,
-            Buffer.byteLength(f.content, "utf-8"),
-            now
-          );
-        }
-        sqlite.exec("COMMIT");
-      } catch (txErr) {
-        try {
-          sqlite.exec("ROLLBACK");
-        } catch {
-          // Ignore rollback failure
-        }
-        throw txErr;
-      }
       const project = sqlite
         .prepare("SELECT id, name, description, stack, created_at, updated_at FROM otex_projects WHERE id = ? AND user_id = ?")
-        .get(projectId, user.id);
-      const files = listOtexProjectFiles(projectId, user.id);
-      logAudit("ai", "otex_generate_project", finalName, "OK", `files=${files.length}`, user.id);
-      res.status(201).json({
-        project,
-        files,
-        summary: String(generated.summary || `Generated ${files.length} files.`),
-      });
+        .get(incResult.projectId, user.id);
+      const files = incResult.projectId ? listOtexProjectFiles(incResult.projectId, user.id) : [];
+      logAudit("ai", "otex_generate_project", incResult.plan.project_name, "OK", `files=${files.length},model=${incResult.modelUsed}`, user.id);
+      if (!res.writableEnded) {
+        res.status(201).json({
+          project,
+          files,
+          summary: incResult.plan.reply || `Generated ${files.length} files.`,
+          build_run_id: incResult.buildRunId,
+          model_used: incResult.modelUsed,
+        });
+      }
     } catch (err) {
-      logAudit("ai", "otex_generate_project", preferredName || stack, "FAILED", String(err), user.id);
-      res.status(500).json({ error: formatFriendlyAiError(err) });
+      const classified =
+        err instanceof OtexAiError
+          ? err.classified
+          : classifyOtexAiError(err, { clientAborted: reqAbortController.signal.aborted });
+      const status = httpStatusForOtexErrorKind(classified.kind);
+      const buildRunId = Number((err as { buildRunId?: number })?.buildRunId || 0) || undefined;
+      const partialPid = Number((err as { projectId?: number })?.projectId || 0) || null;
+      logAudit("ai", "otex_generate_project", preferredName || stack, "FAILED", `kind=${classified.kind},status=${status}`, user.id);
+      if (!res.writableEnded) {
+        res.status(status).json({
+          error: err instanceof OtexAiError ? err.message : formatOtexFriendlyError(classified, { mode: intelligenceMode, model: classified.model }),
+          error_kind: classified.kind,
+          retryable: classified.retryable,
+          build_run_id: buildRunId,
+          partial_project_id: partialPid,
+        });
+      }
+    } finally {
+      res.off("close", onClose);
     }
   });
 
@@ -11016,6 +11365,33 @@ ${langInstruction}`;
     }
     sqlite.prepare("UPDATE otex_projects SET updated_at = ? WHERE id = ? AND user_id = ?").run(utcNow(), projectId, user.id);
     res.json({ deleted: true });
+  });
+
+  app.post("/api/otex/projects/:id/clear-files", (req, res) => {
+    const user = requireOtexAccess(req, res);
+    if (!user) return;
+    const projectId = Number(req.params.id);
+    if (!Number.isInteger(projectId) || projectId <= 0) {
+      res.status(400).json({ error: "Invalid project ID." });
+      return;
+    }
+    const projectRow = sqlite
+      .prepare("SELECT id, name FROM otex_projects WHERE id = ? AND user_id = ?")
+      .get(projectId, user.id) as { id: number; name: string } | undefined;
+    if (!projectRow) {
+      res.status(404).json({ error: "Project not found." });
+      return;
+    }
+    const existingFiles = listOtexProjectFiles(projectId, user.id);
+    runInTransaction(() => {
+      for (const f of existingFiles) {
+        snapshotOtexFile(projectId, user.id, f.path, f.content, "Before clearing project files");
+      }
+      sqlite.prepare("DELETE FROM otex_project_files WHERE project_id = ? AND user_id = ?").run(projectId, user.id);
+      sqlite.prepare("UPDATE otex_projects SET updated_at = ? WHERE id = ? AND user_id = ?").run(utcNow(), projectId, user.id);
+    });
+    logAudit("user", "otex_clear_project_files", projectRow.name, "OK", `cleared=${existingFiles.length}`, user.id);
+    res.json({ cleared: true, deleted_files: existingFiles.length, files: [] });
   });
 
   app.post("/api/otex/projects/:id/assist", async (req, res) => {
@@ -11337,22 +11713,20 @@ ${langInstruction}`;
           : "web";
 
     const now = utcNow();
-    let projectId = 0;
-    sqlite.exec("BEGIN");
-    try {
+    const projectId = runInTransaction(() => {
       const info = sqlite
         .prepare(
           "INSERT INTO otex_projects (user_id, name, description, stack, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
         )
         .run(user.id, name, description, detectedStack, now, now);
-      projectId = Number(info.lastInsertRowid);
+      const pid = Number(info.lastInsertRowid);
       const insFile = sqlite.prepare(
         `INSERT INTO otex_project_files (project_id, user_id, path, language, content, size_bytes, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)`
       );
       for (const f of safeFiles) {
         insFile.run(
-          projectId,
+          pid,
           user.id,
           f.path,
           detectOtexLanguage(f.path),
@@ -11361,15 +11735,8 @@ ${langInstruction}`;
           now
         );
       }
-      sqlite.exec("COMMIT");
-    } catch (txErr) {
-      try {
-        sqlite.exec("ROLLBACK");
-      } catch {
-        // Ignore rollback failure
-      }
-      throw txErr;
-    }
+      return pid;
+    });
 
     const project = sqlite
       .prepare("SELECT id, name, description, stack, created_at, updated_at FROM otex_projects WHERE id = ? AND user_id = ?")
@@ -11741,6 +12108,44 @@ ${langInstruction}`;
     res.json({ cleared: true });
   });
 
+  app.patch("/api/otex/chat/messages/:id/workspace-action", (req, res) => {
+    const user = requireOtexAccess(req, res);
+    if (!user) return;
+    const msgId = Number(req.params.id);
+    if (!Number.isInteger(msgId) || msgId <= 0) {
+      res.status(400).json({ error: "Invalid message ID." });
+      return;
+    }
+    const nextStatus = String(req.body?.status || "").trim();
+    if (!["completed_deleted_project", "completed_cleared_files", "completed_cleared_chat", "cancelled"].includes(nextStatus)) {
+      res.status(400).json({ error: "Invalid workspace action status." });
+      return;
+    }
+    const row = sqlite
+      .prepare("SELECT id, meta_json FROM otex_chat_messages WHERE id = ? AND user_id = ?")
+      .get(msgId, user.id) as { id: number; meta_json: string } | undefined;
+    if (!row) {
+      res.status(404).json({ error: "Message not found." });
+      return;
+    }
+    let meta: Record<string, unknown> = {};
+    try {
+      meta = JSON.parse(row.meta_json || "{}") as Record<string, unknown>;
+    } catch {
+      meta = {};
+    }
+    if (meta.workspace_action && typeof meta.workspace_action === "object") {
+      meta.workspace_action = {
+        ...(meta.workspace_action as Record<string, unknown>),
+        status: nextStatus,
+      };
+      sqlite
+        .prepare("UPDATE otex_chat_messages SET meta_json = ? WHERE id = ? AND user_id = ?")
+        .run(JSON.stringify(meta), msgId, user.id);
+    }
+    res.json({ ok: true, workspace_action: meta.workspace_action || null });
+  });
+
   function parseSkillRow(row: Record<string, unknown>): OtexSkillRecord {
     const safeArr = (val: unknown): string[] => {
       try {
@@ -11836,39 +12241,299 @@ ${langInstruction}`;
   }
 
   const DARIJA_ARABIC_RULE =
-    "CRITICAL LANGUAGE RULE FOR MOROCCAN DARIJA: If the user writes in Moroccan Darija (even using Latin/Arabizi letters with numbers like 3, 7, 9, 5, 2, e.g. 'salam', 'labas', 'db', 'kayn', 'bghit', 'kifach', 'chno', 'mzyan', 'wach', '3afak'), ALWAYS reply in natural Moroccan Darija written strictly in Arabic script (بالحروف العربية). NEVER reply using Latin/English transliteration (Arabizi). Keep code blocks, filenames, paths, CLI commands, and identifiers in standard code syntax.";
+    "CRITICAL LANGUAGE RULE FOR MOROCCAN DARIJA: If the user writes in Moroccan Darija (even using Latin/Arabizi letters with numbers like 3, 7, 9, 5, 2, e.g. 'salam', 'labas', 'db', 'kayn', 'bghit', 'ms7', 'kolxi', 'bdel', 'kifach', 'chno', 'mzyan', 'wach', '3afak'), ALWAYS reply in natural Moroccan Darija written strictly in Arabic script (بالحروف العربية). NEVER reply using Latin/English transliteration (Arabizi). Keep code blocks, filenames, paths, CLI commands, and identifiers in standard code syntax.";
 
-  function looksLikeDarija(text: string): boolean {
-    const t = String(text || "").toLowerCase();
-    if (!t.trim()) return false;
-    // Common Arabizi / Moroccan Darija Latin tokens & Arabic Darija words
-    const arabiziRe =
-      /(?:^|\s)(?:salam|slm|labas|lbas|cv|kifach|kifash|chno|shno|achno|bghit|bghina|kayn|kayna|makaynch|mzyan|mzian|bzaf|bzzaf|db|daba|3afak|afak|wach|wash|dyal|dyali|dyalk|khas|khask|khaso|khass|machi|maxi|m3a|m3ah|m3atl|3adi|3la|f|l|fiya|b|ila|ghir|walakin|wlkn|chokran|shokran|hanya|sf|safi|9ad|sayeb|khdam|khdama|khedam|t9ad|t9adat|xof|chof|shouf|fin|fink|walo|hna|tama|dyal|ktab|yktab|iktab|arbia|3arbiya|l3arbiya|bina|ndozo|deja|bzzf|wla|ola|raha|rah)(?=\s|$|[?.!,])/i;
-    const arabicDarijaRe =
-      /(?:سلام|لاباس|كيفاش|شنو|أشنو|بغيت|بغينا|كاين|كاينة|مزيان|بزاف|دابا|عافاك|واش|ديال|خص|خاص|ماشي|معاه|عادي|غير|ولكن|شكرا|صافي|قاد|صاوب|خدام|خدامة|شوف|فين|والو|هنا|تم|تقاد|يكتب|بغيتي|ديالك)/;
-    return arabiziRe.test(t) || arabicDarijaRe.test(text);
-  }
-
-  function isOtexSimpleChatMessage(message: string, hasExplicitFiles: boolean): boolean {
+  function isOtexSimpleChatMessage(
+    message: string,
+    hasExplicitFiles: boolean,
+    opts?: { projectName?: string; lastAssistantMessage?: string }
+  ): boolean {
     const m = String(message || "").trim();
-    if (!m || m.length > 160) return false;
-    if (m.includes("```") || m.includes("\n")) return false;
-    if (/\.[a-z0-9]{1,5}(?:\b|$)/i.test(m)) return false; // references a file like app.ts, index.html
-    // Coding / building / editing / audit intents must stay on the full agent path
-    const codeActionRe =
-      /\b(?:build|create|make|generate|write|edit|update|modify|change|fix|debug|refactor|delete|remove|add|implement|audit|scan|security|vulnerability|vuln|sql|xss|csrf|ssrf|idor|auth|login|api|endpoint|route|database|db|schema|table|migration|component|page|website|site|landing|dashboard|game|app|server|backend|frontend|css|html|js|jsx|ts|tsx|python|py|php|java|rust|cpp|go|flutter|react|next|vite|express|fastapi|django|flask|node|npm|package|install|test|tests|unit|deploy|docker|git|commit|branch|repo|error|bug|crash|exception|stack|trace|file|files|folder|directory|project|code|script|function|class|module|preview|terminal|pdf|docx|xlsx|pptx|zip|csv|template|export|import|sayeb|9ad|bni|sall7|sla7|bdel|zid|ms7|fichier|projet|corrige|modifie|cree|creer|construis|analyse)\b/i;
-    const arabicCodeActionRe =
-      /(?:صاوب|قاد|بني|صلح|بدل|عدل|زيد|مسح|حيد|انشئ|أنشئ|دير|كود|ملف|ملفات|مجلد|مشروع|موقع|تطبيق|سيرفر|صفحة|خطأ|فحص|أمان|ثغرة|حماية|تيست|اختبار|قاعدة\s*بيانات|برمجة|سكريبت)/;
-    if (codeActionRe.test(m) || arabicCodeActionRe.test(m)) return false;
-    // Allow fast-path if clearly a greeting / casual chat even if a project is open
+    if (!m || m.length > 500 || hasExplicitFiles) return false;
+    if (m.includes("```")) return false;
+    if (/\.[a-z0-9]{1,5}(?:\b|$)/i.test(m)) return false; // references a specific file like app.ts, index.html
+
+    // Explicit destructive, file-editing, project-scaffolding, or write-code commands must NEVER take casual chat
+    if (detectDestructiveWorkspaceIntent(m) !== null) return false;
+    if (isDirectWriteCodeCommand(m) || isNewProjectBuildRequest(m)) return false;
+
+    // Brainstorming / project ideas / recommendations / coding Q&A always take the instant chat path
+    const ideasOrQuestionRe =
+      /(?:^|\s)(?:3tini|a3tini|give\s+me\s+(?:some\s+)?(?:project|app|website|site|coding)?\s*ideas?|ideas?\s+(?:for|of|to\s+(?:build|make|create|code))|idee|id[eé]es?|des\s+projets?|propose|suggest|recommend|brainstorm|what\s+(?:should|can|is|are)|how\s+(?:do|does|can|to)|why\s+|explain|compare|difference|difference\s+between|best\s+(?:way|stack|framework|language)|chno|shno|achno|kifach|kifash|wach|wash|wax|3lach|ay\s+wa7d|اقترح|أفكار|افكار|اعطيني|أعطيني|عطيني|شنو|كيفاش|واش|علاش|شرح|اشرح|قارن)(?=\s|$|[?.!,])/i;
+    if (ideasOrQuestionRe.test(m)) return true;
+
+    const strictAgentActionRe =
+      /\b(?:build|bild|buid|create|creat|crate|make|mkae|mak|scaffold|scaffol|rebuild|rewrite|refactor|edit|update|modify|upgrade|redesign|improve|change\s+(?:the\s+|this\s+)?|fix|debug|delete|delet|remove|erase|wipe|clear|implement|audit|scan|generate|generat|write|put\s+in|add\s+|sayeb|sayb|saybo|9ad|9ado|qad|qado|bni|bnih|sall7|sla7|sala7|bdel|bedel|ghayer|zid|zidi|rdo|redo|rj3o|7awlo|na9es|tarjem|trjem|khdem|ms7|mse7|msa7|7ayed|7yed|hayed|hyed|wadir|dir\s+(?:l\s*|fih\s+|delet)|ktb|kteb|7ot|hott|dakhlo|corrige|modifie|cree|creer|construis|supprime|supprimer)\b/i;
+    const arabicStrictAgentRe =
+      /(?:صاوب|قاد|بني|صلح|بدل|عدل|غير|زيد|ردو|ترجم|مسح|امسح|حيد|حذف|انشئ|أنشئ|دير|كتب|حط|فحص\s+الثغرات|فحص\s+أمني|فحص\s+امني)/;
+    if (strictAgentActionRe.test(m) || arabicStrictAgentRe.test(m)) return false;
+
+    // Mentioning the active project name (e.g. "in gardii") is a targeted workspace command, not casual chat
+    const cleanProjName = String(opts?.projectName || "").trim().toLowerCase();
+    if (cleanProjName.length >= 2 && m.toLowerCase().includes(cleanProjName)) return false;
+
+    // Short affirmative replies right after OTEX Code offered to build/scaffold files should execute the build
+    const prevAssistant = String(opts?.lastAssistantMessage || "");
+    const assistantOfferedBuild =
+      /\b(?:scaffold|generate the initial files|would you like me to|want me to (?:build|create|scaffold|add|write)|should i (?:build|create|scaffold|add|write)|shall i)\b/i.test(
+        prevAssistant
+      );
+    const shortAffirmativeRe =
+      /^(?:yes|yeah|yep|yup|sure|ok|okay|do it|go ahead|please|yalla|yallah|safi|sf|ah|ahh|نعم|اه|آه|يلا|صافي|دير)(?:[\s!.,]+.*)?$/i;
+    if (assistantOfferedBuild && m.length <= 80 && shortAffirmativeRe.test(m)) return false;
+
+    // Greetings / normal casual chat
     const greetingOrCasualRe =
-      /(?:^|\s)(?:salam|slm|hi|hello|hey|yo|bonjour|salut|hola|labas|lbas|cv|kifach|kifash|chno|shno|achno|smitk|who are you|what are you|thanks|thank you|merci|chokran|shokran|ok|okay|safi|sf|mzyan|nice|cool|good|great|bye|test|ping|السلام|سلام|أهلا|اهلا|مرحبا|لاباس|كيفاش|شنو|سميتك|شكون|شكرا|صافي|مزيان)(?=\s|$|[?.!,])/i;
+      /^(?:salam|slm|hi|hello|hey|yo|bonjour|salut|hola|labas|lbas|cv|smitk|who\s+are\s+you|what\s+are\s+you|thanks|thank\s+you|merci|chokran|shokran|ok|okay|safi|sf|mzyan|mzian|nice|cool|good|great|bye|test|ping|السلام|سلام|أهلا|اهلا|مرحبا|لاباس|سميتك|شكون|شكرا|صافي|مزيان)(?:[\s!?.،,]*)$/i;
     if (greetingOrCasualRe.test(m)) return true;
-    // Very short conversational message without file intent
-    return m.length <= 65 && !hasExplicitFiles;
+
+    // Only keep short conversational Q&A on fast chat; anything referencing building/code/UI goes to the real agent
+    const anyCodeEditKeyword =
+      /\b(?:file|files|folder|directory|patch|diff|terminal|zip|export|import|deploy|docker|migration|schema|website|site|web|app|page|code|css|html|js|react|component|form|navbar|button|doctor|doctour|douctour|tbib|clinic|tswira|tsawer|soura|loun|dark\s*mode|light\s*mode|animation|motion|effect|effects|search|filter|booking|menu|footer|header|hero|modal|responsive|mobile|arabic|french|english|darija|3arbiya)\b/i;
+    return m.length <= 160 && !anyCodeEditKeyword.test(m);
   }
 
-  app.post("/api/otex/chat", async (req, res) => {
+  type OtexProjectRow = {
+    id: number;
+    name: string;
+    description: string;
+    stack: string;
+    created_at: string;
+    updated_at: string;
+  };
+
+  function persistOtexIncrementalBatch(params: {
+    userId: number;
+    conversationId: number;
+    activeProjectId: number | null;
+    plan: IncrementalBuildPlan;
+    batchFiles: IncrementalGeneratedFile[];
+    modeLabel: string;
+  }): number {
+    const ts = utcNow();
+    const finalName = String(params.plan.project_name || "OTen Project").trim().slice(0, 80) || "OTen Project";
+    const finalDesc = String(params.plan.description || "").trim().slice(0, 400);
+    const rawStack = String(params.plan.stack || "web").trim().toLowerCase();
+    const stack = OTEX_ALLOWED_STACKS.has(rawStack) ? rawStack : "web";
+
+    return runInTransaction(() => {
+      let targetPid = params.activeProjectId;
+      if (targetPid === null) {
+        const info = sqlite
+          .prepare(
+            "INSERT INTO otex_projects (user_id, name, description, stack, source_type, last_opened_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'ai', ?, ?, ?)"
+          )
+          .run(params.userId, finalName, finalDesc, stack, ts, ts, ts);
+        targetPid = Number(info.lastInsertRowid);
+        sqlite
+          .prepare("UPDATE otex_conversations SET project_id = ?, updated_at = ? WHERE id = ? AND user_id = ?")
+          .run(targetPid, ts, params.conversationId, params.userId);
+      }
+
+      for (const f of params.batchFiles) {
+        const existing = sqlite
+          .prepare("SELECT id, content FROM otex_project_files WHERE project_id = ? AND user_id = ? AND path = ?")
+          .get(targetPid, params.userId, f.path) as { id: number; content: string } | undefined;
+        const sizeBytes = Buffer.byteLength(f.content, "utf-8");
+        if (existing) {
+          if (existing.content !== f.content) {
+            snapshotOtexFile(targetPid, params.userId, f.path, existing.content, `Incremental edit (${params.modeLabel})`);
+          }
+          sqlite
+            .prepare("UPDATE otex_project_files SET content = ?, language = ?, size_bytes = ?, updated_at = ? WHERE id = ? AND user_id = ?")
+            .run(f.content, detectOtexLanguage(f.path), sizeBytes, ts, existing.id, params.userId);
+        } else {
+          sqlite
+            .prepare(
+              "INSERT INTO otex_project_files (project_id, user_id, path, language, content, size_bytes, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+            )
+            .run(targetPid, params.userId, f.path, detectOtexLanguage(f.path), f.content, sizeBytes, ts);
+        }
+      }
+      sqlite.prepare("UPDATE otex_projects SET updated_at = ? WHERE id = ? AND user_id = ?").run(ts, targetPid, params.userId);
+      return targetPid;
+    });
+  }
+
+  function buildIncrementalAssistantResponse(params: {
+    userId: number;
+    conversationId: number;
+    originalProjectId: number | null;
+    resultProjectId: number | null;
+    intelligenceMode: OtexIntelligenceMode;
+    plan: IncrementalBuildPlan;
+    files: IncrementalGeneratedFile[];
+    modelUsed: string;
+    fallbackFrom: string | null;
+    thinkingUsed: OtexThinkingLevel;
+    buildRunId: number;
+    loadedSkills: Array<{ slug: string; name: string; category: string; source: "builtin" | "custom" | "imported"; reason: string; load_level: "summary" | "full"; score: number; chars_used: number }>;
+    analyzedFiles: string[];
+    userMessage: ReturnType<typeof formatOtexChatRow>;
+  }) {
+    const finalPid = params.resultProjectId ?? params.originalProjectId;
+    const isNewProject = params.originalProjectId === null && finalPid !== null;
+    const projectRow =
+      finalPid !== null
+        ? ((sqlite
+            .prepare(
+              "SELECT id, name, description, stack, COALESCE(is_pinned, 0) AS is_pinned, COALESCE(last_opened_at, updated_at) AS last_opened_at, COALESCE(local_path, '') AS local_path, COALESCE(source_type, 'workspace') AS source_type, created_at, updated_at FROM otex_projects WHERE id = ? AND user_id = ?"
+            )
+            .get(finalPid, params.userId) as unknown as OtexProjectRow | undefined) || null)
+        : null;
+    const projectFiles = finalPid !== null ? listOtexProjectFiles(finalPid, params.userId) : [];
+
+    const safePatches = params.files.map((f) => ({
+      path: f.path,
+      language: detectOtexLanguage(f.path),
+      reason: f.reason,
+      content: f.content,
+      applied: true,
+    }));
+
+    const proposedCommands = (Array.isArray(params.plan.proposed_commands) ? params.plan.proposed_commands : [])
+      .slice(0, 5)
+      .map((c) => {
+        const cmdStr = String(c?.command || "").trim().slice(0, 200);
+        const check = parseSafeCommand(cmdStr);
+        return {
+          command: cmdStr,
+          reason: String(c?.reason || "Verify project").slice(0, 160),
+          allowed: check.allowed,
+          requires_approval: check.requiresApproval,
+        };
+      })
+      .filter((c) => c.command && c.allowed);
+
+    const synthetic = safePatches.map((f, idx) => ({
+      id: -idx - 1,
+      project_id: finalPid || 0,
+      path: f.path,
+      language: f.language,
+      content: f.content,
+      size_bytes: Buffer.byteLength(f.content, "utf-8"),
+      updated_at: utcNow(),
+    }));
+    const checkIntel = analyzeOtexProject(synthetic);
+    const verificationIssues = checkIntel.static_issues;
+
+    const agentSteps: Array<{ phase: string; label: string; detail: string; status: "done" | "info" | "warning" }> = [
+      {
+        phase: "planning",
+        label: `Mode: ${OTEX_MODE_CONFIGS[params.intelligenceMode].label}`,
+        detail: `Planned ${params.files.length} file(s) incrementally (${params.plan.stack || "web"}).`,
+        status: "done",
+      },
+      ...(params.loadedSkills.length > 0
+        ? [
+            {
+              phase: "skills",
+              label: `Loaded ${params.loadedSkills.length} skill(s)`,
+              detail: params.loadedSkills.map((s) => `${s.name} (${s.load_level})`).join(", "),
+              status: "done" as const,
+            },
+          ]
+        : []),
+      {
+        phase: "editing",
+        label: isNewProject
+          ? `Created project "${projectRow?.name || params.plan.project_name}"`
+          : `Updated ${safePatches.length} project file(s)`,
+        detail: `Saved ${projectFiles.length} file(s) across incremental build #${params.buildRunId}.`,
+        status: "done",
+      },
+      {
+        phase: "checking",
+        label:
+          verificationIssues.length === 0
+            ? "Static security & hygiene check passed"
+            : `Static check flagged ${verificationIssues.length} hint(s)`,
+        detail:
+          verificationIssues.length === 0
+            ? "No obvious hardcoded secrets, eval(), or shell=true found in generated files."
+            : verificationIssues.slice(0, 3).map((s) => `${s.file}:${s.line} ${s.code}`).join("; "),
+        status: verificationIssues.length === 0 ? "done" : "warning",
+      },
+      params.fallbackFrom
+        ? {
+            phase: "reviewing",
+            label: "Model fallback used",
+            detail: `Completed with ${formatOtenModelName(params.modelUsed)} (thinking: ${params.thinkingUsed}) after ${formatOtenModelName(params.fallbackFrom)} was unavailable.`,
+            status: "info",
+          }
+        : {
+            phase: "complete",
+            label: "Completed",
+            detail: `Engine: ${formatOtenModelName(params.modelUsed)} · Thinking: ${params.thinkingUsed}`,
+            status: "done",
+          },
+    ];
+
+    const assistantMeta: Record<string, unknown> = {
+      action_type: isNewProject ? "create_project" : "update_files",
+      intelligence_mode: params.intelligenceMode,
+      model_used: toPublicOtenModelId(params.modelUsed),
+      build_run_id: params.buildRunId,
+      ...(params.fallbackFrom ? { fallback_from: toPublicOtenModelId(params.fallbackFrom) } : {}),
+      ...(Array.isArray(params.plan.plan) && params.plan.plan.length > 0 ? { plan: params.plan.plan.slice(0, 12) } : {}),
+      steps: agentSteps,
+      ...(params.loadedSkills.length > 0 ? { loaded_skills: params.loadedSkills } : {}),
+      analyzed_files: params.analyzedFiles,
+      ...(proposedCommands.length > 0 ? { proposed_commands: proposedCommands } : {}),
+      ...(verificationIssues.length > 0 ? { verification_issues: verificationIssues } : {}),
+      ...(isNewProject && projectRow ? { created_project: projectRow } : {}),
+      ...(safePatches.length > 0 ? { updated_files: safePatches } : {}),
+    };
+
+    const assistantTs = utcNow();
+    const replyText = String(params.plan.reply || `Generated ${safePatches.length} files cleanly.`);
+    const astMetaJson = JSON.stringify(assistantMeta);
+    const savedAst = safeInsertOtexChatMessage(sqlite, {
+      userId: params.userId,
+      conversationId: params.conversationId,
+      projectId: finalPid,
+      role: "assistant",
+      content: replyText,
+      metaJson: astMetaJson,
+      createdAt: assistantTs,
+      attachProjectToConversation: true,
+    });
+
+    const assistantMessage = formatOtexChatRow({
+      id: savedAst.id,
+      conversation_id: savedAst.persisted ? params.conversationId : null,
+      project_id: savedAst.projectId,
+      role: "assistant",
+      content: replyText,
+      meta_json: astMetaJson,
+      created_at: assistantTs,
+    });
+
+    logAudit(
+      "ai",
+      "otex_chat",
+      projectRow?.name || params.plan.project_name || "general",
+      "OK",
+      `incremental=true,mode=${params.intelligenceMode},model=${params.modelUsed},files=${safePatches.length}`,
+      params.userId
+    );
+
+    return {
+      conversation: getUserOtexConversationById(params.conversationId, params.userId),
+      user_message: params.userMessage,
+      assistant_message: assistantMessage,
+      created_project: isNewProject ? projectRow : null,
+      created_files: isNewProject ? projectFiles : [],
+      updated_project_files: !isNewProject && finalPid !== null ? projectFiles : null,
+      build_run_id: params.buildRunId,
+    };
+  }
+
+  async function handleOtexChatRequest(
+    req: express.Request,
+    res: express.Response,
+    opts: { streamMode: boolean }
+  ) {
     const user = requireOtexAccess(req, res);
     if (!user) return;
     const message = String(req.body?.message || "").trim().slice(0, 8000);
@@ -11889,14 +12554,23 @@ ${langInstruction}`;
         return;
       }
       if (dedupe.state === "cached") {
-        res.json(dedupe.response);
+        if (opts.streamMode) {
+          res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+          res.setHeader("Cache-Control", "no-cache, no-transform");
+          res.write(`event: done\ndata: ${JSON.stringify(dedupe.response)}\n\n`);
+          res.end();
+        } else {
+          res.json(dedupe.response);
+        }
         return;
       }
     }
 
     const reqAbortController = new AbortController();
+    let clientClosed = false;
     const onClientClose = () => {
       if (!res.writableEnded) {
+        clientClosed = true;
         reqAbortController.abort(new Error("CLIENT_ABORTED: Request cancelled by user."));
       }
     };
@@ -11907,6 +12581,7 @@ ${langInstruction}`;
     const releaseDedupe = () => {
       if (requestId) otexRequestDeduper.release(user.id, requestId);
     };
+
     const rawCid = req.body?.conversation_id;
     const requestedConvId = rawCid !== null && rawCid !== undefined && Number(rawCid) > 0 ? Number(rawCid) : null;
     const rawPid = req.body?.project_id;
@@ -11914,14 +12589,6 @@ ${langInstruction}`;
     const rawFileIds = Array.isArray(req.body?.file_ids) ? req.body.file_ids : [];
     const fileIds = rawFileIds.map((v: unknown) => Number(v)).filter((n: number) => Number.isInteger(n) && n > 0);
 
-    type OtexProjectRow = {
-      id: number;
-      name: string;
-      description: string;
-      stack: string;
-      created_at: string;
-      updated_at: string;
-    };
     let project: OtexProjectRow | null = null;
     let allFiles: Array<{
       id: number;
@@ -12021,34 +12688,212 @@ ${langInstruction}`;
       created_at: now,
     });
 
+    const emitSse = (eventName: string, payload: unknown) => {
+      if (!opts.streamMode || clientClosed || res.writableEnded) return;
+      res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    if (opts.streamMode) {
+      res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+      res.setHeader("Cache-Control", "no-cache, no-transform");
+      res.setHeader("Connection", "keep-alive");
+      res.setHeader("X-Accel-Buffering", "no");
+      res.flushHeaders?.();
+      emitSse("start", {
+        conversation: getUserOtexConversationById(conversationId, user.id),
+        user_message: userMessage,
+      });
+    }
+
     const intelligenceMode = normalizeOtexMode(req.body?.intelligence_mode);
     const modeCfg = OTEX_MODE_CONFIGS[intelligenceMode];
-    const requestedModel = String(req.body?.model || "auto").trim();
-    const autoApply = Boolean(req.body?.auto_apply);
+    const requestedModel = toPublicOtenModelId(String(req.body?.model || "auto").trim());
+    const autoApply = req.body?.auto_apply === undefined ? true : Boolean(req.body?.auto_apply);
     const userLooksDarija = looksLikeDarija(message);
-    const simpleFastPath = isOtexSimpleChatMessage(message, fileIds.length > 0 && fileIds.length < allFiles.length);
+
+    // Handle explicit workspace/file deletion commands directly & safely (never build a fake deleter app or hallucinate!)
+    const destructiveIntent = detectDestructiveWorkspaceIntent(message);
+    if (destructiveIntent) {
+      const actionTs = utcNow();
+      let replyText = "";
+      let updatedProjectFiles: typeof allFiles | null = null;
+      let workspaceAction: Record<string, unknown> | undefined;
+      const actionSteps: Array<{ phase: string; label: string; detail: string; status: "done" | "info" | "warning" }> = [];
+
+      if (destructiveIntent.kind === "delete_files" && project) {
+        const matchedFiles = allFiles.filter((f) => {
+          const lowerPath = f.path.toLowerCase();
+          const baseName = lowerPath.split("/").pop() || lowerPath;
+          return destructiveIntent.pathsHint.some(
+            (hint) => lowerPath === hint.toLowerCase() || baseName === hint.toLowerCase()
+          );
+        });
+        if (matchedFiles.length > 0) {
+          runInTransaction(() => {
+            for (const f of matchedFiles) {
+              snapshotOtexFile(project!.id, user.id, f.path, f.content, "Before AI file delete");
+              sqlite.prepare("DELETE FROM otex_project_files WHERE id = ? AND project_id = ? AND user_id = ?").run(f.id, project!.id, user.id);
+            }
+            sqlite.prepare("UPDATE otex_projects SET updated_at = ? WHERE id = ? AND user_id = ?").run(actionTs, project!.id, user.id);
+          });
+          updatedProjectFiles = listOtexProjectFiles(project.id, user.id);
+          const deletedNames = matchedFiles.map((f) => f.path).join(", ");
+          actionSteps.push({
+            phase: "editing",
+            label: `Deleted ${matchedFiles.length} file(s)`,
+            detail: `${deletedNames} (backed up in Snapshots)`,
+            status: "done",
+          });
+          replyText = userLooksDarija
+            ? `صافي مسحت هاد الملفات من مشروع «${project.name}»: ${deletedNames}. حفظت ليك نسخة احتياطية فـ Snapshots إلى بغيتي ترجعهم من بعد.`
+            : `Deleted ${deletedNames} from "${project.name}". Backups were saved in Snapshots in case you want to restore them.`;
+        } else {
+          const available = allFiles.map((f) => f.path).join(", ") || "(none)";
+          replyText = userLooksDarija
+            ? `ما لقيتش الملفات (${destructiveIntent.pathsHint.join(", ")}) فـ مشروع «${project.name}». الملفات لي كاينة دابا هي: ${available}.`
+            : `Could not find ${destructiveIntent.pathsHint.join(", ")} in "${project.name}". Existing files: ${available}.`;
+        }
+      } else if (project) {
+        const actionType = destructiveIntent.kind === "clear_or_delete_all" ? "choose_delete_or_clear" : "delete_project";
+        workspaceAction = {
+          id: `ws-${Date.now()}`,
+          type: actionType,
+          project_id: project.id,
+          project_name: project.name,
+          file_count: allFiles.length,
+          status: "pending",
+        };
+        actionSteps.push({
+          phase: "planning",
+          label: "Confirmation required",
+          detail: `Target project: ${project.name} (${allFiles.length} file(s))`,
+          status: "info",
+        });
+        if (actionType === "choose_delete_or_clear") {
+          replyText = userLooksDarija
+            ? `فهمتك — بغيتي تمسح كلشي فالمشروع الحالي «${project.name}» (${allFiles.length} ملفات). اختار من الأزرار لتحت واش بغيتي تمسح المشروع كامل ولا تمسح غير الملفات ديالو وتخليه خاوي:`
+            : `Got it — you want to clear everything in "${project.name}" (${allFiles.length} file(s)). Choose below whether to delete the entire project or clear all its files (snapshots are kept):`;
+        } else {
+          replyText = userLooksDarija
+            ? `فهمتك — بغيتي تمسح الموقع/المشروع الحالي «${project.name}» (${allFiles.length} ملفات). ضغط على زر «حذف المشروع» لتحت للتأكيد، أو «إلغاء» باش يبقى محفوظ.`
+            : `Got it — you want to delete the current project "${project.name}" (${allFiles.length} file(s)). Click Confirm Delete Project below to proceed, or Cancel to keep it.`;
+        }
+      } else {
+        const recentProj = sqlite
+          .prepare("SELECT id, name, stack FROM otex_projects WHERE user_id = ? ORDER BY updated_at DESC, id DESC LIMIT 1")
+          .get(user.id) as { id: number; name: string; stack: string } | undefined;
+        if (recentProj) {
+          const projFileCnt = (
+            sqlite.prepare("SELECT COUNT(*) AS cnt FROM otex_project_files WHERE project_id = ? AND user_id = ?").get(recentProj.id, user.id) as { cnt: number }
+          ).cnt;
+          workspaceAction = {
+            id: `ws-${Date.now()}`,
+            type: "delete_project",
+            project_id: recentProj.id,
+            project_name: recentProj.name,
+            file_count: Number(projFileCnt || 0),
+            status: "pending",
+          };
+          replyText = userLooksDarija
+            ? `ما مفتوح حتى مشروع دابا، ولكن آخر مشروع عندك هو «${recentProj.name}» (${projFileCnt} ملفات). واش بغيتي تمسح هاد المشروع؟ ضغط لتحت للتأكيد:`
+            : `No project is currently open. Your most recent project is "${recentProj.name}" (${projFileCnt} file(s)). Click below if you want to delete it:`;
+        } else {
+          workspaceAction = {
+            id: `ws-${Date.now()}`,
+            type: "clear_chat",
+            project_id: null,
+            project_name: "OTEX Chat",
+            file_count: 0,
+            status: "pending",
+          };
+          replyText = userLooksDarija
+            ? `ما عندك حتى مشروع مفتوح دابا باش يتمسح. واش بغيتي تمسح هاد المحادثة كاملة؟`
+            : `You have no active project right now. Would you like to clear this conversation instead?`;
+        }
+      }
+
+      const astMeta: Record<string, unknown> = {
+        action_type: updatedProjectFiles ? "update_files" : "chat",
+        intelligence_mode: intelligenceMode,
+        model_used: "oten-code",
+        steps: actionSteps,
+        ...(workspaceAction ? { workspace_action: workspaceAction } : {}),
+      };
+      const astMetaJson = JSON.stringify(astMeta);
+      const savedAst = safeInsertOtexChatMessage(sqlite, {
+        userId: user.id,
+        conversationId,
+        projectId,
+        role: "assistant",
+        content: replyText,
+        metaJson: astMetaJson,
+        createdAt: actionTs,
+      });
+      const assistantMessage = formatOtexChatRow({
+        id: savedAst.id,
+        conversation_id: savedAst.persisted ? conversationId : null,
+        project_id: savedAst.projectId,
+        role: "assistant",
+        content: replyText,
+        meta_json: astMetaJson,
+        created_at: actionTs,
+      });
+      logAudit("ai", "otex_chat", project?.name || "workspace", "OK", `workspace_intent=${destructiveIntent.kind}`, user.id);
+      const responsePayload = {
+        conversation: getUserOtexConversationById(conversationId, user.id),
+        user_message: userMessage,
+        assistant_message: assistantMessage,
+        created_project: null,
+        created_files: [],
+        updated_project_files: updatedProjectFiles,
+      };
+      if (requestId) otexRequestDeduper.complete(user.id, requestId, responsePayload);
+      cleanupRequestLifecycle();
+      if (opts.streamMode) {
+        emitSse("done", responsePayload);
+        if (!res.writableEnded) res.end();
+      } else if (!res.writableEnded) {
+        res.json(responsePayload);
+      }
+      return;
+    }
+
+    const lastAssistantText = [...recentRows].reverse().find((r) => r.role === "assistant")?.content || "";
+    const simpleFastPath = isOtexSimpleChatMessage(message, fileIds.length > 0 && fileIds.length < allFiles.length, {
+      projectName: project?.name,
+      lastAssistantMessage: lastAssistantText,
+    });
     const userSkills = ensureUserOtexSkills(user.id);
 
-    // Fast path for normal/casual messages: plain text, minimal thinking, zero massive repo dump
+    // Fast coding-specialist conversational path (matches Chat speed with minimal/low thinking + live token streaming)
     if (simpleFastPath) {
       try {
         const apiKey = getOtenApiKey();
-        if (!apiKey) {
-          throw new Error("Server AI engine is not configured.");
-        }
+        if (!apiKey) throw new Error("Server AI engine is not configured.");
         const ai = getGeminiClient(apiKey);
-        const fastModel = "gemini-helium";
+        const fastModel =
+          requestedModel === "oten-fast" ? "oten-fast" : "oten-pro";
+        const fastCandidates = buildOtexCandidateList({
+          requestedModel: fastModel,
+          preferredModel: "oten-pro",
+          fallbackModel: "oten-fast",
+        });
+        const fastThinking: OtexThinkingLevel =
+          intelligenceMode === "low" || message.length <= 90 ? "minimal" : "low";
         const fastSkillSelection = selectAndLoadSkillsForTask(userSkills, {
           message,
           projectType: project?.stack,
-          intelligenceMode: "low",
+          intelligenceMode: fastThinking === "minimal" ? "low" : "medium",
         });
         const shortHistory = recentRows
-          .slice(-6)
-          .map((r) => `${r.role === "assistant" ? "OTEX Code" : "User"}: ${r.content.slice(0, 400)}`)
+          .slice(-8)
+          .map((r) => `${r.role === "assistant" ? "OTEX Code" : "User"}: ${r.content.slice(0, 600)}`)
           .join("\n");
+        const activeFileNames = allFiles.slice(0, 12).map((f) => f.path).join(", ");
         const fastPrompt = [
-          project ? `Active project: ${project.name} (${project.stack}, ${allFiles.length} files)` : "No project selected.",
+          project
+            ? `Active project: ${project.name} (${project.stack}, ${allFiles.length} files: ${activeFileNames || "none"})`
+            : "No project selected.",
           fastSkillSelection.contextText ? fastSkillSelection.contextText : "",
           shortHistory ? `Recent chat:\n${shortHistory}` : "",
           userLooksDarija
@@ -12059,32 +12904,48 @@ ${langInstruction}`;
           .filter(Boolean)
           .join("\n\n");
 
+        emitSse("status", {
+          phase: "thinking",
+          label: `Thinking fast (${formatOtenModelName(fastCandidates.candidates[0])})`,
+          detail: fastThinking === "minimal" ? "Instant reply" : "Fast coding reply",
+        });
         const fastResult = await invokeOtexInteractionWithResilience<string>({
           ai,
-          modelCandidates: [fastModel],
-          explicitModel: true,
+          modelCandidates: fastCandidates.candidates,
+          explicitModel: false,
+          preferGenerateContent: true,
           systemInstruction: [
-            "You are OTEX Code, a fast, helpful senior software engineer assistant inside OTen.",
-            "Keep conversational replies natural, direct, and concise (2-4 sentences unless more detail is asked).",
+            "You are OTEX Code — the fast, coding-specialized senior software engineer inside OTen.",
+            "You chat as naturally, warmly, and quickly as OTen Chat, while being noticeably stronger at software engineering, architecture, debugging, APIs, security, and practical code examples.",
+            "HONESTY RULE: In this quick-chat turn you have NOT edited, deleted, or created any project files. NEVER pretend or claim you cleaned, fixed, updated, or deleted files. If something is unclear or the user says you misunderstood, acknowledge honestly what project/files are open and ask what exact change they want.",
+            "When the user asks for project ideas (e.g. projects to build together), propose concrete, modern, impressive ideas with a short pitch, recommended tech stack, and first MVP step — and offer to build any chosen idea directly into their project.",
+            "NEVER dump full multi-file website/app starter code blocks in chat telling the user to copy-paste them manually; files are created automatically by the OTEX Code builder when the user asks to build/create.",
+            "For casual greetings or simple chat, stay concise and natural (1-3 sentences). For coding questions or project brainstorming, give crisp, structured, actionable engineering answers.",
+            OTEX_DARIJA_GLOSSARY,
             DARIJA_ARABIC_RULE,
             "For all other languages (Arabic, English, French, Spanish, Russian), match the user's language.",
           ].join(" "),
           userPrompt: fastPrompt,
-          thinkingLevel: "minimal",
-          mode: "low",
-          totalBudgetMs: 40_000,
-          firstEventTimeoutMs: 30_000,
-          stallTimeoutMs: 15_000,
+          thinkingLevel: fastThinking,
+          mode: fastThinking === "minimal" ? "low" : "medium",
+          totalBudgetMs: 35_000,
+          firstEventTimeoutMs: 20_000,
+          stallTimeoutMs: 12_000,
           maxRetriesPerModel: 1,
           callerSignal: reqAbortController.signal,
+          onTextDelta: (delta) => {
+            emitSse("delta", { text: delta });
+          },
         });
         const fastReply = fastResult.data.trim();
         if (!fastReply) throw new Error("Empty response from OTEX Code engine.");
 
+        const resolvedFastModel = toPublicOtenModelId(fastResult.modelUsed);
         const assistantMeta: Record<string, unknown> = {
           action_type: "chat",
           intelligence_mode: intelligenceMode,
-          model_used: fastModel,
+          model_used: resolvedFastModel,
+          ...(fastResult.fallbackFrom ? { fallback_from: toPublicOtenModelId(fastResult.fallbackFrom) } : {}),
           ...(fastSkillSelection.loaded.length > 0 ? { loaded_skills: fastSkillSelection.loaded } : {}),
           steps: [
             ...(fastSkillSelection.loaded.length > 0
@@ -12100,30 +12961,33 @@ ${langInstruction}`;
             {
               phase: "complete",
               label: "Quick reply",
-              detail: `Engine: ${fastModel} · fast chat path`,
+              detail: `Engine: ${formatOtenModelName(resolvedFastModel)} · Thinking: ${fastResult.thinkingUsed}`,
               status: "done",
             },
           ],
         };
         const assistantTs = utcNow();
-        const insAst = sqlite
-          .prepare(
-            `INSERT INTO otex_chat_messages (user_id, conversation_id, project_id, role, content, meta_json, created_at)
-             VALUES (?, ?, ?, 'assistant', ?, ?, ?)`
-          )
-          .run(user.id, conversationId, projectId, fastReply, JSON.stringify(assistantMeta), assistantTs);
-        sqlite.prepare("UPDATE otex_conversations SET updated_at = ? WHERE id = ? AND user_id = ?").run(assistantTs, conversationId, user.id);
-        const assistantMessage = formatOtexChatRow({
-          id: Number(insAst.lastInsertRowid),
-          conversation_id: conversationId,
-          project_id: projectId,
+        const fastMetaJson = JSON.stringify(assistantMeta);
+        const savedAst = safeInsertOtexChatMessage(sqlite, {
+          userId: user.id,
+          conversationId,
+          projectId,
           role: "assistant",
           content: fastReply,
-          meta_json: JSON.stringify(assistantMeta),
+          metaJson: fastMetaJson,
+          createdAt: assistantTs,
+        });
+        const assistantMessage = formatOtexChatRow({
+          id: savedAst.id,
+          conversation_id: savedAst.persisted ? conversationId : null,
+          project_id: savedAst.projectId,
+          role: "assistant",
+          content: fastReply,
+          meta_json: fastMetaJson,
           created_at: assistantTs,
         });
 
-        logAudit("ai", "otex_chat", project?.name || "general", "OK", `fast=true,model=${fastModel}`, user.id);
+        logAudit("ai", "otex_chat", project?.name || "general", "OK", `fast=true,model=${resolvedFastModel}`, user.id);
         const responsePayload = {
           conversation: getUserOtexConversationById(conversationId, user.id),
           user_message: userMessage,
@@ -12134,14 +12998,23 @@ ${langInstruction}`;
         };
         if (requestId) otexRequestDeduper.complete(user.id, requestId, responsePayload);
         cleanupRequestLifecycle();
-        if (!res.writableEnded) res.json(responsePayload);
+        if (opts.streamMode) {
+          emitSse("done", responsePayload);
+          if (!res.writableEnded) res.end();
+        } else if (!res.writableEnded) {
+          res.json(responsePayload);
+        }
         return;
       } catch (err) {
-        const classified = classifyOtexAiError(err, { model: "gemini-helium", clientAborted: reqAbortController.signal.aborted });
+        const classified = classifyOtexAiError(err, { model: requestedModel === "auto" ? "oten-pro" : requestedModel, clientAborted: reqAbortController.signal.aborted });
         if (classified.isClientAbort) {
           releaseDedupe();
           cleanupRequestLifecycle();
-          if (!res.writableEnded) res.status(499).json({ error: "Request was cancelled.", error_kind: "aborted", retryable: false });
+          if (opts.streamMode) {
+            if (!res.writableEnded) res.end();
+          } else if (!res.writableEnded) {
+            res.status(499).json({ error: "Request was cancelled.", error_kind: "aborted", retryable: false });
+          }
           return;
         }
         console.warn("[otex-ai]", JSON.stringify({ event: "fast_path_fallback", errorKind: classified.kind, statusCode: classified.statusCode }));
@@ -12163,6 +13036,221 @@ ${langInstruction}`;
       filePaths: allFiles.map((f) => f.path),
       intelligenceMode,
     });
+
+    const fileTree = project
+      ? allFiles.map((f) => `- ${f.path} (${f.language}, ${f.size_bytes}B)`).join("\n") || "(empty project)"
+      : "(No project selected yet)";
+    const historyText = recentRows
+      .map((r) => `${r.role === "assistant" ? "OTEX Code" : "User"}: ${r.content.slice(0, intelligenceMode === "low" ? 600 : 1600)}`)
+      .join("\n\n");
+
+    // Incremental multi-step builder for new project / empty starter project / direct build commands.
+    // If the active project is empty/starter (<=1 non-README file) OR the user names the active project,
+    // build directly INSIDE that active project instead of spawning a duplicate project.
+    const nonReadmeFiles = allFiles.filter((f) => !/^readme(\.md)?$/i.test(f.path));
+    const isStarterOrEmptyProject = Boolean(project) && nonReadmeFiles.length <= 1;
+    const mentionsActiveProject = Boolean(
+      project && project.name && message.toLowerCase().includes(project.name.trim().toLowerCase())
+    );
+    const targetsActiveWorkspace =
+      Boolean(project) &&
+      (/\b(?:this\s+(?:web\s*site|website|site|app|project)|had\s+l\s*(?:site|web\s*site|website|projet|app)|f\s*had|update|upgrade|redesign|improve|edit|modify|fix|bdel|zid|sall7|rdo)\b/i.test(
+        message
+      ) ||
+        /(?:هاد\s+(?:الموقع|السيت|المشروع)|الموقع\s+الحالي|فهاد)/.test(message));
+    const wantsNewStandaloneProject =
+      isNewProjectBuildRequest(message) && !isStarterOrEmptyProject && !mentionsActiveProject && !targetsActiveWorkspace;
+    const useIncrementalPath =
+      isMultiFileProjectRequest(message, Boolean(project)) &&
+      (!project || isStarterOrEmptyProject || wantsNewStandaloneProject || mentionsActiveProject || targetsActiveWorkspace || autoApply);
+
+    const requestedDesignOptions = normalizeOtexDesignOptions(req.body?.design_options);
+
+    if (useIncrementalPath) {
+      const buildTargetProjectId = wantsNewStandaloneProject ? null : projectId;
+      let latestProjectId = buildTargetProjectId;
+      try {
+        const apiKey = getOtenApiKey();
+        if (!apiKey) throw new Error("Server AI engine is not configured.");
+        const ai = getGeminiClient(apiKey);
+        const incResult = await runIncrementalProjectBuild({
+          sqlite,
+          ai,
+          userId: user.id,
+          conversationId,
+          projectId: buildTargetProjectId,
+          requestId: requestId || String(res.locals.requestId || ""),
+          prompt: message,
+          preferredName: buildTargetProjectId && project ? project.name : undefined,
+          preferredStack: wantsNewStandaloneProject ? undefined : project?.stack,
+          intelligenceMode,
+          preferredModel: modeCfg.preferredModel,
+          requestedModel,
+          thinkingLevel: modeCfg.thinking,
+          designOptions: requestedDesignOptions,
+          systemContext: [
+            modeCfg.mode === "ultra"
+              ? "Execution depth: ULTRA. Think like a principal architect: complete production-grade implementations with full error handling and security hardening."
+              : `Execution depth: ${modeCfg.label}.`,
+            "Respond in the exact language the user writes in.",
+            DARIJA_ARABIC_RULE,
+          ].join(" "),
+          existingTreeSummary: project ? fileTree : "",
+          skillContext: skillSelection.contextText || "",
+          historyContext: historyText,
+          darijaReminder: userLooksDarija
+            ? "LANGUAGE REMINDER: Write `reply` in Moroccan Darija using ONLY Arabic script (بالحروف العربية)."
+            : "",
+          callerSignal: reqAbortController.signal,
+          sanitizePath: sanitizeOtexFilePath,
+          maxFileBytes: OTEX_MAX_FILE_BYTES,
+          onEvent: (ev) => {
+            if (ev.type === "status") {
+              emitSse("status", ev);
+            } else if (ev.type === "plan") {
+              emitSse("plan", ev);
+            } else if (ev.type === "batch_done") {
+              emitSse("batch_done", ev);
+            }
+          },
+          onPersistBatch: ({ plan, batchFiles }) => {
+            const persistedPid = persistOtexIncrementalBatch({
+              userId: user.id,
+              conversationId,
+              activeProjectId: latestProjectId,
+              plan,
+              batchFiles,
+              modeLabel: modeCfg.label,
+            });
+            latestProjectId = persistedPid;
+            const currentProject = sqlite
+              .prepare(
+                "SELECT id, name, description, stack, COALESCE(is_pinned, 0) AS is_pinned, COALESCE(last_opened_at, updated_at) AS last_opened_at, COALESCE(local_path, '') AS local_path, COALESCE(source_type, 'workspace') AS source_type, created_at, updated_at FROM otex_projects WHERE id = ? AND user_id = ?"
+              )
+              .get(persistedPid, user.id);
+            const currentFiles = listOtexProjectFiles(persistedPid, user.id);
+            for (const f of batchFiles) {
+              const savedRow = currentFiles.find((cf) => cf.path === f.path);
+              if (savedRow) {
+                emitSse("file", {
+                  project: currentProject,
+                  file: savedRow,
+                  files: currentFiles,
+                });
+              }
+            }
+            return persistedPid;
+          },
+        });
+
+        const responsePayload = buildIncrementalAssistantResponse({
+          userId: user.id,
+          conversationId,
+          originalProjectId: buildTargetProjectId,
+          resultProjectId: incResult.projectId,
+          intelligenceMode,
+          plan: incResult.plan,
+          files: incResult.files,
+          modelUsed: incResult.modelUsed,
+          fallbackFrom: incResult.fallbackFrom,
+          thinkingUsed: incResult.thinkingUsed,
+          buildRunId: incResult.buildRunId,
+          loadedSkills: skillSelection.loaded,
+          analyzedFiles: focusedFiles.map((f) => f.path),
+          userMessage,
+        });
+
+        if (requestId) otexRequestDeduper.complete(user.id, requestId, responsePayload);
+        cleanupRequestLifecycle();
+        if (opts.streamMode) {
+          emitSse("done", responsePayload);
+          if (!res.writableEnded) res.end();
+        } else if (!res.writableEnded) {
+          res.json(responsePayload);
+        }
+        return;
+      } catch (err) {
+        releaseDedupe();
+        cleanupRequestLifecycle();
+        const classified =
+          err instanceof OtexAiError
+            ? err.classified
+            : classifyOtexAiError(err, { clientAborted: reqAbortController.signal.aborted });
+
+        if (classified.isClientAbort) {
+          if (opts.streamMode) {
+            if (!res.writableEnded) res.end();
+          } else if (!res.writableEnded) {
+            res.status(499).json({
+              error: "Request was cancelled.",
+              error_kind: "aborted",
+              retryable: false,
+              conversation: getUserOtexConversationById(conversationId, user.id),
+              user_message: userMessage,
+              build_run_id: Number((err as { buildRunId?: number })?.buildRunId || 0) || undefined,
+            });
+          }
+          return;
+        }
+
+        const buildRunId = Number((err as { buildRunId?: number })?.buildRunId || 0) || undefined;
+        const partialPid = Number((err as { projectId?: number })?.projectId || latestProjectId || 0) || null;
+        const partialProject =
+          partialPid !== null
+            ? ((sqlite
+                .prepare(
+                  "SELECT id, name, description, stack, COALESCE(is_pinned, 0) AS is_pinned, COALESCE(last_opened_at, updated_at) AS last_opened_at, COALESCE(local_path, '') AS local_path, COALESCE(source_type, 'workspace') AS source_type, created_at, updated_at FROM otex_projects WHERE id = ? AND user_id = ?"
+                )
+                .get(partialPid, user.id) as unknown as OtexProjectRow | undefined) || null)
+            : null;
+        const partialFiles = partialPid !== null ? listOtexProjectFiles(partialPid, user.id) : [];
+        const buildRunStatus = buildRunId
+          ? ((sqlite
+              .prepare("SELECT status FROM otex_build_runs WHERE id = ? AND user_id = ?")
+              .get(buildRunId, user.id) as { status?: string } | undefined)?.status || "")
+          : "";
+        const canResumeBuild = partialFiles.length > 0 && buildRunStatus !== "completed";
+
+        console.error(
+          "[otex-inc-error]",
+          JSON.stringify({
+            kind: classified.kind,
+            statusCode: classified.statusCode,
+            buildRunId: buildRunId || null,
+            buildRunStatus: buildRunStatus || null,
+            message: err instanceof Error ? err.message.slice(0, 400) : String(err).slice(0, 400),
+          })
+        );
+
+        const friendly =
+          err instanceof OtexAiError
+            ? err.message
+            : formatOtexFriendlyError(classified, { mode: intelligenceMode, model: classified.model });
+        const status = httpStatusForOtexErrorKind(classified.kind);
+        const errorBody = {
+          error: canResumeBuild
+            ? `${friendly} (${partialFiles.length} file(s) already saved — click Resume Build to continue from the last completed step.)`
+            : partialFiles.length > 0
+              ? `${friendly} (${partialFiles.length} file(s) already saved in your project.)`
+              : friendly,
+          error_kind: classified.kind,
+          retryable: true,
+          build_run_id: canResumeBuild ? buildRunId : undefined,
+          partial_project: partialProject,
+          partial_files: partialFiles,
+          conversation: getUserOtexConversationById(conversationId, user.id),
+          user_message: userMessage,
+        };
+        logAudit("ai", "otex_chat", project?.name || "general", "FAILED", `incremental=true,kind=${classified.kind},status=${status}`, user.id);
+        if (opts.streamMode) {
+          emitSse("error", errorBody);
+          if (!res.writableEnded) res.end();
+        } else if (!res.writableEnded) {
+          res.status(status).json(errorBody);
+        }
+        return;
+      }
+    }
 
     agentSteps.push({
       phase: "planning",
@@ -12192,9 +13280,6 @@ ${langInstruction}`;
     }
 
     let contextBudget = modeCfg.contextChars;
-    const fileTree = project
-      ? allFiles.map((f) => `- ${f.path} (${f.language}, ${f.size_bytes}B)`).join("\n") || "(empty project)"
-      : "(No project selected yet)";
     const intelSummary = intel
       ? [
           `Detected Type: ${intel.project_type}`,
@@ -12223,10 +13308,6 @@ ${langInstruction}`;
       contextBudget -= header.length + numbered.length;
       fileBlocks.push(`${header}${numbered}`);
     }
-
-    const historyText = recentRows
-      .map((r) => `${r.role === "assistant" ? "OTEX Code" : "User"}: ${r.content.slice(0, intelligenceMode === "low" ? 600 : 1600)}`)
-      .join("\n\n");
 
     const chatSchema = {
       type: "object",
@@ -12306,6 +13387,33 @@ ${langInstruction}`;
             : "Execution depth: ULTRA. Think like a principal architect: evaluate trade-offs, design complete production-grade multi-file implementations with full error handling and security hardening, populate `plan` thoroughly, suggest verification commands in `proposed_commands`, and ensure zero TODO placeholders.";
 
     try {
+      emitSse("status", {
+        phase: "thinking",
+        label: `Analyzing with ${modeCfg.label} (${formatOtenModelName(requestedModel === "auto" ? modeCfg.preferredModel : requestedModel)})`,
+        detail: project ? `${focusedFiles.length} file(s) in context` : "Reasoning",
+      });
+
+      const singleShotNeedsMedia =
+        requestedDesignOptions.include_images &&
+        (project?.stack === "web" ||
+          project?.stack === "fullstack" ||
+          allFiles.some((f) => /\.(html|css|tsx|jsx)$/i.test(f.path))) &&
+        /\b(photo|photos|image|images|img|gallery|hero|banner|picture|pictures|motion|animation|animate|effect|effects|redesign|upgrade|modern|luxury|swap|replace|dark\s*mode|tswira|tsawer|soura|صور|صورة)\b/i.test(
+          message
+        );
+      const singleShotMedia = singleShotNeedsMedia
+        ? await gatherProjectMediaImages({
+            prompt: `${project?.name || ""} ${project?.description || ""} ${message}`,
+            maxTotal: 5,
+          }).catch(() => [])
+        : [];
+      const singleShotBlueprint =
+        project?.stack === "web" ||
+        project?.stack === "fullstack" ||
+        allFiles.some((f) => /\.(html|css|tsx|jsx)$/i.test(f.path))
+          ? buildDesignMotionBlueprint(requestedDesignOptions, singleShotMedia)
+          : "";
+
       const routed = await runOtexGeminiJsonWithRouting<{
         reply: string;
         plan?: string[];
@@ -12332,20 +13440,23 @@ ${langInstruction}`;
         };
       }>({
         systemInstruction: [
-          "You are OTen Code — an autonomous senior software engineer, architect, designer, and defensive security engineer inside OTen.",
+          "You are OTen Code — an autonomous senior software engineer, architect, creative motion designer, and defensive security engineer inside OTen.",
           modeDirective,
+          OTEX_DARIJA_GLOSSARY,
           "Respond clearly and professionally in the exact language the user writes in (Moroccan Darija, Arabic, English, French, Spanish, or Russian). Keep code, filenames, and identifiers standard.",
           DARIJA_ARABIC_RULE,
+          "HONESTY & ANTI-HALLUCINATION RULE: NEVER claim you reviewed, cleaned, fixed, updated, or deleted files when `updated_files` is empty or `action_type` is 'chat'. If the user asks a confusing/ambiguous question or says you misunderstood them, honestly tell them what project is active and ask one direct clarifying question.",
           "Never claim a build, test, or EXE packaging succeeded unless verified. If something requires external tools not present, explain honestly and complete every feasible part.",
           "Choose action_type smartly:",
           "- 'create_project': When asked to build/create a brand-new app, website, API, game, tool, or template (especially when no project is selected). Populate new_project AND generate complete working files in updated_files (no TODO stubs, no line numbers).",
           "- 'update_files': When a project is selected and changes/fixes/features are requested. Return FULL updated file contents in updated_files (never diffs or '// ...rest').",
           "- 'audit': When asked for a security review/vulnerability scan. Ground findings strictly in real code.",
-          "- 'chat': For explanations, architecture questions, or discussions.",
+          "- 'chat': For explanations, architecture questions, or discussions (NEVER lie that you modified files when using 'chat').",
           "Security rules: never hardcode secrets (use env vars + .env.example), validate inputs, parameterize SQL, avoid eval/innerHTML/command injection/XSS/path traversal/SSRF.",
         ].join(" "),
         userPrompt: [
           project ? `Active project: ${project.name} (stack: ${project.stack})\nDescription: ${project.description || "N/A"}` : "No project selected.",
+          singleShotBlueprint,
           intelSummary ? `Project Intelligence:\n${intelSummary}` : "",
           skillSelection.contextText ? skillSelection.contextText : "",
           `Project file tree:\n${fileTree}`,
@@ -12453,7 +13564,7 @@ ${langInstruction}`;
           detail: `Generated ${createdFiles.length} file(s).`,
           status: "done",
         });
-      } else if (project && safePatches.length > 0 && autoApply) {
+      } else if (project && safePatches.length > 0 && (autoApply || isStarterOrEmptyProject)) {
         const ts = utcNow();
         runInTransaction(() => {
           for (const f of safePatches) {
@@ -12518,14 +13629,14 @@ ${langInstruction}`;
         agentSteps.push({
           phase: "reviewing",
           label: `Model fallback used`,
-          detail: `Completed with ${routed.modelUsed} (thinking: ${routed.thinkingUsed}) after ${routed.fallbackFrom} was unavailable or exceeded quota.`,
+          detail: `Completed with ${formatOtenModelName(routed.modelUsed)} (thinking: ${routed.thinkingUsed}) after ${formatOtenModelName(routed.fallbackFrom)} was unavailable or exceeded quota.`,
           status: "info",
         });
       } else {
         agentSteps.push({
           phase: "complete",
           label: "Completed",
-          detail: `Engine: ${routed.modelUsed} · Thinking: ${routed.thinkingUsed}`,
+          detail: `Engine: ${formatOtenModelName(routed.modelUsed)} · Thinking: ${routed.thinkingUsed}`,
           status: "done",
         });
       }
@@ -12585,20 +13696,23 @@ ${langInstruction}`;
       };
       const assistantTs = utcNow();
       const replyText = String(result.reply || "Done.");
-      const insAst = sqlite
-        .prepare(
-          `INSERT INTO otex_chat_messages (user_id, conversation_id, project_id, role, content, meta_json, created_at)
-           VALUES (?, ?, ?, 'assistant', ?, ?, ?)`
-        )
-        .run(user.id, conversationId, projectId, replyText, JSON.stringify(assistantMeta), assistantTs);
-      sqlite.prepare("UPDATE otex_conversations SET updated_at = ? WHERE id = ? AND user_id = ?").run(assistantTs, conversationId, user.id);
-      const assistantMessage = formatOtexChatRow({
-        id: Number(insAst.lastInsertRowid),
-        conversation_id: conversationId,
-        project_id: projectId,
+      const astMetaJson = JSON.stringify(assistantMeta);
+      const savedAst = safeInsertOtexChatMessage(sqlite, {
+        userId: user.id,
+        conversationId,
+        projectId,
         role: "assistant",
         content: replyText,
-        meta_json: JSON.stringify(assistantMeta),
+        metaJson: astMetaJson,
+        createdAt: assistantTs,
+      });
+      const assistantMessage = formatOtexChatRow({
+        id: savedAst.id,
+        conversation_id: savedAst.persisted ? conversationId : null,
+        project_id: savedAst.projectId,
+        role: "assistant",
+        content: replyText,
+        meta_json: astMetaJson,
         created_at: assistantTs,
       });
 
@@ -12621,7 +13735,12 @@ ${langInstruction}`;
       };
       if (requestId) otexRequestDeduper.complete(user.id, requestId, responsePayload);
       cleanupRequestLifecycle();
-      if (!res.writableEnded) res.json(responsePayload);
+      if (opts.streamMode) {
+        emitSse("done", responsePayload);
+        if (!res.writableEnded) res.end();
+      } else if (!res.writableEnded) {
+        res.json(responsePayload);
+      }
     } catch (err) {
       releaseDedupe();
       cleanupRequestLifecycle();
@@ -12631,7 +13750,9 @@ ${langInstruction}`;
           : classifyOtexAiError(err, { clientAborted: reqAbortController.signal.aborted });
 
       if (classified.isClientAbort) {
-        if (!res.writableEnded) {
+        if (opts.streamMode) {
+          if (!res.writableEnded) res.end();
+        } else if (!res.writableEnded) {
           res.status(499).json({
             error: "Request was cancelled.",
             error_kind: "aborted",
@@ -12666,15 +13787,261 @@ ${langInstruction}`;
         user.id
       );
 
-      if (!res.writableEnded) {
-        res.status(status).json({
-          error: friendly,
-          error_kind: classified.kind,
-          retryable,
-          conversation: getUserOtexConversationById(conversationId, user.id),
-          user_message: userMessage,
-        });
+      const errorPayload = {
+        error: friendly,
+        error_kind: classified.kind,
+        retryable,
+        conversation: getUserOtexConversationById(conversationId, user.id),
+        user_message: userMessage,
+      };
+      if (opts.streamMode) {
+        emitSse("error", errorPayload);
+        if (!res.writableEnded) res.end();
+      } else if (!res.writableEnded) {
+        res.status(status).json(errorPayload);
       }
+    }
+  }
+
+  app.post("/api/otex/chat", async (req, res) => {
+    await handleOtexChatRequest(req, res, { streamMode: false });
+  });
+
+  app.post("/api/otex/chat/stream", async (req, res) => {
+    await handleOtexChatRequest(req, res, { streamMode: true });
+  });
+
+  app.get("/api/otex/media/search", async (req, res) => {
+    const user = requireOtexAccess(req, res);
+    if (!user) return;
+    const query = String(req.query.q || "").trim().slice(0, 120);
+    if (!query) {
+      res.status(400).json({ error: "Search query `q` is required." });
+      return;
+    }
+    const orientationRaw = String(req.query.orientation || "landscape").toLowerCase();
+    const orientation =
+      orientationRaw === "portrait" || orientationRaw === "any" ? orientationRaw : "landscape";
+    const limit = Math.max(1, Math.min(12, Number(req.query.limit) || 9));
+    try {
+      const images = await searchOtexStockImages(query, { limit, orientation });
+      res.json({ query, images });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : "Failed to search media." });
+    }
+  });
+
+  app.post("/api/otex/media/search", async (req, res) => {
+    const user = requireOtexAccess(req, res);
+    if (!user) return;
+    const query = String(req.body?.query || "").trim().slice(0, 120);
+    if (!query) {
+      res.status(400).json({ error: "Search query is required." });
+      return;
+    }
+    const orientationRaw = String(req.body?.orientation || "landscape").toLowerCase();
+    const orientation =
+      orientationRaw === "portrait" || orientationRaw === "any" ? orientationRaw : "landscape";
+    const limit = Math.max(1, Math.min(12, Number(req.body?.limit) || 9));
+    try {
+      const images = await searchOtexStockImages(query, { limit, orientation });
+      res.json({ query, images });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : "Failed to search media." });
+    }
+  });
+
+  app.post("/api/otex/chat/resume", async (req, res) => {
+    const user = requireOtexAccess(req, res);
+    if (!user) return;
+    const buildRunId = Number(req.body?.build_run_id);
+    if (!Number.isInteger(buildRunId) || buildRunId <= 0) {
+      res.status(400).json({ error: "Valid build_run_id is required." });
+      return;
+    }
+    const buildRow = getOtexBuildRun(sqlite, buildRunId, user.id);
+    if (!buildRow) {
+      res.status(404).json({ error: "Build run not found." });
+      return;
+    }
+    if (buildRow.status === "completed") {
+      res.status(400).json({ error: "This build has already completed." });
+      return;
+    }
+
+    const streamMode =
+      String(req.headers.accept || "").includes("text/event-stream") || Boolean(req.body?.stream);
+    const reqAbortController = new AbortController();
+    let clientClosed = false;
+    const onClientClose = () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+        reqAbortController.abort(new Error("CLIENT_ABORTED: Request cancelled by user."));
+      }
+    };
+    res.on("close", onClientClose);
+
+    const emitSse = (eventName: string, payload: unknown) => {
+      if (!streamMode || clientClosed || res.writableEnded) return;
+      res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    if (streamMode) {
+      res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+      res.setHeader("Cache-Control", "no-cache, no-transform");
+      res.setHeader("Connection", "keep-alive");
+      res.setHeader("X-Accel-Buffering", "no");
+      res.flushHeaders?.();
+      emitSse("status", {
+        phase: "resuming",
+        label: `Resuming build #${buildRunId} from step ${buildRow.completed_batches + 1}/${Math.max(buildRow.total_batches, buildRow.completed_batches + 1)}`,
+        detail: `${buildRow.intelligence_mode.toUpperCase()} · ${buildRow.model_used || "auto"}`,
+        build_run_id: buildRunId,
+      });
+    }
+
+    const intelligenceMode = normalizeOtexMode(buildRow.intelligence_mode);
+    const modeCfg = OTEX_MODE_CONFIGS[intelligenceMode];
+    const apiKey = getOtenApiKey();
+    if (!apiKey) {
+      res.off("close", onClientClose);
+      const errBody = { error: "Server AI engine is not configured.", error_kind: "auth", retryable: false };
+      if (streamMode) {
+        emitSse("error", errBody);
+        if (!res.writableEnded) res.end();
+      } else {
+        res.status(401).json(errBody);
+      }
+      return;
+    }
+
+    let conversationId = Number(buildRow.conversation_id || 0);
+    if (!conversationId) {
+      const curConv = sqlite
+        .prepare("INSERT INTO otex_conversations (user_id, project_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
+        .run(user.id, buildRow.project_id, buildRow.prompt.slice(0, 56) || "Resumed Build", utcNow(), utcNow());
+      conversationId = Number(curConv.lastInsertRowid);
+    }
+
+    const lastUserMsgRow = sqlite
+      .prepare("SELECT id, conversation_id, project_id, role, content, meta_json, created_at FROM otex_chat_messages WHERE user_id = ? AND conversation_id = ? AND role = 'user' ORDER BY id DESC LIMIT 1")
+      .get(user.id, conversationId) as { id: number; conversation_id: number | null; project_id: number | null; role: string; content: string; meta_json: string; created_at: string } | undefined;
+
+    const userMessage = lastUserMsgRow
+      ? formatOtexChatRow(lastUserMsgRow)
+      : formatOtexChatRow({
+          id: 0,
+          conversation_id: conversationId,
+          project_id: buildRow.project_id,
+          role: "user",
+          content: buildRow.prompt,
+          meta_json: "{}",
+          created_at: buildRow.created_at,
+        });
+
+    let latestProjectId = buildRow.project_id;
+    try {
+      const ai = getGeminiClient(apiKey);
+      const incResult = await runIncrementalProjectBuild({
+        sqlite,
+        ai,
+        userId: user.id,
+        conversationId,
+        projectId: buildRow.project_id,
+        requestId: String(res.locals.requestId || ""),
+        prompt: buildRow.prompt,
+        preferredStack: buildRow.stack,
+        intelligenceMode,
+        preferredModel: modeCfg.preferredModel,
+        requestedModel: buildRow.requested_model || "auto",
+        thinkingLevel: modeCfg.thinking,
+        systemContext: "Resume remaining project build steps while preserving existing APIs and files.",
+        existingTreeSummary: "",
+        callerSignal: reqAbortController.signal,
+        sanitizePath: sanitizeOtexFilePath,
+        maxFileBytes: OTEX_MAX_FILE_BYTES,
+        resumeBuildId: buildRunId,
+        onEvent: (ev) => {
+          if (ev.type === "status") emitSse("status", ev);
+          else if (ev.type === "plan") emitSse("plan", ev);
+          else if (ev.type === "batch_done") emitSse("batch_done", ev);
+        },
+        onPersistBatch: ({ plan, batchFiles }) => {
+          const persistedPid = persistOtexIncrementalBatch({
+            userId: user.id,
+            conversationId,
+            activeProjectId: latestProjectId,
+            plan,
+            batchFiles,
+            modeLabel: modeCfg.label,
+          });
+          latestProjectId = persistedPid;
+          const currentProject = sqlite
+            .prepare(
+              "SELECT id, name, description, stack, COALESCE(is_pinned, 0) AS is_pinned, COALESCE(last_opened_at, updated_at) AS last_opened_at, COALESCE(local_path, '') AS local_path, COALESCE(source_type, 'workspace') AS source_type, created_at, updated_at FROM otex_projects WHERE id = ? AND user_id = ?"
+            )
+            .get(persistedPid, user.id);
+          const currentFiles = listOtexProjectFiles(persistedPid, user.id);
+          for (const f of batchFiles) {
+            const savedRow = currentFiles.find((cf) => cf.path === f.path);
+            if (savedRow) {
+              emitSse("file", { project: currentProject, file: savedRow, files: currentFiles });
+            }
+          }
+          return persistedPid;
+        },
+      });
+
+      const responsePayload = buildIncrementalAssistantResponse({
+        userId: user.id,
+        conversationId,
+        originalProjectId: null,
+        resultProjectId: incResult.projectId,
+        intelligenceMode,
+        plan: incResult.plan,
+        files: incResult.files,
+        modelUsed: incResult.modelUsed,
+        fallbackFrom: incResult.fallbackFrom,
+        thinkingUsed: incResult.thinkingUsed,
+        buildRunId: incResult.buildRunId,
+        loadedSkills: [],
+        analyzedFiles: [],
+        userMessage,
+      });
+
+      if (streamMode) {
+        emitSse("done", responsePayload);
+        if (!res.writableEnded) res.end();
+      } else if (!res.writableEnded) {
+        res.json(responsePayload);
+      }
+    } catch (err) {
+      const classified =
+        err instanceof OtexAiError
+          ? err.classified
+          : classifyOtexAiError(err, { clientAborted: reqAbortController.signal.aborted });
+      if (classified.isClientAbort) {
+        if (streamMode && !res.writableEnded) res.end();
+        else if (!res.writableEnded) res.status(499).json({ error: "Request was cancelled.", error_kind: "aborted", retryable: false });
+        return;
+      }
+      const status = httpStatusForOtexErrorKind(classified.kind);
+      const errBody = {
+        error: err instanceof OtexAiError ? err.message : formatOtexFriendlyError(classified, { mode: intelligenceMode, model: classified.model }),
+        error_kind: classified.kind,
+        retryable: true,
+        build_run_id: buildRunId,
+        conversation: getUserOtexConversationById(conversationId, user.id),
+        user_message: userMessage,
+      };
+      if (streamMode) {
+        emitSse("error", errBody);
+        if (!res.writableEnded) res.end();
+      } else if (!res.writableEnded) {
+        res.status(status).json(errBody);
+      }
+    } finally {
+      res.off("close", onClientClose);
     }
   });
 
@@ -12783,10 +14150,11 @@ ${langInstruction}`;
       configured,
       modes: Object.values(OTEX_MODE_CONFIGS),
       models: [
-        { id: "auto", label: "Auto Router", tier: "adaptive", available: configured, note: "Selects optimal model & depth per intelligence mode with safe fallback." },
-        { id: "gemini-helium", label: "Gemini Helium (Fast)", tier: "fast", available: configured, note: "Default fast engine for edits, chat, and balanced coding." },
-        { id: "gemini-4-neon", label: "Gemini 4 Neon (Reasoning)", tier: "reasoning", available: configured, note: "Advanced coding/architecture when enabled on your API key; falls back cleanly if unavailable." },
-        { id: "gemini-4-carbon", label: "Gemini 4 Carbon (Deep)", tier: "deep", available: configured, note: "Deep architectural & security reasoning when enabled on your API key; falls back cleanly if unavailable." },
+        { id: "auto", label: "Auto Router", tier: "adaptive", available: configured, note: "Routes automatically to OTen Pro (fast coding & chat) with smart depth per mode." },
+        { id: "oten-pro", label: "OTen Pro (Fast Coding & Chat)", tier: "fast-pro", available: configured, note: "Same fast engine as OTen Chat, specialized in coding, architecture, and project ideas." },
+        { id: "oten-fast", label: "OTen Fast (Instant)", tier: "fast", available: configured, note: "Ultra-fast minimal-thinking replies for quick questions and small edits." },
+        { id: "oten-code", label: "OTen Code (Architecture)", tier: "reasoning", available: configured, note: "Advanced coding and multi-module architecture with safe fallback." },
+        { id: "oten-ultra", label: "OTen Ultra (Deep)", tier: "deep", available: configured, note: "Deep architectural & security reasoning with safe fallback." },
       ],
     });
   });
@@ -13465,7 +14833,9 @@ ${langInstruction}`;
   });
 
   // ---- OTEX Document Generation (PDF, DOCX, XLSX, PPTX, CSV, MD, TXT, ZIP) ----
-  const OTEX_DOCS_DIR = path.resolve(DATA_DIR, "otex_docs");
+  const OTEX_DOCS_DIR = process.env.OTEN_UPLOADS_DIR
+    ? path.resolve(UPLOADS_DIR, "otex_docs")
+    : path.resolve(DATA_DIR, "otex_docs");
   fs.mkdirSync(OTEX_DOCS_DIR, { recursive: true });
   const VALID_DOC_FORMATS = new Set<OtexDocFormat>(["pdf", "docx", "xlsx", "pptx", "csv", "md", "txt", "zip"]);
 
@@ -13874,9 +15244,7 @@ ${langInstruction}`;
       res.status(403).json({
         success: false,
         pro_required: true,
-        error: isOwnerAdminById(user.id)
-          ? "Source Code Inspector is available exclusively in OTen Pro. Switch to OTen Pro to inspect source code and web bundles."
-          : "OTen Pro is coming soon. Source Code Inspector is not available yet.",
+        error: "Source Code Inspector is available in OTen Pro (Free). Switch to OTen Pro to inspect source code and web bundles.",
       });
       return;
     }
@@ -13932,6 +15300,7 @@ ${langInstruction}`;
     nonceHash: string;
     redirectUri: string;
     codeVerifier?: string;
+    returnOrigin?: string;
     expiresAt: number;
   }
 
@@ -13939,6 +15308,7 @@ ${langInstruction}`;
     userId: number;
     provider: PluginOAuthProvider;
     redirectUri: string;
+    returnOrigin?: string;
     expiresAt: number;
   }
 
@@ -14011,7 +15381,12 @@ ${langInstruction}`;
 
   const sha256HexLocal = (val: string) => crypto.createHash("sha256").update(val, "utf8").digest("hex");
 
-  const createPluginStartTicket = (userId: number, provider: PluginOAuthProvider, redirectUri: string): string => {
+  const createPluginStartTicket = (
+    userId: number,
+    provider: PluginOAuthProvider,
+    redirectUri: string,
+    returnOrigin?: string
+  ): string => {
     const now = Date.now();
     for (const [k, entry] of pluginStartTickets.entries()) {
       if (entry.expiresAt <= now) pluginStartTickets.delete(k);
@@ -14026,6 +15401,7 @@ ${langInstruction}`;
       userId,
       provider,
       redirectUri,
+      ...(returnOrigin ? { returnOrigin } : {}),
       expiresAt: now + PLUGIN_START_TICKET_TTL_MS,
     });
     return ticket;
@@ -14044,7 +15420,8 @@ ${langInstruction}`;
     userId: number,
     provider: PluginOAuthProvider,
     redirectUri: string,
-    codeVerifier?: string
+    codeVerifier?: string,
+    returnOrigin?: string
   ) => {
     const now = Date.now();
     for (const [k, entry] of pluginPendingStates.entries()) {
@@ -14063,6 +15440,7 @@ ${langInstruction}`;
       nonceHash: sha256HexLocal(nonce),
       redirectUri,
       codeVerifier,
+      ...(returnOrigin ? { returnOrigin } : {}),
       expiresAt: now + PLUGIN_STATE_TTL_MS,
     });
     return { state, nonce };
@@ -14083,12 +15461,19 @@ ${langInstruction}`;
     return entry;
   };
 
-  const renderPluginCallbackHtml = (success: boolean, provider: string, errorMessage?: string) => {
+  const renderPluginCallbackHtml = (
+    success: boolean,
+    provider: string,
+    errorMessage?: string,
+    returnOrigin?: string
+  ) => {
     const safeError = errorMessage ? redactGithubSecrets(errorMessage).slice(0, 220) : "Connection failed.";
     const payload = success
       ? { type: "PLUGIN_OAUTH_SUCCESS", provider }
       : { type: "PLUGIN_OAUTH_ERROR", provider, error: safeError };
     const safeJson = JSON.stringify(payload).replace(/</g, "\\u003c");
+    const safeReturnOriginJson = JSON.stringify(returnOrigin || "").replace(/</g, "\\u003c");
+    const safeRedirectHomeJson = JSON.stringify(returnOrigin ? `${returnOrigin}/` : "/").replace(/</g, "\\u003c");
     const safeDisplayError = safeError.replace(/[<>&"']/g, (ch) =>
       ch === "<" ? "&lt;" : ch === ">" ? "&gt;" : ch === "&" ? "&amp;" : ch === '"' ? "&quot;" : "&#39;"
     );
@@ -14102,14 +15487,15 @@ ${langInstruction}`;
     <script>
       (function () {
         var msg = ${safeJson};
+        var targetOrigin = ${safeReturnOriginJson} || window.location.origin;
         try {
           if (window.opener && !window.opener.closed) {
-            window.opener.postMessage(msg, window.location.origin);
+            window.opener.postMessage(msg, targetOrigin);
             window.close();
             return;
           }
         } catch (e) {}
-        ${success ? 'setTimeout(function () { window.location.href = "/"; }, 1200);' : ""}
+        ${success ? `setTimeout(function () { window.location.href = ${safeRedirectHomeJson}; }, 1200);` : ""}
       })();
     </script>
     <p>${statusText}</p>
@@ -14164,6 +15550,7 @@ ${langInstruction}`;
       if (
         originHeader === expectedOrigin ||
         originHeader === reqOrigin ||
+        DESKTOP_ALLOWED_ORIGINS.has(originHeader) ||
         (isDevLocal && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(originHeader))
       ) {
         return true;
@@ -14272,7 +15659,8 @@ ${langInstruction}`;
     }
 
     const redirectUri = getPluginRedirectUri(rawProvider, req);
-    const ticket = createPluginStartTicket(user.id, rawProvider, redirectUri);
+    const returnOrigin = resolveTrustedReturnOrigin(req);
+    const ticket = createPluginStartTicket(user.id, rawProvider, redirectUri, returnOrigin);
     const startOrigin = getPluginBaseOrigin(req);
     res.json({ url: `${startOrigin}${PLUGIN_START_PATH}?ticket=${encodeURIComponent(ticket)}` });
   });
@@ -14293,7 +15681,7 @@ ${langInstruction}`;
       res
         .status(400)
         .type("html")
-        .send(renderPluginCallbackHtml(false, entry.provider, "Provider credentials missing on server."));
+        .send(renderPluginCallbackHtml(false, entry.provider, "Provider credentials missing on server.", entry.returnOrigin));
       return;
     }
 
@@ -14304,7 +15692,13 @@ ${langInstruction}`;
       codeChallenge = encodeBase64Url(crypto.createHash("sha256").update(codeVerifier).digest());
     }
 
-    const { state, nonce } = createPluginOAuthState(entry.userId, entry.provider, entry.redirectUri, codeVerifier);
+    const { state, nonce } = createPluginOAuthState(
+      entry.userId,
+      entry.provider,
+      entry.redirectUri,
+      codeVerifier,
+      entry.returnOrigin
+    );
     setPluginStateCookie(req, res, nonce, true);
     res.redirect(buildPluginProviderAuthorizeUrl(entry.provider, creds, entry.redirectUri, state, codeChallenge));
   });
@@ -14324,14 +15718,14 @@ ${langInstruction}`;
       res
         .status(400)
         .type("html")
-        .send(renderPluginCallbackHtml(false, consumed?.provider || "unknown", reason));
+        .send(renderPluginCallbackHtml(false, consumed?.provider || "unknown", reason, consumed?.returnOrigin));
       return;
     }
 
-    const { provider, userId, codeVerifier, redirectUri } = consumed;
+    const { provider, userId, codeVerifier, redirectUri, returnOrigin } = consumed;
     const creds = getPluginCredentials(provider);
     if (!creds) {
-      res.status(400).type("html").send(renderPluginCallbackHtml(false, provider, "Provider credentials missing on server."));
+      res.status(400).type("html").send(renderPluginCallbackHtml(false, provider, "Provider credentials missing on server.", returnOrigin));
       return;
     }
 
@@ -14436,18 +15830,243 @@ ${langInstruction}`;
         tokenData.expires_in
       );
       logAudit("user", `plugin_oauth_${provider}`, accountLabel, "OK", grantedScope ? `scope=${grantedScope}` : "", userId);
-      res.type("html").send(renderPluginCallbackHtml(true, provider));
+      res.type("html").send(renderPluginCallbackHtml(true, provider, undefined, returnOrigin));
     } catch (err) {
       const safeErrMsg = redactGithubSecrets(err instanceof Error ? err.message : "Token exchange failed.");
       console.error(`Plugin OAuth callback error (${provider}):`, safeErrMsg);
-      res.status(500).type("html").send(renderPluginCallbackHtml(false, provider, safeErrMsg));
+      res.status(500).type("html").send(renderPluginCallbackHtml(false, provider, safeErrMsg, returnOrigin));
     }
   };
 
   pluginGlobal.__otenPluginOAuthCallback = handlePluginOAuthCallback;
   app.get([PLUGIN_CALLBACK_PATH, `${PLUGIN_CALLBACK_PATH}/`], handlePluginOAuthCallback);
 
-  app.post("/api/plugins/:provider/disconnect", (req, res) => {
+  const PLUGIN_REVOCATION_SUPPORTED: Record<PluginOAuthProvider, boolean> = {
+    github: true,
+    canva: true,
+    spotify: false,
+  };
+
+  const revokePluginTokenUpstream = async (
+    provider: PluginOAuthProvider,
+    accessToken: string,
+    refreshToken: string
+  ): Promise<boolean> => {
+    if (!accessToken) return false;
+    const creds = getPluginCredentials(provider);
+    if (!creds) return false;
+    const basicAuth = `Basic ${Buffer.from(`${creds.clientId}:${creds.clientSecret}`).toString("base64")}`;
+
+    try {
+      if (provider === "github") {
+        const resp = await fetch(`https://api.github.com/applications/${encodeURIComponent(creds.clientId)}/grant`, {
+          method: "DELETE",
+          headers: {
+            Authorization: basicAuth,
+            Accept: "application/vnd.github+json",
+            "Content-Type": "application/json",
+            "User-Agent": "OTen-AI-Workspace",
+            "X-GitHub-Api-Version": "2022-11-28",
+          },
+          body: JSON.stringify({ access_token: accessToken }),
+          signal: AbortSignal.timeout(8000),
+        });
+        return resp.ok || resp.status === 404;
+      }
+
+      if (provider === "canva") {
+        const revokeToken = async (tok: string): Promise<boolean> => {
+          const body = new URLSearchParams({
+            token: tok,
+            client_id: creds.clientId,
+            client_secret: creds.clientSecret,
+          });
+          const resp = await fetch("https://api.canva.com/rest/v1/oauth/revoke", {
+            method: "POST",
+            headers: {
+              Authorization: basicAuth,
+              "Content-Type": "application/x-www-form-urlencoded",
+            },
+            body,
+            signal: AbortSignal.timeout(8000),
+          });
+          return resp.ok;
+        };
+        const revokedAccess = await revokeToken(accessToken);
+        if (refreshToken) {
+          await revokeToken(refreshToken).catch(() => false);
+        }
+        return revokedAccess;
+      }
+
+      // Spotify does not expose a public OAuth token revocation endpoint.
+      return false;
+    } catch {
+      return false;
+    }
+  };
+
+  const buildSanitizedUserProfile = (userId: number) => {
+    const row = sqlite
+      .prepare(
+        `SELECT id, name, email, role, COALESCE(plan, 'pro') AS plan,
+                COALESCE(otex_code_unlocked, 1) AS otex_code_unlocked,
+                COALESCE(game_studio_unlocked, 0) AS game_studio_unlocked,
+                COALESCE(auth_provider, 'email') AS auth_provider,
+                COALESCE(firebase_uid, '') AS firebase_uid,
+                COALESCE(firebase_created_at, '') AS firebase_created_at,
+                created_at
+         FROM users WHERE id = ? LIMIT 1`
+      )
+      .get(userId) as
+      | {
+          id: number;
+          name: string;
+          email: string;
+          role: string;
+          plan: string;
+          otex_code_unlocked: number;
+          game_studio_unlocked: number;
+          auth_provider: string;
+          firebase_uid: string;
+          firebase_created_at: string;
+          created_at: string;
+        }
+      | undefined;
+    if (!row) return null;
+    const isAdminOwner =
+      row.role === "admin" && String(row.email || "").trim().toLowerCase() === "popstare22@gmail.com";
+    const resolvedPlan: UserPlan = row.plan === "pro" || isAdminOwner ? "pro" : "free";
+    return {
+      id: Number(row.id),
+      username: String(row.name || "").trim(),
+      email: String(row.email || "").trim(),
+      role: isAdminOwner ? "admin" : "user",
+      plan: resolvedPlan,
+      otex_code_unlocked: Boolean(Number(row.otex_code_unlocked) === 1 || resolvedPlan === "pro"),
+      game_studio_unlocked: Boolean(Number(row.game_studio_unlocked) === 1 || isAdminOwner),
+      auth_provider: String(row.auth_provider || "email"),
+      has_firebase_auth: Boolean(row.firebase_uid),
+      created_at: String(row.created_at || ""),
+      firebase_created_at: row.firebase_created_at ? String(row.firebase_created_at) : null,
+    };
+  };
+
+  const buildConnectedAppsForUser = (userId: number) => {
+    const rows = sqlite
+      .prepare(
+        "SELECT provider, account_label, scope, updated_at FROM user_plugin_connections WHERE user_id = ?"
+      )
+      .all(userId) as Array<{
+      provider: string;
+      account_label: string;
+      scope: string;
+      updated_at: string;
+    }>;
+    const byProvider = new Map<string, { account_label: string; scope: string; updated_at: string }>();
+    for (const r of rows) {
+      byProvider.set(String(r.provider || "").toLowerCase(), {
+        account_label: String(r.account_label || ""),
+        scope: String(r.scope || ""),
+        updated_at: String(r.updated_at || ""),
+      });
+    }
+    const providers: PluginOAuthProvider[] = ["github", "canva", "spotify"];
+    const displayNames: Record<PluginOAuthProvider, string> = {
+      github: "GitHub",
+      canva: "Canva",
+      spotify: "Spotify",
+    };
+    return providers.map((p) => {
+      const conn = byProvider.get(p);
+      return {
+        provider: p,
+        name: displayNames[p],
+        configured: Boolean(getPluginCredentials(p)),
+        connected: Boolean(conn),
+        account_label: conn?.account_label || null,
+        scope: conn?.scope || null,
+        updated_at: conn?.updated_at || null,
+        revocation_supported: PLUGIN_REVOCATION_SUPPORTED[p],
+      };
+    });
+  };
+
+  // User Profile (strictly scoped to the authenticated user; never exposes tokens/secrets)
+  app.get("/api/profile", (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const requestedUserId = req.query.user_id ?? req.query.id;
+    if (requestedUserId !== undefined && String(requestedUserId).trim() !== "") {
+      if (Number(requestedUserId) !== user.id) {
+        res.status(403).json({ error: "Access denied. You can only view your own profile." });
+        return;
+      }
+    }
+    const profile = buildSanitizedUserProfile(user.id);
+    if (!profile) {
+      res.status(404).json({ error: "Profile not found." });
+      return;
+    }
+    const connectedApps = buildConnectedAppsForUser(user.id);
+    res.json({ profile, connected_apps: connectedApps });
+  });
+
+  app.get("/api/users/:id/profile", (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    if (Number(req.params.id) !== user.id) {
+      res.status(403).json({ error: "Access denied. You can only view your own profile." });
+      return;
+    }
+    const profile = buildSanitizedUserProfile(user.id);
+    if (!profile) {
+      res.status(404).json({ error: "Profile not found." });
+      return;
+    }
+    const connectedApps = buildConnectedAppsForUser(user.id);
+    res.json({ profile, connected_apps: connectedApps });
+  });
+
+  const handleUpdateProfile = (req: express.Request, res: express.Response) => {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    if (!validatePluginMutationOrigin(req, res)) return;
+
+    const bodyUserId = req.body?.user_id ?? req.body?.id;
+    if (bodyUserId !== undefined && bodyUserId !== null && String(bodyUserId).trim() !== "") {
+      if (Number(bodyUserId) !== user.id) {
+        res.status(403).json({ error: "Access denied. You can only edit your own profile." });
+        return;
+      }
+    }
+
+    const rawUsername = typeof req.body?.username === "string"
+      ? req.body.username
+      : typeof req.body?.name === "string"
+        ? req.body.name
+        : "";
+    const cleaned = rawUsername.replace(/[\x00-\x1F\x7F]+/g, " ").replace(/\s+/g, " ").trim();
+    if (cleaned.length < 2 || cleaned.length > 60) {
+      res.status(400).json({ error: "Username must be between 2 and 60 characters." });
+      return;
+    }
+
+    // Strictly update only the username column; email, role, plan, and creation date are protected.
+    sqlite.prepare("UPDATE users SET name = ? WHERE id = ?").run(cleaned, user.id);
+    const updated = buildSanitizedUserProfile(user.id);
+    if (!updated) {
+      res.status(404).json({ error: "Profile not found." });
+      return;
+    }
+    logAudit("user", "profile_username_updated", updated.email, "OK", "", user.id);
+    res.json({ ok: true, profile: updated });
+  };
+
+  app.patch("/api/profile", handleUpdateProfile);
+  app.put("/api/profile", handleUpdateProfile);
+
+  app.post("/api/plugins/:provider/disconnect", async (req, res) => {
     const user = requireAuth(req, res);
     if (!user) return;
     if (!validatePluginMutationOrigin(req, res)) return;
@@ -14456,8 +16075,33 @@ ${langInstruction}`;
       res.status(400).json({ error: "Unsupported plugin provider." });
       return;
     }
-    sqlite.prepare("DELETE FROM user_plugin_connections WHERE user_id = ? AND provider = ?").run(user.id, rawProvider);
-    res.json({ ok: true });
+    const existingConn = getUserPluginToken(user.id, rawProvider);
+    let revokedRemotely = false;
+    if (existingConn?.access_token && PLUGIN_REVOCATION_SUPPORTED[rawProvider]) {
+      revokedRemotely = await revokePluginTokenUpstream(
+        rawProvider,
+        existingConn.access_token,
+        existingConn.refresh_token || ""
+      );
+    }
+    const info = sqlite
+      .prepare("DELETE FROM user_plugin_connections WHERE user_id = ? AND provider = ?")
+      .run(user.id, rawProvider);
+    logAudit(
+      "user",
+      `plugin_disconnect_${rawProvider}`,
+      rawProvider,
+      "OK",
+      revokedRemotely ? "revoked_upstream" : "local_removed",
+      user.id
+    );
+    res.json({
+      ok: true,
+      provider: rawProvider,
+      disconnected: info.changes > 0,
+      revoked_remotely: revokedRemotely,
+      revocation_supported: PLUGIN_REVOCATION_SUPPORTED[rawProvider],
+    });
   });
 
   // Gmail Send (client-supplied Google Workspace access token, never persisted server-side)
@@ -15204,10 +16848,6 @@ ${langInstruction}`;
   app.get("/api/memories", (req, res) => {
     const user = requireAuth(req, res);
     if (!user) return;
-    if (!isOwnerAdminById(user.id)) {
-      res.status(403).json({ error: "OTen Pro is coming soon." });
-      return;
-    }
     const q = String(req.query?.q || "").trim();
     const memories = searchUserMemories(user.id, q, 100);
     res.json({ memories });
@@ -15216,10 +16856,6 @@ ${langInstruction}`;
   app.post("/api/memories", (req, res) => {
     const user = requireAuth(req, res);
     if (!user) return;
-    if (!isOwnerAdminById(user.id)) {
-      res.status(403).json({ error: "OTen Pro is coming soon." });
-      return;
-    }
     try {
       const saved = saveUserMemory(user.id, String(req.body?.content || ""), String(req.body?.category || "general"));
       logAudit("user", "save_memory", saved.memory.category, "OK", `#${saved.memory.id}`, user.id);
@@ -15232,10 +16868,6 @@ ${langInstruction}`;
   app.delete("/api/memories/:id", (req, res) => {
     const user = requireAuth(req, res);
     if (!user) return;
-    if (!isOwnerAdminById(user.id)) {
-      res.status(403).json({ error: "OTen Pro is coming soon." });
-      return;
-    }
     const id = Number(req.params.id);
     if (!Number.isFinite(id) || id <= 0) {
       res.status(400).json({ error: "Invalid memory ID." });
@@ -15249,10 +16881,6 @@ ${langInstruction}`;
   app.delete("/api/memories", (req, res) => {
     const user = requireAuth(req, res);
     if (!user) return;
-    if (!isOwnerAdminById(user.id)) {
-      res.status(403).json({ error: "OTen Pro is coming soon." });
-      return;
-    }
     const del = sqlite.prepare("DELETE FROM user_memories WHERE user_id = ?").run(user.id);
     logAudit("user", "clear_memories", "all", "OK", `deleted=${del.changes}`, user.id);
     res.json({ cleared: true, deleted_count: Number(del.changes || 0) });
@@ -15696,10 +17324,6 @@ ${langInstruction}`;
     const nextModel = req.body?.ai_model || req.body?.gemini_model;
     if (nextModel) {
       const normalized = normalizePublicModelId(String(nextModel).trim());
-      if (normalized === "oten-pro" && !isOwnerAdminById(user.id)) {
-        res.status(403).json({ error: "OTen Pro is coming soon." });
-        return;
-      }
       setSetting("ai_model", normalized, user.id);
     }
     if (req.body?.thinking_level !== undefined) {
@@ -15959,9 +17583,50 @@ ${langInstruction}`;
       );
   });
 
+  app.all("/api/*", (req, res) => {
+    res.status(404).json({
+      error: "API endpoint not found.",
+      path: req.path,
+      request_id: String(res.locals.requestId || ""),
+    });
+  });
+
+  // Global Express error handler: capture redacted telemetry without leaking stack traces
+  app.use((err: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    const requestId = String(res.locals.requestId || "");
+    const statusCode =
+      typeof (err as { status?: number })?.status === "number" && (err as { status: number }).status >= 400
+        ? (err as { status: number }).status
+        : 500;
+    if (statusCode >= 500) {
+      try {
+        recordErrorEvent(sqlite, {
+          severity: "critical",
+          source: "backend",
+          component: "express_error_middleware",
+          message: err instanceof Error ? err.message : String(err),
+          stack: err instanceof Error ? err.stack : "",
+          route: req.path,
+          method: req.method,
+          statusCode,
+          requestId,
+        });
+      } catch {
+        // Ignore error logging failure
+      }
+    }
+    if (!res.headersSent) {
+      res.status(statusCode).json({
+        error: statusCode >= 500 ? "Internal server error." : redactSensitiveText(err instanceof Error ? err.message : "Bad request", 220),
+        request_id: requestId,
+      });
+    }
+  });
+
   const httpServer = http.createServer(app);
 
   if (process.env.NODE_ENV !== "production") {
+    const { createServer: createViteServer } = await import("vite");
     const hmrDisabled = process.env.DISABLE_HMR === "true";
     const vite = await createViteServer({
       server: {
@@ -15993,10 +17658,35 @@ ${langInstruction}`;
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(PROJECT_ROOT, "dist");
-    app.use(express.static(distDir));
-    app.get("*", (_req, res) => {
-      res.sendFile(path.join(distDir, "index.html"));
-    });
+    if (fs.existsSync(distDir)) {
+      app.use(
+        express.static(distDir, {
+          maxAge: "30d",
+          setHeaders: (res, filePath) => {
+            if (
+              filePath.endsWith("index.html") ||
+              filePath.endsWith("sw.js") ||
+              filePath.endsWith("registerSW.js") ||
+              filePath.endsWith(".webmanifest")
+            ) {
+              res.setHeader("Cache-Control", "no-cache");
+            }
+          },
+        })
+      );
+      app.get("*", (_req, res) => {
+        res.setHeader("Cache-Control", "no-cache");
+        res.sendFile(path.join(distDir, "index.html"));
+      });
+    } else {
+      app.get("*", (_req, res) => {
+        res.status(200).json({
+          service: "OTen Backend API",
+          status: "ok",
+          docs: "Frontend static bundle (dist/) is hosted separately.",
+        });
+      });
+    }
   }
 
   let shuttingDown = false;
@@ -16005,6 +17695,7 @@ ${langInstruction}`;
     shuttingDown = true;
     clearInterval(cleanupTimer);
     clearInterval(walCheckpointTimer);
+    stopAllSandboxedProcesses();
     httpServer.close(() => {
       try {
         checkpointDatabase();
@@ -16027,6 +17718,33 @@ ${langInstruction}`;
   };
   process.on("SIGINT", () => handleShutdown("SIGINT"));
   process.on("SIGTERM", () => handleShutdown("SIGTERM"));
+  process.on("unhandledRejection", (reason) => {
+    try {
+      recordErrorEvent(sqlite, {
+        severity: "critical",
+        source: "backend",
+        component: "process_unhandled_rejection",
+        message: reason instanceof Error ? reason.message : String(reason),
+        stack: reason instanceof Error ? reason.stack : "",
+      });
+    } catch {
+      // Ignore error log failure
+    }
+  });
+  process.on("uncaughtException", (err) => {
+    try {
+      recordErrorEvent(sqlite, {
+        severity: "critical",
+        source: "backend",
+        component: "process_uncaught_exception",
+        message: err.message,
+        stack: err.stack,
+      });
+    } catch {
+      // Ignore error log failure
+    }
+    console.error("[fatal] uncaughtException:", redactSensitiveText(err.message, 260));
+  });
 
   httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`OTen AI Workspace listening on http://localhost:${PORT}`);

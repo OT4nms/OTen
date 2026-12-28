@@ -204,7 +204,7 @@ const COPY: Record<SiteLang, SiteCopy> = {
         num: "02",
         title: "OTEX Code & Security Audits",
         detail: "Generate full project structures, edit specific files in context, and inspect code for vulnerabilities before deployment.",
-        note: "OTen Pro",
+        note: "Free for everyone",
       },
       {
         num: "03",
@@ -272,8 +272,8 @@ const COPY: Record<SiteLang, SiteCopy> = {
       ],
     },
     pricing: {
-      title: "Straightforward plans",
-      subtitle: "Start free with the complete core workspace. Upgrade when you are ready for OTEX Code.",
+      title: "Everything included, free",
+      subtitle: "OTen Standard, OTen Pro, and OTEX Code are completely free and active for every account.",
       standardTitle: "Standard",
       standardDesc: "Everything needed for daily multilingual chat, files, and diagrams.",
       standardActive: "Available now",
@@ -284,18 +284,18 @@ const COPY: Record<SiteLang, SiteCopy> = {
         "Personal Sessions activity tracking",
         "Light & Noir themes saved to your browser",
       ],
-      proTitle: "Pro",
-      proDesc: "Built for developers and teams who want full OTEX Code workflows.",
-      proSoon: "Coming soon",
+      proTitle: "OTen Pro + OTEX Code",
+      proDesc: "Full Deep OSINT, OTEX Code workspace, security audits, and long-term memory — free for all users.",
+      proSoon: "Free · Active",
       proFeatures: [
         "Full OTEX Code project workspace",
         "Targeted multi-file editing & generation",
         "Automated security & vulnerability audits",
-        "Priority workspace capacity",
-        "Dedicated desktop & web sync",
+        "Deep OSINT, Image Intelligence & Source Inspector",
+        "Private Long-Term Memory across conversations",
       ],
       ctaStandard: "Start with Standard",
-      ctaPro: "Create account for updates",
+      ctaPro: "Start Free with Pro & OTEX Code",
     },
     faqTitle: "Frequently asked questions",
     faqSubtitle: "Clear answers on accounts, privacy, OTEX Code, and how OTen AI runs.",
@@ -390,7 +390,7 @@ const COPY: Record<SiteLang, SiteCopy> = {
         num: "02",
         title: "OTEX Code وفحص الثغرات",
         detail: "أنشئ هياكل مشاريع كاملة، وعدّل الملفات المحددة بدقة، وافحص الكود بحثاً عن المشاكل الأمنية.",
-        note: "OTen Pro",
+        note: "مجاني للجميع",
       },
       {
         num: "03",
@@ -458,8 +458,8 @@ const COPY: Record<SiteLang, SiteCopy> = {
       ],
     },
     pricing: {
-      title: "خطط واضحة وبسيطة",
-      subtitle: "ابدأ مجاناً بمساحة العمل الأساسية، وقم بالترقية عندما تتوفر خطة Pro.",
+      title: "كل المزايا مجاناً للجميع",
+      subtitle: "خطة Standard و OTen Pro و OTEX Code متاحة مجاناً وبالكامل لكل المستخدمين.",
       standardTitle: "Standard",
       standardDesc: "كل ما تحتاجه للدردشة اليومية متعددة اللغات وتحليل الملفات والمخططات.",
       standardActive: "متاحة الآن",
@@ -470,18 +470,18 @@ const COPY: Record<SiteLang, SiteCopy> = {
         "تتبع نشاط Sessions الشخصي",
         "وضع Light و Noir محفوظ تلقائياً",
       ],
-      proTitle: "Pro",
-      proDesc: "للمطورين والفرق الذين يحتاجون إلى بيئة OTEX Code الكاملة.",
-      proSoon: "قريباً",
+      proTitle: "OTen Pro + OTEX Code",
+      proDesc: "بيئة OTEX Code الكاملة مع البحث المتقدم OSINT وفحص الثغرات والذاكرة مجاناً للجميع.",
+      proSoon: "مجاني · متاح الآن",
       proFeatures: [
         "مساحة مشاريع OTEX Code الكاملة",
         "توليد وتعديل عدة ملفات بسياق دقيق",
         "فحص أمني آلي للثغرات",
-        "أولوية في السعة والاستجابة",
-        "مزامنة الويب وسطح المكتب",
+        "تحليل الصور والبحث العميق OSINT",
+        "ذاكرة طويلة المدى ومزامنة الويب وسطح المكتب",
       ],
       ctaStandard: "ابدأ بالخطة المجانية",
-      ctaPro: "أنشئ حساباً لمتابعة الإطلاق",
+      ctaPro: "ابدأ مجاناً مع Pro و OTEX Code",
     },
     faqTitle: "الأسئلة الشائعة",
     faqSubtitle: "إجابات واضحة حول الحسابات، الخصوصية، وبيئة OTEX Code.",
@@ -576,7 +576,7 @@ const COPY: Record<SiteLang, SiteCopy> = {
         num: "02",
         title: "OTEX Code & Audits sécurité",
         detail: "Générez des projets, éditez vos fichiers ciblés et analysez les failles avant la mise en ligne.",
-        note: "OTen Pro",
+        note: "Gratuit pour tous",
       },
       {
         num: "03",
@@ -644,8 +644,8 @@ const COPY: Record<SiteLang, SiteCopy> = {
       ],
     },
     pricing: {
-      title: "Des offres transparentes",
-      subtitle: "Commencez gratuitement avec l'espace complet. Passez à Pro dès que vous en avez besoin.",
+      title: "Tout est inclus, gratuitement",
+      subtitle: "OTen Standard, OTen Pro et OTEX Code sont entièrement gratuits et actifs pour tous.",
       standardTitle: "Standard",
       standardDesc: "Tout l'essentiel pour le chat multilingue, les fichiers et les diagrammes.",
       standardActive: "Disponible",
@@ -656,18 +656,18 @@ const COPY: Record<SiteLang, SiteCopy> = {
         "Suivi personnel Sessions",
         "Thèmes Light & Noir mémorisés",
       ],
-      proTitle: "Pro",
-      proDesc: "Conçu pour les développeurs souhaitant la suite complète OTEX Code.",
-      proSoon: "Bientôt",
+      proTitle: "OTen Pro + OTEX Code",
+      proDesc: "Suite complète OTEX Code, OSINT approfondi, audits de sécurité et mémoire à long terme gratuits.",
+      proSoon: "Gratuit · Actif",
       proFeatures: [
         "Espace projet OTEX Code complet",
         "Édition et génération multi-fichiers",
         "Audits automatisés de vulnérabilités",
-        "Capacité prioritaire",
-        "Synchronisation web & bureau",
+        "OSINT avancé & analyse d'images",
+        "Mémoire à long terme & synchro bureau",
       ],
       ctaStandard: "Commencer avec Standard",
-      ctaPro: "Créer un compte",
+      ctaPro: "Commencer gratuitement avec Pro",
     },
     faqTitle: "Questions fréquentes",
     faqSubtitle: "Réponses claires sur les comptes, la confidentialité et OTEX Code.",
@@ -1205,27 +1205,29 @@ export function PublicWebsite({
                     </button>
                   </div>
 
-                  <div className={`rounded-xl border p-6 sm:p-8 flex flex-col gap-5 ${borderCol} ${mutedBg}`}>
+                  <div className={`rounded-xl border p-6 sm:p-8 flex flex-col gap-5 ${borderCol} ${surfaceBg}`}>
                     <div className="flex items-baseline justify-between gap-4">
                       <h3 className={`font-display text-xl font-bold ${textMain}`}>{copy.pricing.proTitle}</h3>
-                      <span className={`text-xs ${textFaint}`}>{copy.pricing.proSoon}</span>
+                      <span className={`text-xs font-medium ${textMain}`}>{copy.pricing.proSoon}</span>
                     </div>
-                    <div className={`text-3xl font-display font-bold ${textDim}`}>{copy.pricing.proSoon}</div>
+                    <div className={`text-3xl font-mono font-bold tabular-nums ${textMain}`}>
+                      {formatCurrency(0, pricing.currency)}
+                    </div>
                     <p className={`text-sm ${textDim}`}>{copy.pricing.proDesc}</p>
                     <ul className={`space-y-2.5 text-sm ${textDim}`}>
                       {copy.pricing.proFeatures.slice(0, 3).map((f) => (
                         <li key={f} className="flex items-center gap-2.5">
-                          <Check className="w-4 h-4 shrink-0 opacity-50" />
+                          <Check className="w-4 h-4 shrink-0" />
                           <span>{f}</span>
                         </li>
                       ))}
                     </ul>
                     <button
                       type="button"
-                      onClick={() => navigate("pricing")}
-                      className={`mt-auto h-10 px-4 rounded-lg text-sm font-medium cursor-pointer transition-colors ${secondaryBtn}`}
+                      onClick={openWorkspace}
+                      className={`mt-auto h-10 px-4 rounded-lg text-sm font-semibold cursor-pointer transition-colors ${primaryBtn}`}
                     >
-                      {copy.nav.pricing}
+                      {isAuthenticated ? copy.nav.openWorkspace : copy.pricing.ctaPro}
                     </button>
                   </div>
                 </div>
@@ -1341,19 +1343,21 @@ export function PublicWebsite({
                 </button>
               </div>
 
-              <div className={`rounded-xl border p-7 flex flex-col gap-6 ${borderCol} ${mutedBg}`}>
+              <div className={`rounded-xl border p-7 flex flex-col gap-6 ${borderCol} ${surfaceBg}`}>
                 <div className="space-y-1">
                   <div className="flex items-baseline justify-between gap-4">
                     <h2 className={`font-display text-2xl font-bold ${textMain}`}>{copy.pricing.proTitle}</h2>
-                    <span className={`text-xs ${textFaint}`}>{copy.pricing.proSoon}</span>
+                    <span className={`text-xs font-medium ${textMain}`}>{copy.pricing.proSoon}</span>
                   </div>
                   <p className={`text-sm ${textDim}`}>{copy.pricing.proDesc}</p>
                 </div>
-                <div className={`text-4xl font-display font-bold ${textDim}`}>{copy.pricing.proSoon}</div>
+                <div className={`text-4xl font-mono font-bold tabular-nums ${textMain}`}>
+                  {formatCurrency(0, pricing.currency)}
+                </div>
                 <ul className={`space-y-3 text-sm ${textDim}`}>
                   {copy.pricing.proFeatures.map((f) => (
                     <li key={f} className="flex items-center gap-2.5">
-                      <Check className="w-4 h-4 shrink-0 opacity-50" />
+                      <Check className="w-4 h-4 shrink-0" />
                       <span>{f}</span>
                     </li>
                   ))}
@@ -1361,7 +1365,7 @@ export function PublicWebsite({
                 <button
                   type="button"
                   onClick={openWorkspace}
-                  className={`mt-auto h-11 px-5 rounded-lg text-sm font-medium cursor-pointer ${secondaryBtn}`}
+                  className={`mt-auto h-11 px-5 rounded-lg text-sm font-semibold cursor-pointer ${primaryBtn}`}
                 >
                   {isAuthenticated ? copy.nav.openWorkspace : copy.pricing.ctaPro}
                 </button>

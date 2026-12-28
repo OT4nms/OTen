@@ -148,7 +148,7 @@ service cloud.firestore {
         isValidId(data.userId) &&
         data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 160 &&
         data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80 &&
-        data.product in ['pro', 'game_studio'] &&
+        data.product in ['pro', 'game_studio', 'otex_code'] &&
         data.billingCycle in ['monthly', 'yearly'] &&
         data.note is string && data.note.size() <= 300 &&
         data.status in ['pending', 'approved', 'rejected'] &&

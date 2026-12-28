@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { reportClientError } from "../api/client";
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -24,6 +25,13 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error("OTen ErrorBoundary:", error, info);
+    reportClientError({
+      severity: "critical",
+      component: "react_error_boundary",
+      message: error?.message || "Unhandled React UI exception",
+      stack: [error?.stack || "", info?.componentStack || ""].filter(Boolean).join("\n"),
+      route: typeof window !== "undefined" ? window.location.pathname : "",
+    });
   }
 
   render() {
@@ -36,7 +44,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="h-10 px-4 rounded-xl bg-white text-black text-xs font-semibold hover:bg-neutral-200"
+              className="h-10 px-4 rounded-xl bg-white text-black text-xs font-semibold hover:bg-neutral-200 cursor-pointer"
             >
               Reload OTen
             </button>

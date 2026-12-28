@@ -18,7 +18,8 @@
     "desktop:dist": "npm run build:desktop-web && npm run build:electron && electron-builder",
     "preview": "vite preview",
     "clean": "rm -rf dist dist-electron release server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",
@@ -60,7 +61,6 @@
     "nodemailer": "^10.6.4",
     "pdf-lib": "^1.17.1",
     "pptxgenjs": "^4.0.1",
-    "rea-agents": "^7.2.0",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "three": "^0.187.0",
