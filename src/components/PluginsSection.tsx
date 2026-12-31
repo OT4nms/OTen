@@ -132,6 +132,7 @@ export function SpotifyIcon({ className = "w-5 h-5" }: { className?: string }) {
 export function PluginsSection() {
   const [wsConnected, setWsConnected] = useState(false);
   const [wsEmail, setWsEmail] = useState<string | null>(null);
+  const [wsExpired, setWsExpired] = useState(false);
   const [wsBusy, setWsBusy] = useState(false);
 
   const [statusMap, setStatusMap] = useState<Record<PluginProvider3P, ProviderStatus> | null>(null);
@@ -179,8 +180,22 @@ export function PluginsSection() {
     Array<{ id: number; number: number; title: string; state: string; comments: number; html_url: string }>
   >([]);
   const [canvaDesigns, setCanvaDesigns] = useState<
-    Array<{ id: string; title: string; urls?: { view_url?: string } }>
+    Array<{ id: string; title: string; urls?: { view_url?: string; edit_url?: string } }>
   >([]);
+  const [canvaTemplates, setCanvaTemplates] = useState<
+    Array<{ id: string; title: string; view_url?: string; create_url?: string }>
+  >([]);
+  const [canvaTemplatesNote, setCanvaTemplatesNote] = useState<string | null>(null);
+  const [canvaFolders, setCanvaFolders] = useState<
+    Array<{ id: string; name: string; folder_url: string }>
+  >([]);
+  const [canvaFoldersNote, setCanvaFoldersNote] = useState<string | null>(null);
+  const [canvaNewFolderName, setCanvaNewFolderName] = useState("");
+  const [canvaCreatingFolder, setCanvaCreatingFolder] = useState(false);
+  const [canvaNewTitle, setCanvaNewTitle] = useState("");
+  const [canvaNewPreset, setCanvaNewPreset] = useState("instagram_post");
+  const [canvaCreating, setCanvaCreating] = useState(false);
+  const [canvaTab, setCanvaTab] = useState<"designs" | "folders" | "templates">("designs");
   const [spotifyTracks, setSpotifyTracks] = useState<
     Array<{ id: string; name: string; artist: string; album: string; played_at: string; url?: string }>
   >([]);
@@ -220,6 +235,7 @@ export function PluginsSection() {
     const unsub = subscribeWorkspaceAuth((st) => {
       setWsConnected(st.connected);
       setWsEmail(st.email);
+      setWsExpired(st.expired);
     });
     void loadStatus();
     return () => {
@@ -234,13 +250,14 @@ export function PluginsSection() {
       const backendOrigin = getExpectedBackendOrigin();
       if (backendOrigin) trustedOrigins.add(backendOrigin);
       if (!trustedOrigins.has(event.origin)) return;
-      if (!popupRef.current || event.source !== popupRef.current) return;
+      if (popupRef.current && event.source && event.source !== popupRef.current) return;
       if (event.data?.type === "PLUGIN_OAUTH_SUCCESS") {
         stopPolling();
         popupRef.current = null;
         setConnectingProvider(null);
         flash(`${String(event.data.provider || "Plugin").toUpperCase()} connected successfully.`, "ok");
         void loadStatus();
+        window.dispatchEvent(new CustomEvent("oten:plugins-changed", { detail: { provider: event.data.provider } }));
       } else if (event.data?.type === "PLUGIN_OAUTH_ERROR") {
         stopPolling();
         popupRef.current = null;
@@ -257,6 +274,7 @@ export function PluginsSection() {
     setNotice(null);
     try {
       const result = await connectGoogleWorkspace();
+      window.dispatchEvent(new CustomEvent("oten:plugins-changed", { detail: { provider: "gmail" } }));
       flash(`Connected Gmail & Google Drive${result.email ? ` (${result.email})` : ""}.`, "ok");
     } catch (err) {
       flash(
@@ -283,12 +301,19 @@ export function PluginsSection() {
       }
       popupRef.current = popup;
       stopPolling();
-      pollTimerRef.current = window.setInterval(async () => {
+      pollTimerRef.current = window.setInterval(() => {
         if (!popup.closed) return;
         stopPolling();
         popupRef.current = null;
         setConnectingProvider(null);
-        void loadStatus();
+        void loadStatus().then(() => {
+          window.dispatchEvent(new CustomEvent("oten:plugins-changed", { detail: { provider } }));
+        });
+        window.setTimeout(() => {
+          void loadStatus().then(() => {
+            window.dispatchEvent(new CustomEvent("oten:plugins-changed", { detail: { provider } }));
+          });
+        }, 1200);
       }, 500);
     } catch (err) {
       setConnectingProvider(null);
@@ -303,6 +328,7 @@ export function PluginsSection() {
       if (activeDrawer === provider) setActiveDrawer(null);
       flash(`Disconnected ${provider}.`, "ok");
       await loadStatus();
+      window.dispatchEvent(new CustomEvent("oten:plugins-changed", { detail: { provider } }));
     } catch (err) {
       flash(err instanceof Error ? err.message : "Failed to disconnect.", "err");
     } finally {
@@ -373,8 +399,40 @@ export function PluginsSection() {
         const res = await api.plugins.listGithubRepos();
         setGithubRepos(res.repos || []);
       } else if (provider === "canva") {
-        const res = await api.plugins.listCanvaDesigns();
-        setCanvaDesigns(res.designs || []);
+        setCanvaTab("designs");
+        setCanvaTemplatesNote(null);
+        setCanvaFoldersNote(null);
+        const [desRes, fldRes, tplRes] = await Promise.allSettled([
+          api.plugins.listCanvaDesigns(),
+          api.plugins.listCanvaFolders("root"),
+          api.plugins.listCanvaBrandTemplates(),
+        ]);
+        if (desRes.status === "fulfilled") {
+          setCanvaDesigns(desRes.value.designs || []);
+        } else {
+          flash(desRes.reason instanceof Error ? desRes.reason.message : "Could not load Canva designs.", "err");
+        }
+        if (fldRes.status === "fulfilled") {
+          setCanvaFolders(fldRes.value.folders || []);
+        } else {
+          setCanvaFolders([]);
+          setCanvaFoldersNote(
+            fldRes.reason instanceof Error
+              ? fldRes.reason.message
+              : "Enable folder:read & folder:write in Canva Developer Portal and click Update Access."
+          );
+        }
+        if (tplRes.status === "fulfilled") {
+          setCanvaTemplates(tplRes.value.templates || []);
+          setCanvaTemplatesNote(tplRes.value.note || null);
+        } else {
+          setCanvaTemplates([]);
+          setCanvaTemplatesNote(
+            tplRes.reason instanceof Error
+              ? tplRes.reason.message
+              : "Brand Templates require Canva Pro/Enterprise and updated access."
+          );
+        }
       } else if (provider === "spotify") {
         const res = await api.plugins.getSpotifyRecent();
         setSpotifyTracks(res.tracks || []);
@@ -437,7 +495,7 @@ export function PluginsSection() {
     {
       id: "canva",
       name: "Canva",
-      desc: "View and link your Canva designs directly.",
+      desc: "Create editable designs, browse designs, and use Brand Templates.",
       envPrefix: "CANVA",
       icon: CanvaIcon,
     },
@@ -506,7 +564,11 @@ export function PluginsSection() {
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-[var(--j-text)]">Gmail</div>
                 <div className="text-[11px] text-[var(--j-text-dim)] truncate">
-                  {wsConnected ? wsEmail || "Connected" : "Send emails with confirmation"}
+                  {wsConnected
+                    ? `${wsEmail || "Connected"} · Saved`
+                    : wsExpired
+                      ? `Session expired (${wsEmail || "Google"}) · Reconnect`
+                      : "Send emails with confirmation"}
                 </div>
               </div>
             </div>
@@ -532,7 +594,7 @@ export function PluginsSection() {
                   <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
                   <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
                 </svg>
-                <span>{wsBusy ? "Connecting..." : "Sign in with Google"}</span>
+                <span>{wsBusy ? "Connecting..." : wsExpired ? "Reconnect Google" : "Sign in with Google"}</span>
               </button>
             ) : (
               <>
@@ -985,34 +1047,235 @@ export function PluginsSection() {
       )}
 
       {activeDrawer === "canva" && statusMap?.canva?.connected && (
-        <div className="rounded-xl border border-[var(--j-border-strong)] bg-[var(--j-surface)] p-4 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-semibold text-[var(--j-text)]">Canva designs</h3>
-            <button type="button" onClick={() => setActiveDrawer(null)} className="text-[var(--j-text-faint)] cursor-pointer">
-              <X className="w-4 h-4" />
+        <div className="rounded-xl border border-[var(--j-border-strong)] bg-[var(--j-surface)] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold text-[var(--j-text)]">Canva Studio &amp; Templates</h3>
+            <div className="flex items-center gap-2">
+              {Boolean(statusMap.canva.scope) &&
+                (!String(statusMap.canva.scope || "").includes("design:content:write") ||
+                  !String(statusMap.canva.scope || "").includes("folder:write")) && (
+                  <button
+                    type="button"
+                    onClick={() => void handleConnect3P("canva")}
+                    className="h-7 px-2.5 rounded-md border border-[var(--j-border-strong)] bg-[var(--j-bg-sub)] text-[11px] font-medium text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] cursor-pointer"
+                  >
+                    Update Access
+                  </button>
+                )}
+              <button type="button" onClick={() => setActiveDrawer(null)} className="text-[var(--j-text-faint)] cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setCanvaCreating(true);
+              try {
+                const res = await api.plugins.createCanvaDesign({
+                  title: canvaNewTitle.trim() || "OTen Design",
+                  preset: canvaNewPreset,
+                });
+                const created = res.design;
+                setCanvaDesigns((prev) => [
+                  { id: created.id, title: created.title, urls: { edit_url: created.edit_url, view_url: created.view_url } },
+                  ...prev,
+                ]);
+                setCanvaNewTitle("");
+                flash(`Created Canva design "${created.title}".`, "ok");
+              } catch (err) {
+                flash(err instanceof Error ? err.message : "Could not create Canva design.", "err");
+              } finally {
+                setCanvaCreating(false);
+              }
+            }}
+            className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--j-border)] bg-[var(--j-bg-sub)] p-2.5"
+          >
+            <input
+              type="text"
+              value={canvaNewTitle}
+              onChange={(e) => setCanvaNewTitle(e.target.value)}
+              placeholder="New design title (e.g. Summer Launch Poster)"
+              className="flex-1 min-w-[160px] h-8 px-2.5 rounded-md border border-[var(--j-border)] bg-[var(--j-surface)] text-xs text-[var(--j-text)] outline-none focus:border-[var(--j-border-strong)]"
+            />
+            <select
+              value={canvaNewPreset}
+              onChange={(e) => setCanvaNewPreset(e.target.value)}
+              className="h-8 px-2 rounded-md border border-[var(--j-border)] bg-[var(--j-surface)] text-xs text-[var(--j-text)] outline-none"
+            >
+              <option value="instagram_post">Instagram Post</option>
+              <option value="instagram_story">Story / Reel</option>
+              <option value="youtube_thumbnail">YouTube Thumbnail</option>
+              <option value="poster">Poster / Flyer</option>
+              <option value="presentation">Presentation</option>
+              <option value="doc">Document</option>
+              <option value="whiteboard">Whiteboard</option>
+              <option value="banner">Banner</option>
+              <option value="logo">Logo</option>
+            </select>
+            <button
+              type="submit"
+              disabled={canvaCreating}
+              className="h-8 px-3 rounded-md bg-[var(--j-accent)] text-[var(--j-accent-fg)] text-xs font-semibold cursor-pointer disabled:opacity-60"
+            >
+              {canvaCreating ? "Creating..." : "Create Design"}
+            </button>
+          </form>
+
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const name = canvaNewFolderName.trim();
+              if (!name) return;
+              setCanvaCreatingFolder(true);
+              try {
+                const res = await api.plugins.createCanvaFolder(name, "root");
+                setCanvaFolders((prev) => [res.folder, ...prev]);
+                setCanvaNewFolderName("");
+                setCanvaFoldersNote(null);
+                setCanvaTab("folders");
+                flash(`Created Canva folder "${res.folder.name}".`, "ok");
+              } catch (err) {
+                flash(err instanceof Error ? err.message : "Could not create Canva folder.", "err");
+              } finally {
+                setCanvaCreatingFolder(false);
+              }
+            }}
+            className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--j-border)] bg-[var(--j-bg-sub)] p-2.5"
+          >
+            <input
+              type="text"
+              value={canvaNewFolderName}
+              onChange={(e) => setCanvaNewFolderName(e.target.value)}
+              placeholder="New folder name (e.g. Client Assets)"
+              className="flex-1 min-w-[160px] h-8 px-2.5 rounded-md border border-[var(--j-border)] bg-[var(--j-surface)] text-xs text-[var(--j-text)] outline-none focus:border-[var(--j-border-strong)]"
+            />
+            <button
+              type="submit"
+              disabled={canvaCreatingFolder || !canvaNewFolderName.trim()}
+              className="h-8 px-3 rounded-md border border-[var(--j-border-strong)] bg-[var(--j-surface)] text-[var(--j-text)] text-xs font-semibold cursor-pointer hover:bg-[var(--j-surface-hover)] disabled:opacity-60"
+            >
+              {canvaCreatingFolder ? "Creating..." : "Create Folder"}
+            </button>
+          </form>
+
+          <div className="flex items-center gap-2 border-b border-[var(--j-border)] pb-2">
+            <button
+              type="button"
+              onClick={() => setCanvaTab("designs")}
+              className={`h-7 px-2.5 rounded-md text-[11px] font-medium cursor-pointer ${
+                canvaTab === "designs"
+                  ? "bg-[var(--j-accent)] text-[var(--j-accent-fg)]"
+                  : "text-[var(--j-text-dim)] hover:bg-[var(--j-surface-hover)]"
+              }`}
+            >
+              Designs ({canvaDesigns.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setCanvaTab("folders")}
+              className={`h-7 px-2.5 rounded-md text-[11px] font-medium cursor-pointer ${
+                canvaTab === "folders"
+                  ? "bg-[var(--j-accent)] text-[var(--j-accent-fg)]"
+                  : "text-[var(--j-text-dim)] hover:bg-[var(--j-surface-hover)]"
+              }`}
+            >
+              Folders ({canvaFolders.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setCanvaTab("templates")}
+              className={`h-7 px-2.5 rounded-md text-[11px] font-medium cursor-pointer ${
+                canvaTab === "templates"
+                  ? "bg-[var(--j-accent)] text-[var(--j-accent-fg)]"
+                  : "text-[var(--j-text-dim)] hover:bg-[var(--j-surface-hover)]"
+              }`}
+            >
+              Brand Templates ({canvaTemplates.length})
             </button>
           </div>
+
           {drawerBusy ? (
-            <p className="text-xs text-[var(--j-text-dim)]">Loading designs...</p>
-          ) : canvaDesigns.length === 0 ? (
-            <p className="text-xs text-[var(--j-text-dim)]">No designs found.</p>
+            <p className="text-xs text-[var(--j-text-dim)]">Loading Canva data...</p>
+          ) : canvaTab === "designs" ? (
+            canvaDesigns.length === 0 ? (
+              <p className="text-xs text-[var(--j-text-dim)]">No designs found yet. Create one above or ask OTen Pro.</p>
+            ) : (
+              <div className="divide-y divide-[var(--j-border)] max-h-60 overflow-y-auto">
+                {canvaDesigns.map((d) => {
+                  const link = d.urls?.edit_url || d.urls?.view_url;
+                  return (
+                    <div key={d.id} className="py-2 flex items-center justify-between gap-3 text-xs">
+                      <span className="truncate text-[var(--j-text)]">{d.title}</span>
+                      {isSafeExternalUrl(link) && (
+                        <a
+                          href={link}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[11px] text-[var(--j-text-dim)] hover:text-[var(--j-text)] shrink-0"
+                        >
+                          <span>{d.urls?.edit_url ? "Edit" : "Open"}</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )
+          ) : canvaTab === "folders" ? (
+            canvaFolders.length === 0 ? (
+              <p className="text-xs text-[var(--j-text-dim)]">
+                {canvaFoldersNote ||
+                  "No root folders found yet. Create one above or ask OTen Pro (requires folder:read & folder:write scopes)."}
+              </p>
+            ) : (
+              <div className="divide-y divide-[var(--j-border)] max-h-60 overflow-y-auto">
+                {canvaFolders.map((f) => (
+                  <div key={f.id} className="py-2 flex items-center justify-between gap-3 text-xs">
+                    <span className="truncate text-[var(--j-text)]">{f.name}</span>
+                    {isSafeExternalUrl(f.folder_url) && (
+                      <a
+                        href={f.folder_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] text-[var(--j-text-dim)] hover:text-[var(--j-text)] shrink-0"
+                      >
+                        <span>Open in Canva</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )
+          ) : canvaTemplates.length === 0 ? (
+            <p className="text-xs text-[var(--j-text-dim)]">
+              {canvaTemplatesNote ||
+                "No Brand Templates found. Brand Templates require Canva Pro/Enterprise — you can still create editable designs above."}
+            </p>
           ) : (
             <div className="divide-y divide-[var(--j-border)] max-h-60 overflow-y-auto">
-              {canvaDesigns.map((d) => (
-                <div key={d.id} className="py-2 flex items-center justify-between gap-3 text-xs">
-                  <span className="truncate text-[var(--j-text)]">{d.title}</span>
-                  {isSafeExternalUrl(d.urls?.view_url) && (
-                    <a
-                      href={d.urls?.view_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-[var(--j-text-dim)] hover:text-[var(--j-text)] shrink-0"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </a>
-                  )}
-                </div>
-              ))}
+              {canvaTemplates.map((t) => {
+                const link = t.create_url || t.view_url;
+                return (
+                  <div key={t.id} className="py-2 flex items-center justify-between gap-3 text-xs">
+                    <span className="truncate text-[var(--j-text)]">{t.title}</span>
+                    {isSafeExternalUrl(link) && (
+                      <a
+                        href={link}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] text-[var(--j-text-dim)] hover:text-[var(--j-text)] shrink-0"
+                      >
+                        <span>Use Template</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

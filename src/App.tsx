@@ -12,6 +12,7 @@ import {
   PanelLeftOpen,
   Plug,
   Settings,
+  ShieldCheck,
   Snowflake,
   Sun,
   TerminalSquare,
@@ -19,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { api, setApiBaseUrl, setAuthToken, setUnauthorizedHandler } from "./api/client";
+import { clearWorkspaceToken } from "./utils/workspaceAuth";
 import { AdminTerminalModal, type AdminDashboardView } from "./components/AdminTerminalModal";
 import { AuthScreen } from "./components/AuthScreen";
 import { ChatPanel } from "./components/ChatPanel";
@@ -26,6 +28,7 @@ import { CookieConsentBanner } from "./components/CookieConsentBanner";
 import { LegalModal } from "./components/LegalModal";
 import { OfflineIndicator } from "./components/OfflineIndicator";
 import { OtexCodePanel } from "./components/OtexCodePanel";
+import { PrivateVaultPanel } from "./features/vault/PrivateVaultPanel";
 import { PluginsSection } from "./components/PluginsSection";
 import { PricingPanel } from "./components/PricingPanel";
 import { ProfileSection } from "./components/ProfileSection";
@@ -82,6 +85,7 @@ import {
 const NAV_ICONS: Array<{ id: NavTab; icon: typeof MessageSquare }> = [
   { id: "chat", icon: MessageSquare },
   { id: "otex", icon: TerminalSquare },
+  { id: "vault", icon: ShieldCheck },
   { id: "plans", icon: Crown },
   { id: "plugins", icon: Plug },
   { id: "profile", icon: UserIcon },
@@ -242,11 +246,7 @@ export default function App() {
   const [adminInitialView, setAdminInitialView] = useState<AdminDashboardView>("overview");
   const [adminRefreshKey, setAdminRefreshKey] = useState(0);
 
-  const isOwnerAdmin = Boolean(
-    currentUser &&
-      currentUser.role === "admin" &&
-      String(currentUser.email || "").trim().toLowerCase() === "popstare22@gmail.com"
-  );
+  const isOwnerAdmin = Boolean(currentUser && currentUser.role === "admin");
 
   const openAdminConsole = useCallback((view: AdminDashboardView = "overview") => {
     setAdminInitialView(view);
@@ -777,6 +777,7 @@ export default function App() {
     if (window.otenDesktop) {
       void window.otenDesktop.clearAuthToken().catch(() => {});
     }
+    clearWorkspaceToken(true);
     await signOut(auth).catch(() => {});
     await api.logout().catch(() => {});
     setFirebaseUid(null);
@@ -1211,14 +1212,20 @@ export default function App() {
               onConversationDeleted={handleCloudConversationDeleted}
               onAllConversationsCleared={handleAllConversationsCleared}
               onQuotaUpdated={handleQuotaUpdated}
+              onOpenPlugins={() => handleSelectTab("plugins")}
             />
           )}
 
           {activeTab === "otex" && (
             <OtexCodePanel
               onOpenPlans={() => handleSelectTab("plans")}
+              onOpenPlugins={() => handleSelectTab("plugins")}
               onRefreshSession={refreshSessionQuota}
             />
+          )}
+
+          {activeTab === "vault" && (
+            <PrivateVaultPanel currentUser={currentUser} />
           )}
 
           {activeTab === "plans" && (

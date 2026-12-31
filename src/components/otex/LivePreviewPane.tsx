@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Download, Maximize2, Minimize2, Monitor, RefreshCw, Smartphone, Tablet, Terminal, Trash2 } from "lucide-react";
 import type { OtexProjectFile } from "../../types";
 
@@ -113,6 +113,7 @@ export function LivePreviewPane({
   const [showConsole, setShowConsole] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [logs, setLogs] = useState<ConsoleEntry[]>([]);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
   const htmlFile = useMemo(
     () =>
@@ -129,12 +130,14 @@ export function LivePreviewPane({
 
   useEffect(() => {
     const onMsg = (e: MessageEvent) => {
+      if (e.origin !== "null" && e.origin !== window.location.origin) return;
+      if (!iframeRef.current?.contentWindow || e.source !== iframeRef.current.contentWindow) return;
       const data = e.data as { source?: string; level?: "log" | "warn" | "error"; text?: string } | null;
       if (!data || data.source !== "oten-preview") return;
       setLogs((prev) => [
         ...prev.slice(-80),
         {
-          level: data.level || "log",
+          level: data.level === "error" || data.level === "warn" ? data.level : "log",
           text: String(data.text || "").slice(0, 600),
           ts: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
         },
@@ -283,6 +286,7 @@ export function LivePreviewPane({
 
       <div className="flex-1 min-h-0 overflow-auto bg-neutral-200/60 dark:bg-neutral-950/70 flex justify-center p-2">
         <iframe
+          ref={iframeRef}
           key={`${htmlFile.path}-${reloadKey}-${htmlFile.updated_at}`}
           title="OTen Code Live Preview"
           sandbox="allow-scripts allow-forms allow-modals"

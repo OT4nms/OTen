@@ -30,6 +30,7 @@ import {
   FolderOpen,
   FolderPlus,
   GitCompare,
+  Github,
   History,
   Image as ImageIcon,
   LayoutTemplate,
@@ -104,9 +105,12 @@ import {
   scanBrowserDirectoryInput,
   type PendingFolderImport,
 } from "../utils/otexFolderImport";
+import { InlinePluginActionCard } from "./InlinePluginActionCard";
+import { getWorkspaceAccessToken } from "../utils/workspaceAuth";
 
 interface OtexCodePanelProps {
   onOpenPlans: () => void;
+  onOpenPlugins?: () => void;
   onRefreshSession?: () => Promise<void>;
 }
 
@@ -399,7 +403,7 @@ function useIsLightTheme(): boolean {
   return isLight;
 }
 
-export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelProps) {
+export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: OtexCodePanelProps) {
   const isLightTheme = useIsLightTheme();
   const initialUi = useMemo(() => loadUiState(), []);
 
@@ -461,6 +465,18 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
   const [folderImportError, setFolderImportError] = useState<string | null>(null);
   const [showExportModal, setShowExportModal] = useState(false);
   const [exportReadyProject, setExportReadyProject] = useState<{ id: number; name: string } | null>(null);
+  const [showPublishGithubModal, setShowPublishGithubModal] = useState(false);
+  const [ghRepoName, setGhRepoName] = useState("");
+  const [ghRepoDesc, setGhRepoDesc] = useState("");
+  const [ghRepoPrivate, setGhRepoPrivate] = useState(false);
+  const [ghPublishing, setGhPublishing] = useState(false);
+  const [ghNeedsConnect, setGhNeedsConnect] = useState(false);
+  const [ghPublishError, setGhPublishError] = useState<string | null>(null);
+  const [ghPublishResult, setGhPublishResult] = useState<{
+    repo: { full_name: string; html_url: string };
+    pushed_count: number;
+    skipped_count: number;
+  } | null>(null);
 
   const sidebarProjMenuRef = useRef<HTMLDivElement | null>(null);
   const composerProjMenuRef = useRef<HTMLDivElement | null>(null);
@@ -1565,7 +1581,7 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
           design_options: designOptions,
         },
         createStreamHandlers(reqToken, activeProjectId),
-        { signal: abortController.signal }
+        { signal: abortController.signal, googleAccessToken: getWorkspaceAccessToken() }
       );
 
       if (activeReqTokenRef.current !== reqToken) return;
@@ -2255,15 +2271,39 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
         {/* Quiet Right Utilities (Export Project + Skills + Terminal + Overflow Menu preserving all tools) */}
         <div className="flex items-center gap-1 shrink-0">
           {activeProject && (
-            <button
-              type="button"
-              onClick={() => setShowExportModal(true)}
-              title="Export entire project as a standalone ZIP"
-              className="h-7 px-2.5 rounded-md border border-[var(--j-border)] bg-[var(--j-bg-sub)] hover:bg-[var(--j-surface-hover)] text-xs font-medium text-[var(--j-text)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Export Project</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const slug = activeProject.name
+                    .toLowerCase()
+                    .replace(/[^a-z0-9._-]+/g, "-")
+                    .replace(/^-+|-+$/g, "")
+                    .slice(0, 50) || "oten-project";
+                  setGhRepoName(slug);
+                  setGhRepoDesc(activeProject.description || "");
+                  setGhRepoPrivate(false);
+                  setGhPublishError(null);
+                  setGhNeedsConnect(false);
+                  setGhPublishResult(null);
+                  setShowPublishGithubModal(true);
+                }}
+                title="Publish project to GitHub with Built with OTen badge"
+                className="h-7 px-2.5 rounded-md border border-[var(--j-border)] bg-[var(--j-bg-sub)] hover:bg-[var(--j-surface-hover)] text-xs font-medium text-[var(--j-text)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <Github className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">Publish</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowExportModal(true)}
+                title="Export entire project as a standalone ZIP"
+                className="h-7 px-2.5 rounded-md border border-[var(--j-border)] bg-[var(--j-bg-sub)] hover:bg-[var(--j-surface-hover)] text-xs font-medium text-[var(--j-text)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Export Project</span>
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -3054,6 +3094,20 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
                                       </div>
                                     );
                                   })}
+                                </div>
+                              )}
+
+                              {/* Inline Plugin Action Cards (Canva, Gmail, Drive, GitHub, Spotify) */}
+                              {!isStreamingThis && Array.isArray(meta.plugin_actions) && meta.plugin_actions.length > 0 && (
+                                <div className="space-y-1.5">
+                                  {meta.plugin_actions.map((card, idx) => (
+                                    <InlinePluginActionCard
+                                      key={`${msg.id}-plug-${idx}-${card.provider}-${card.kind}`}
+                                      card={card}
+                                      onOpenPlugins={onOpenPlugins}
+                                      onRetryPrompt={(prompt) => void handleSend(prompt)}
+                                    />
+                                  ))}
                                 </div>
                               )}
 
@@ -3983,6 +4037,181 @@ export function OtexCodePanel({ onOpenPlans, onRefreshSession }: OtexCodePanelPr
           onClose={() => setShowExportModal(false)}
           onNotify={showToast}
         />
+      )}
+
+      {showPublishGithubModal && activeProject && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onClick={() => {
+            if (!ghPublishing) setShowPublishGithubModal(false);
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-[var(--j-border-strong)] bg-[var(--j-surface)] p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg border border-[var(--j-border)] bg-[var(--j-bg-sub)] flex items-center justify-center">
+                  <Github className="w-4 h-4 text-[var(--j-text)]" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-semibold text-[var(--j-text)]">Publish to GitHub</h3>
+                  <p className="text-[11px] text-[var(--j-text-dim)]">{activeProject.name}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPublishGithubModal(false)}
+                disabled={ghPublishing}
+                className="text-[var(--j-text-faint)] hover:text-[var(--j-text)] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {ghPublishResult ? (
+              <div className="space-y-3">
+                <div className="rounded-xl border border-[var(--j-border)] bg-[var(--j-bg-sub)] p-3.5 text-xs space-y-1.5">
+                  <p className="font-semibold text-[var(--j-text)]">
+                    Published {ghPublishResult.repo.full_name}
+                  </p>
+                  <p className="text-[var(--j-text-dim)]">
+                    Pushed {ghPublishResult.pushed_count} file(s) with the Built with OTen badge in README.md
+                    {ghPublishResult.skipped_count > 0
+                      ? ` (${ghPublishResult.skipped_count} secret/unsafe file(s) skipped).`
+                      : "."}
+                  </p>
+                </div>
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowPublishGithubModal(false)}
+                    className="h-8 px-3 rounded-lg border border-[var(--j-border)] text-xs text-[var(--j-text-dim)] hover:text-[var(--j-text)] cursor-pointer"
+                  >
+                    Close
+                  </button>
+                  <a
+                    href={ghPublishResult.repo.html_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="h-8 px-3.5 rounded-lg bg-[var(--j-accent)] text-[var(--j-accent-fg)] text-xs font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <span>Open on GitHub</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+              </div>
+            ) : (
+              <form
+                className="space-y-3"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setGhPublishing(true);
+                  setGhPublishError(null);
+                  setGhNeedsConnect(false);
+                  try {
+                    const res = await api.otex.publishProjectToGithub(activeProject.id, {
+                      repo_name: ghRepoName.trim(),
+                      description: ghRepoDesc.trim(),
+                      private: ghRepoPrivate,
+                    });
+                    setGhPublishResult(res);
+                    showToast(`Published ${res.repo.full_name} to GitHub`);
+                  } catch (err) {
+                    const msg = err instanceof Error ? err.message : "Could not publish to GitHub.";
+                    if (/not connected|expired|reconnect/i.test(msg)) {
+                      setGhNeedsConnect(true);
+                    }
+                    setGhPublishError(msg);
+                  } finally {
+                    setGhPublishing(false);
+                  }
+                }}
+              >
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-[var(--j-text-dim)]">Repository name</label>
+                  <input
+                    type="text"
+                    required
+                    value={ghRepoName}
+                    onChange={(e) => setGhRepoName(e.target.value)}
+                    placeholder="my-oten-app"
+                    className="w-full h-9 px-3 rounded-lg border border-[var(--j-border)] bg-[var(--j-bg-sub)] text-xs text-[var(--j-text)] outline-none focus:border-[var(--j-border-strong)]"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-[var(--j-text-dim)]">Description (optional)</label>
+                  <input
+                    type="text"
+                    value={ghRepoDesc}
+                    onChange={(e) => setGhRepoDesc(e.target.value)}
+                    placeholder="Short project summary"
+                    className="w-full h-9 px-3 rounded-lg border border-[var(--j-border)] bg-[var(--j-bg-sub)] text-xs text-[var(--j-text)] outline-none focus:border-[var(--j-border-strong)]"
+                  />
+                </div>
+                <label className="flex items-center gap-2 text-xs text-[var(--j-text-dim)] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={ghRepoPrivate}
+                    onChange={(e) => setGhRepoPrivate(e.target.checked)}
+                    className="rounded border-[var(--j-border-strong)]"
+                  />
+                  <span>Create as private repository</span>
+                </label>
+                <p className="text-[11px] text-[var(--j-text-faint)] leading-relaxed">
+                  Automatically adds the <strong>Built with OTen</strong> badge to README.md and skips sensitive files like .env.
+                </p>
+
+                {ghNeedsConnect ? (
+                  <InlinePluginActionCard
+                    card={{
+                      provider: "github",
+                      kind: "connect",
+                      title: "Connect GitHub to publish",
+                      description: "Connect your GitHub account once, then click Publish to GitHub.",
+                      action_label: "Connect GitHub",
+                    }}
+                    onOpenPlugins={() => {
+                      setShowPublishGithubModal(false);
+                      onOpenPlugins?.();
+                    }}
+                  />
+                ) : ghPublishError ? (
+                  <p className="text-xs text-red-400">{ghPublishError}</p>
+                ) : null}
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowPublishGithubModal(false)}
+                    disabled={ghPublishing}
+                    className="h-8 px-3 rounded-lg border border-[var(--j-border)] text-xs text-[var(--j-text-dim)] hover:text-[var(--j-text)] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={ghPublishing || !ghRepoName.trim()}
+                    className="h-8 px-3.5 rounded-lg bg-[var(--j-accent)] text-[var(--j-accent-fg)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    {ghPublishing ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Publishing...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Github className="w-3.5 h-3.5" />
+                        <span>Publish to GitHub</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
       )}
     </div>
   );

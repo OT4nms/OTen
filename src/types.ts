@@ -1,4 +1,4 @@
-export type NavTab = "chat" | "otex" | "plans" | "plugins" | "profile" | "settings";
+export type NavTab = "chat" | "otex" | "vault" | "plans" | "plugins" | "profile" | "settings";
 
 export type LanguageMode = "auto" | "arabic" | "english" | "spanish" | "russian";
 
@@ -19,6 +19,20 @@ export interface Conversation {
   title: string;
   created_at: string;
   updated_at: string;
+}
+
+export type PluginProvider = "canva" | "gmail" | "drive" | "github" | "spotify";
+
+export interface PluginActionCard {
+  provider: PluginProvider;
+  kind: "connect" | "reconnect" | "unconfigured" | "result";
+  title: string;
+  description: string;
+  action_label?: string;
+  url?: string;
+  retry_prompt?: string;
+  missing_scope?: boolean;
+  meta?: Record<string, unknown>;
 }
 
 export interface ToolCallRecord {
@@ -684,6 +698,7 @@ export interface OtexChatMessageMeta {
   updated_files?: OtexFilePatch[];
   audit?: OtexAuditReport;
   workspace_action?: OtexWorkspaceAction;
+  plugin_actions?: PluginActionCard[];
   error?: boolean;
 }
 

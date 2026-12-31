@@ -114,8 +114,8 @@ function statusTextTone(status: HealthComponentStatus | "active" | "configured" 
   return "text-[var(--j-text-dim)]";
 }
 
-function isOwnerEmail(email: string | null | undefined): boolean {
-  return String(email || "").trim().toLowerCase() === "popstare22@gmail.com";
+function isOwnerRole(role: string | null | undefined): boolean {
+  return String(role || "").trim().toLowerCase() === "admin";
 }
 
 const NAV_ITEMS: Array<{ id: AdminDashboardView; label: string; icon: typeof LayoutDashboard }> = [
@@ -477,7 +477,7 @@ export function AdminTerminalModal({
 
   const openMyHistory = useCallback(async () => {
     const list = usersList.length > 0 ? usersList : await loadUsers(true);
-    const target = list.find((u) => isOwnerEmail(u.email)) ?? list[0];
+    const target = list.find((u) => isOwnerRole(u.role)) ?? list[0];
     if (target) {
       await openUserHistory(target.id);
     } else {
@@ -1789,7 +1789,7 @@ export function AdminTerminalModal({
                     ) : (
                       filteredUsers.map((u) => {
                         const isBanned = Number(u.is_banned) === 1;
-                        const isOwnerRow = isOwnerEmail(u.email);
+                        const isOwnerRow = isOwnerRole(u.role);
                         const showBanInput = banTargetId === u.id;
                         return (
                           <div key={u.id} className={`p-4 space-y-3 ${isBanned ? "bg-red-950/15" : ""}`}>

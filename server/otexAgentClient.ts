@@ -380,8 +380,20 @@ export function classifyOtexAiError(
   }
 
   if (
+    err instanceof SyntaxError ||
     lower.includes("unexpected token") ||
-    lower.includes("json") && (lower.includes("parse") || lower.includes("unterminated") || lower.includes("invalid json"))
+    lower.includes("unexpected end of json") ||
+    lower.includes("bad control character") ||
+    lower.includes("unterminated string") ||
+    lower.includes("invalid escape") ||
+    (lower.includes("json") &&
+      (lower.includes("parse") ||
+        lower.includes("unterminated") ||
+        lower.includes("invalid") ||
+        lower.includes("expected") ||
+        lower.includes("unexpected") ||
+        lower.includes("position") ||
+        lower.includes("control character")))
   ) {
     return {
       kind: "invalid_json",
@@ -516,19 +528,79 @@ export function stripMarkdownCodeFence(raw: string): string {
   return fenced ? fenced[1].trim() : trimmed;
 }
 
+function escapeRawControlCharsInJsonStrings(input: string): string {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (inString) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+        continue;
+      }
+      if (ch === "\\") {
+        out += ch;
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        out += ch;
+        inString = false;
+        continue;
+      }
+      if (ch === "\n") {
+        out += "\\n";
+        continue;
+      }
+      if (ch === "\r") {
+        out += "\\r";
+        continue;
+      }
+      if (ch === "\t") {
+        out += "\\t";
+        continue;
+      }
+      const code = ch.charCodeAt(0);
+      if (code < 0x20) {
+        out += `\\u${code.toString(16).padStart(4, "0")}`;
+        continue;
+      }
+      out += ch;
+    } else {
+      if (ch === '"') inString = true;
+      out += ch;
+    }
+  }
+  return out;
+}
+
 export function extractJsonFromText(raw: string): string {
   const stripped = stripMarkdownCodeFence(raw);
   if (!stripped) throw new Error("Empty response from OTEX Code engine.");
   let candidate = stripped;
   if (!candidate.startsWith("{") && !candidate.startsWith("[")) {
+    const embeddedFence = candidate.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+    if (embeddedFence?.[1]) {
+      candidate = embeddedFence[1].trim();
+    }
+  }
+  if (!candidate.startsWith("{") && !candidate.startsWith("[")) {
     const firstBrace = candidate.indexOf("{");
     const lastBrace = candidate.lastIndexOf("}");
     if (firstBrace >= 0 && lastBrace > firstBrace) {
       candidate = candidate.slice(firstBrace, lastBrace + 1).trim();
+    } else {
+      const firstBracket = candidate.indexOf("[");
+      const lastBracket = candidate.lastIndexOf("]");
+      if (firstBracket >= 0 && lastBracket > firstBracket) {
+        candidate = candidate.slice(firstBracket, lastBracket + 1).trim();
+      }
     }
   }
-  // Remove harmless trailing commas before } or ] that occasionally appear in streamed JSON
-  return candidate.replace(/,\s*([}\]])/g, "$1");
+  // Remove harmless trailing commas before } or ] and escape literal control chars inside JSON string values
+  return escapeRawControlCharsInJsonStrings(candidate.replace(/,\s*([}\]])/g, "$1"));
 }
 
 export function stripSingleFileCodeFence(raw: string): string {
@@ -961,11 +1033,20 @@ export async function invokeOtexInteractionWithResilience<T>(
           };
         }
 
-        const stream = await createStreamFn(body, {
-          signal: attemptAbort.signal,
-          // Disable SDK internal retries so we control backoff, cooldowns, and total deadline
-          retries: { strategy: "none" },
-        });
+        const createTimer = setTimeout(() => {
+          if (!timeoutFlag) timeoutFlag = "deadline";
+          attemptAbort.abort(new Error(`Timeout after ${effectiveFirstEventMs}ms waiting to open stream`));
+        }, effectiveFirstEventMs);
+        let stream: AsyncIterable<unknown>;
+        try {
+          stream = await createStreamFn(body, {
+            signal: attemptAbort.signal,
+            // Disable SDK internal retries so we control backoff, cooldowns, and total deadline
+            retries: { strategy: "none" },
+          });
+        } finally {
+          clearTimeout(createTimer);
+        }
 
         const collected = await consumeInteractionStream(stream, {
           attemptStartMs: attemptStart,
@@ -1114,9 +1195,10 @@ export async function invokeOtexInteractionWithResilience<T>(
       lastError.fallbackAllowed);
 
   if (canTryGenerateContent && opts.ai) {
-    // Prefer gemini-3.5-flash-lite first: it responds in <1s, reliably streams structured JSON,
-    // and avoids 503 high-demand stalls observed on gemini-helium.
-    const genModels = ["gemini-3.5-flash-lite", "gemini-helium"];
+    // Prefer gemini-3.5-flash-lite first: it responds in <1s and reliably streams structured JSON.
+    // Fall back through gemini-helium and gemini-4-hydrogen if a provider tier is overloaded or times out.
+    const genModels = ["gemini-3.5-flash-lite", "gemini-helium", "gemini-4-hydrogen"];
+    const genRetriesUsed = new Map<string, number>();
 
     for (let gIdx = 0; gIdx < genModels.length; gIdx++) {
       const genModel = genModels[gIdx];
@@ -1148,9 +1230,11 @@ export async function invokeOtexInteractionWithResilience<T>(
       };
       opts.callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
 
-      const firstCapMs = hasMoreGenFallbacks
-        ? Math.min(18_000, opts.firstEventTimeoutMs)
-        : Math.min(22_000, opts.firstEventTimeoutMs);
+      const isDeepMode = opts.mode === "high" || opts.mode === "ultra";
+      const firstCapMs =
+        genModel === "gemini-3.5-flash-lite"
+          ? Math.min(20_000, opts.firstEventTimeoutMs)
+          : Math.min(isDeepMode ? 40_000 : 32_000, opts.firstEventTimeoutMs);
       const effectiveFirstMs = Math.min(firstCapMs, Math.max(4_000, remainingMs - 1_000));
       const effectiveStallMs = Math.min(opts.stallTimeoutMs, Math.max(4_000, remainingMs - 1_000));
       let watchdog: ReturnType<typeof setTimeout> | null = setTimeout(() => {
@@ -1221,7 +1305,7 @@ export async function invokeOtexInteractionWithResilience<T>(
           !opts.preferGenerateContent && publicModel !== toPublicOtenModelId(primaryModel)
             ? toPublicOtenModelId(primaryModel)
             : null;
-        if (fallbackFromVal) {
+        if (fallbackFromVal || attempts.length > 1) {
           log({
             event: "otex_recovered",
             model: publicModel,
@@ -1264,6 +1348,10 @@ export async function invokeOtexInteractionWithResilience<T>(
           statusCode: classified.statusCode,
           message: classified.rawMessage.slice(0, 180),
         });
+        const safeReason =
+          classified.kind === "unknown" || classified.kind === "invalid_json"
+            ? classified.rawMessage.replace(/(api[_-]?key|token|secret)=[^\s&]+/gi, "$1=[REDACTED]").slice(0, 140)
+            : undefined;
         log({
           event: "otex_attempt_failed",
           model: publicModel,
@@ -1275,6 +1363,7 @@ export async function invokeOtexInteractionWithResilience<T>(
           errorKind: classified.kind,
           statusCode: classified.statusCode,
           mode: opts.mode,
+          ...(safeReason ? { reason: safeReason } : {}),
         });
         if (classified.isClientAbort) {
           throw new OtexAiError(formatOtexFriendlyError(classified, { mode: opts.mode, model: publicModel }), classified, attempts);
@@ -1283,22 +1372,42 @@ export async function invokeOtexInteractionWithResilience<T>(
           modelCooldownUntil.set(genCooldownKey, { until: Date.now() + quotaCooldownMs, reason: "quota_zero_free_tier" });
           continue;
         }
+        if (classified.kind === "model_not_found") {
+          modelCooldownUntil.set(genCooldownKey, { until: Date.now() + quotaCooldownMs, reason: "model_not_found" });
+          continue;
+        }
+
+        const remainingAfter = deadlineAt - Date.now();
+        const retriesSoFar = genRetriesUsed.get(genModel) || 0;
+        const isFastPrimary = genModel === "gemini-3.5-flash-lite";
+        const canRetryGen =
+          retriesSoFar < 1 &&
+          remainingAfter >= 8_000 &&
+          (classified.kind === "invalid_json" ||
+            classified.kind === "empty_response" ||
+            (isFastPrimary &&
+              (classified.kind === "overloaded" ||
+                classified.kind === "rate_limit" ||
+                classified.kind === "network")));
+
+        if (canRetryGen) {
+          genRetriesUsed.set(genModel, retriesSoFar + 1);
+          const delayMs = computeRetryBackoffMs(0, 600, 2_500, classified.retryAfterMs, opts.randomFn);
+          if (delayMs + 4_000 < remainingAfter) {
+            await sleep(delayMs, opts.callerSignal);
+            genModels.splice(gIdx + 1, 0, genModel);
+            continue;
+          }
+        }
+
         if (
           classified.kind === "overloaded" ||
           classified.kind === "rate_limit" ||
           classified.kind === "timeout" ||
           classified.kind === "stall"
         ) {
-          modelCooldownUntil.set(genCooldownKey, { until: Date.now() + 2 * 60_000, reason: classified.kind });
-        }
-        // Retry primary flash-lite once on malformed/empty output instead of immediately falling to overloaded helium
-        if (
-          gIdx === 0 &&
-          genModels.length === 2 &&
-          (classified.kind === "invalid_json" || classified.kind === "empty_response") &&
-          deadlineAt - Date.now() > 12_000
-        ) {
-          genModels.splice(1, 0, genModel);
+          // Short 25s cooldown for transient spikes so traffic recovers quickly instead of starving fast models for 2 minutes
+          modelCooldownUntil.set(genCooldownKey, { until: Date.now() + 25_000, reason: classified.kind });
         }
       } finally {
         if (watchdog) clearTimeout(watchdog);

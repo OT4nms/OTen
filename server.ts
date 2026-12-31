@@ -60,6 +60,26 @@ import {
   prepareOtexProjectExport,
 } from "./server/otexExport.ts";
 import {
+  CANVA_FULL_SCOPES,
+  appendBuiltWithOtenDescription,
+  buildMissingPluginCard,
+  detectPluginIntent,
+  hasCanvaBrandTemplateScope,
+  hasCanvaFolderReadScope,
+  hasCanvaFolderWriteScope,
+  hasRequiredCanvaWriteScopes,
+  injectBuiltWithOtenReadme,
+  isSafeGithubFilePath,
+  isSecretFilePath,
+  parseCanvaDesignTitle,
+  parseCanvaFolderName,
+  parseCanvaPresetFromMessage,
+  parseGithubRepoNameFromMessage,
+  resolveCanvaDesignType,
+  type PluginActionCard,
+  type PluginProvider,
+} from "./server/pluginActions.ts";
+import {
   OtexAiError,
   OtexRequestDeduper,
   buildOtexCandidateList,
@@ -360,6 +380,25 @@ sqlite.exec(`
     stack TEXT NOT NULL DEFAULT 'web',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+  CREATE TABLE IF NOT EXISTS user_vault_2fa (
+    user_id INTEGER PRIMARY KEY,
+    two_factor_enabled INTEGER NOT NULL DEFAULT 0,
+    totp_key_hash TEXT NOT NULL DEFAULT '',
+    locked_at TEXT,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+  CREATE TABLE IF NOT EXISTS user_vault_projects (
+    user_id INTEGER NOT NULL,
+    project_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    file_count INTEGER NOT NULL DEFAULT 0,
+    total_plain_bytes INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, project_id),
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   );
   CREATE TABLE IF NOT EXISTS otex_project_files (
@@ -2299,15 +2338,15 @@ function seedDefaults() {
   insertSetting.run("theme", "charcoal", now);
   insertSetting.run("tts_enabled", "false", now);
   insertSetting.run("pro_currency", "USD", now);
-  insertSetting.run("pro_price_monthly", "9", now);
-  insertSetting.run("pro_price_yearly", "90", now);
+  insertSetting.run("pro_price_monthly", "0", now);
+  insertSetting.run("pro_price_yearly", "0", now);
   insertSetting.run("pro_payment_link", "", now);
   insertSetting.run(
     "pro_billing_note",
-    "Request OTen Pro or OTEX Code below (or pay via the checkout link if provided). An administrator activates your purchase on your account.",
+    "OTen, OTen Pro, and OTEX Code are completely free and unlimited for everyone ($0 / forever).",
     now
   );
-  insertSetting.run("game_studio_price_monthly", "12", now);
+  insertSetting.run("game_studio_price_monthly", "0", now);
   insertSetting.run("game_studio_payment_link", "", now);
 
   const convCount = sqlite.prepare("SELECT COUNT(*) AS cnt FROM conversations").get() as { cnt: number };
@@ -3685,31 +3724,135 @@ function redactGithubSecrets(raw: string): string {
     .replace(/(client_secret=)[^&\s]+/gi, "$1[REDACTED]");
 }
 
-async function runGithubPluginTool(
+type PluginStatusSnapshot = Record<
+  PluginProvider,
+  { configured: boolean; connected: boolean; missingScope?: boolean; expired?: boolean; account_label?: string | null; scope?: string | null }
+>;
+
+function getPluginStatusSnapshot(userId: number | undefined, googleAccessToken?: string): PluginStatusSnapshot {
+  const statusFn = (
+    globalThis as typeof globalThis & {
+      __otenPluginStatusHelper?: (uid: number | undefined, gToken?: string) => PluginStatusSnapshot;
+    }
+  ).__otenPluginStatusHelper;
+  if (statusFn) return statusFn(userId, googleAccessToken);
+  const hasGoogle = Boolean(googleAccessToken && googleAccessToken.trim());
+  return {
+    canva: { configured: false, connected: false },
+    github: { configured: false, connected: false },
+    spotify: { configured: false, connected: false },
+    gmail: { configured: true, connected: hasGoogle },
+    drive: { configured: true, connected: hasGoogle },
+  };
+}
+
+function appendMissingPluginCardsToAudit(
+  toolAudit: Array<{ name: string; args: Record<string, unknown>; result: Record<string, unknown> }>,
+  userMessage: string,
+  userId: number | undefined,
+  googleAccessToken?: string
+): void {
+  const isDarija = /[\u0600-\u06FF]|\b(9ad|sayeb|sawb|bghit|bghitk|chof|chouf|xof|dir|idir|sift|sifat|3tini|wach|wax|kifach|f|dyali|mzyan|daba|db)\b/i.test(
+    userMessage
+  );
+  const seenProviders = new Set<string>();
+  const statusSnap = getPluginStatusSnapshot(userId, googleAccessToken);
+
+  const pushCard = (card: PluginActionCard) => {
+    const key = `${card.provider}:${card.kind}`;
+    if (seenProviders.has(key)) return;
+    seenProviders.add(key);
+    toolAudit.push({
+      name: "plugin_action_card",
+      args: { provider: card.provider, kind: card.kind },
+      result: { success: true, card },
+    });
+  };
+
+  for (const tc of toolAudit) {
+    if (tc.name === "plugin_action_card") continue;
+    const res = tc.result || {};
+    const provider = String(res.plugin_provider || "").toLowerCase() as PluginProvider;
+    if (
+      (res.reconnect_required || res.missing_scope || res.not_connected) &&
+      (provider === "canva" || provider === "gmail" || provider === "drive" || provider === "github" || provider === "spotify")
+    ) {
+      const st = statusSnap[provider];
+      pushCard(
+        buildMissingPluginCard({
+          provider,
+          configured: st?.configured ?? true,
+          connected: Boolean(st?.connected),
+          missingScope: Boolean(res.missing_scope),
+          expired: Boolean(res.reconnect_required && !res.missing_scope && st?.connected),
+          retryPrompt: userMessage,
+          isDarija,
+        })
+      );
+    }
+  }
+
+  const intent = detectPluginIntent(userMessage);
+  if (!intent) return;
+  for (const provider of intent.providers) {
+    const st = statusSnap[provider];
+    const needsCanvaWrite = provider === "canva" && (intent.wantsCreate || intent.wantsTemplate) && !intent.wantsFolder;
+    const needsCanvaFolderWrite =
+      provider === "canva" &&
+      intent.wantsFolder &&
+      (intent.wantsCreate || intent.wantsMove) &&
+      Boolean(st?.scope) &&
+      !hasCanvaFolderWriteScope(st?.scope);
+    const missingReqScope = Boolean((needsCanvaWrite && st?.missingScope) || needsCanvaFolderWrite);
+    if (!st?.connected || missingReqScope) {
+      pushCard(
+        buildMissingPluginCard({
+          provider,
+          configured: st?.configured ?? true,
+          connected: Boolean(st?.connected),
+          missingScope: Boolean(st?.connected && missingReqScope),
+          retryPrompt: userMessage,
+          isDarija,
+        })
+      );
+    }
+  }
+}
+
+async function runPluginTool(
   userId: number,
   toolName: string,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  ctx?: { googleAccessToken?: string }
 ): Promise<Record<string, unknown>> {
-  const runner = (
-    globalThis as typeof globalThis & {
-      __otenGithubToolRunner?: (
-        uid: number,
-        name: string,
-        fnArgs: Record<string, unknown>
-      ) => Promise<Record<string, unknown>>;
-    }
-  ).__otenGithubToolRunner;
-  if (!runner) {
-    return { success: false, error: "GitHub plugin runtime is not initialized yet." };
+  const g = globalThis as typeof globalThis & {
+    __otenPluginToolRunner?: (
+      uid: number,
+      name: string,
+      fnArgs: Record<string, unknown>,
+      runtimeCtx?: { googleAccessToken?: string }
+    ) => Promise<Record<string, unknown>>;
+    __otenGithubToolRunner?: (
+      uid: number,
+      name: string,
+      fnArgs: Record<string, unknown>
+    ) => Promise<Record<string, unknown>>;
+  };
+  if (g.__otenPluginToolRunner) {
+    return g.__otenPluginToolRunner(userId, toolName, args, ctx);
   }
-  return runner(userId, toolName, args);
+  if (toolName.startsWith("github_") && g.__otenGithubToolRunner) {
+    return g.__otenGithubToolRunner(userId, toolName, args);
+  }
+  return { success: false, error: "Plugin runtime is not initialized yet." };
 }
 
 async function executeWebTool(
   name: string,
   args: Record<string, unknown>,
   actor = "ai",
-  userId?: number
+  userId?: number,
+  ctx?: { googleAccessToken?: string }
 ): Promise<Record<string, unknown>> {
   try {
     if (name === "list_uploaded_documents") {
@@ -4063,20 +4206,20 @@ async function executeWebTool(
     }
 
     if (
-      name === "github_list_repos" ||
-      name === "github_get_repo_info" ||
-      name === "github_list_branches" ||
-      name === "github_list_commits" ||
-      name === "github_list_issues"
+      name.startsWith("github_") ||
+      name.startsWith("canva_") ||
+      name === "gmail_send_email" ||
+      name === "drive_list_files" ||
+      name === "spotify_get_recent"
     ) {
       if (!userId) {
-        return { success: false, error: "Authentication required to use the GitHub plugin." };
+        return { success: false, error: "Authentication required to use connected plugins." };
       }
-      const res = await runGithubPluginTool(userId, name, args);
+      const res = await runPluginTool(userId, name, args, ctx);
       logAudit(
         actor,
         name,
-        args.owner && args.repo ? `${String(args.owner)}/${String(args.repo)}` : "user/repos",
+        args.owner && args.repo ? `${String(args.owner)}/${String(args.repo)}` : name,
         res.success ? "OK" : "ERROR",
         res.success ? "" : String(res.error || "").slice(0, 120),
         userId
@@ -4131,11 +4274,17 @@ OTHER TOOLS:
 - In OTen Pro mode, you have persistent Long-Term Memory across conversations: automatically call \`save_memory\` when the user shares lasting preferences, identity/role context, ongoing projects, tech stack, or explicitly says "remember" / "39el 3la" / "تذكر". Never store passwords, API keys, or sensitive private credentials in memory. Call \`search_memory\` when recalling older facts, and \`forget_memory\` when asked to forget something.
 - In OTen Pro mode, when the user asks for a flowchart, architecture diagram, sequence diagram, ER database schema, class diagram, state machine, timeline, Gantt chart, or mindmap (including Darija like "9ad diagram", "rsem mokhatat", "خطاطة", "مخطط"), call \`create_mermaid_diagram\` with clean, valid Mermaid syntax (prefer simple quoted labels with no HTML tags). Never paste raw \`\`\`mermaid blocks directly when you can call the tool.
 - When asked to create, make, draw, or illustrate ANY image, picture, wallpaper, logo, icon, poster, or artistic SVG (including Darija like "9ad image", "sayeb tswira", or Arabic like "اصنع صورة" / "ارسم"), ALWAYS call \`create_vector_visual\` with a clean, rich, valid standalone SVG (viewBox="0 0 800 500", gradients, zero external URLs/scripts, double-check all numeric coordinates). NEVER paste raw \`<svg>...</svg>\` markup directly inside your text reply.
-- GITHUB PLUGIN TOOLS: Whenever the user asks about their connected GitHub account, repositories, repository details, branches, commits, or issues, proactively call \`github_list_repos\`, \`github_get_repo_info\`, \`github_list_branches\`, \`github_list_commits\`, or \`github_list_issues\`. If the tool reports GitHub is not connected or expired, tell the user clearly to connect GitHub in Plugins & Connected Apps. Never fabricate repository data or claim access without tool results.
+- CONNECTED PLUGIN TOOLS (Canva, Gmail, Google Drive, GitHub, Spotify):
+  * **GitHub**: Proactively call \`github_list_repos\`, \`github_get_repo_info\`, \`github_list_branches\`, \`github_list_commits\`, \`github_list_issues\`, \`github_create_repo\`, \`github_create_issue\`, \`github_create_or_update_file\`, \`github_create_branch\`, \`github_create_pull_request\`, or \`github_delete_file\` when the user asks to inspect, create, collaborate on, or publish to GitHub. When creating a repo or publishing a project, OTen automatically includes the **Built with OTen** badge/attribution in \`README.md\`, repo description, and topics (\`built-with-oten\`, \`oten-studio\`). Always share clickable GitHub URLs returned by tools.
+  * **Canva**: Proactively call \`canva_list_designs\`, \`canva_create_design\` (presets: \`presentation\`, \`doc\`, \`whiteboard\`, \`instagram_post\`, \`instagram_story\`, \`youtube_thumbnail\`, \`poster\`, \`flyer\`, \`banner\`, \`facebook_post\`, \`logo\`, or custom \`width\`/\`height\`), \`canva_get_design\`, \`canva_list_brand_templates\`, \`canva_autofill_template\`, \`canva_create_folder\`, \`canva_list_folders\`, \`canva_rename_folder\`, or \`canva_move_item_to_folder\` when the user asks to create a Canva design, organize/create folders, find designs, or use/autofill a Canva template. Always share the returned \`edit_url\` / \`view_url\` / \`folder_url\` as a clickable link! Be honest: Canva Connect Brand Template autofill requires Canva Pro/Enterprise brand templates; if none exist, create a real editable design via \`canva_create_design\` (and optionally create a matching visual preview via \`create_vector_visual\` if helpful).
+  * **Gmail**: When the user asks to send an email and gives recipient, subject, and message (or clear intent), call \`gmail_send_email\`. If missing details (like recipient email), ask briefly.
+  * **Google Drive**: When the user asks to list or search their Google Drive files, call \`drive_list_files\`.
+  * **Spotify**: When the user asks about their recently played music, call \`spotify_get_recent\`.
+  * **Disconnected / Missing Access**: If ANY plugin tool reports \`not_connected\`, \`reconnect_required\`, or \`missing_scope\`, clearly tell the user to click the inline **Connect** / **Reconnect** button shown right below your message (never claim an action succeeded when it failed, and never fabricate designs, folders, emails, or repo URLs!).
 
-OTEX CODE (PAID AI CODING & SECURITY MODULE):
+OTEX CODE (FREE & UNLIMITED AI CODING & SECURITY MODULE):
 - When the user asks what OTEX Code is, how it works, or what options/features it has (in any language including Arabic, Moroccan Darija, English, French, Spanish, or Russian), give a clear, accurate, professional overview covering every detail below:
-  1. **What OTEX Code is**: A specialized **paid** AI software engineering and application security module built inside the OTen Web workspace (accessible from the **OTEX Code** tab in the sidebar). It is unlocked for OTEX Code subscribers, OTen Pro accounts, and the workspace owner (server-verified). Users can request access from the **Pricing** tab.
+  1. **What OTEX Code is**: A specialized **free & unlimited ($0 / forever)** AI software engineering and application security module built inside the OTen Web workspace (accessible from the **OTEX Code** tab in the sidebar). It is open to everyone with no token limits or subscriptions required.
   2. **How it works (Chat-First Workflow)**:
      - Works like a normal, clean **specialized coding chat** where you simply describe what you want to build, fix, refactor, or audit (full web apps, websites, REST APIs, Python apps, CLI tools, or defensive security utilities).
      - At the bottom of the chat composer, click **Select Your Project** to either: (a) pick a previously saved project, (b) **import a local project folder or multiple code files** directly from your device so OTEX Code reads and understands the entire project structure and code automatically, or (c) chat with **no project selected** and ask OTEX Code to build a brand-new multi-file project from scratch.
@@ -4421,6 +4570,233 @@ const AI_TOOLS: Tool[] = [
           },
           required: ["owner", "repo"],
         },
+      },
+      {
+        name: "github_create_repo",
+        description: "Create a new repository in the user's connected GitHub account.",
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            name: { type: Type.STRING, description: "Repository name (letters, digits, ., _, -)." },
+            description: { type: Type.STRING, description: "Optional repository description." },
+            private: { type: Type.BOOLEAN, description: "Whether repository should be private (default false)." },
+          },
+          required: ["name"],
+        },
+      },
+      {
+        name: "github_create_issue",
+        description: "Create a new issue in a GitHub repository using the user's connected GitHub plugin.",
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            owner: { type: Type.STRING, description: "Repository owner." },
+            repo: { type: Type.STRING, description: "Repository name." },
+            title: { type: Type.STRING, description: "Issue title." },
+            body: { type: Type.STRING, description: "Optional issue description body." },
+          },
+          required: ["owner", "repo", "title"],
+        },
+      },
+      {
+        name: "github_create_or_update_file",
+        description: "Create or update a safe source code or markdown file inside a GitHub repository (never secrets or .env).",
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            owner: { type: Type.STRING, description: "Repository owner." },
+            repo: { type: Type.STRING, description: "Repository name." },
+            path: { type: Type.STRING, description: "Relative file path (e.g. README.md or src/index.ts)." },
+            content: { type: Type.STRING, description: "Full UTF-8 text content for the file." },
+            message: { type: Type.STRING, description: "Commit message." },
+            branch: { type: Type.STRING, description: "Optional target branch." },
+          },
+          required: ["owner", "repo", "path", "content"],
+        },
+      },
+      {
+        name: "github_create_branch",
+        description: "Create a new branch in a GitHub repository from an existing base branch.",
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            owner: { type: Type.STRING, description: "Repository owner." },
+            repo: { type: Type.STRING, description: "Repository name." },
+            branch: { type: Type.STRING, description: "New branch name (e.g. feat/new-ui)." },
+            from_branch: { type: Type.STRING, description: "Base branch name (defaults to repository default branch)." },
+          },
+          required: ["owner", "repo", "branch"],
+        },
+      },
+      {
+        name: "github_create_pull_request",
+        description: "Open a pull request in a GitHub repository.",
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            owner: { type: Type.STRING, description: "Repository owner." },
+            repo: { type: Type.STRING, description: "Repository name." },
+            title: { type: Type.STRING, description: "Pull request title." },
+            head: { type: Type.STRING, description: "Source branch name." },
+            base: { type: Type.STRING, description: "Target base branch (default main)." },
+            body: { type: Type.STRING, description: "Optional pull request description." },
+          },
+          required: ["owner", "repo", "title", "head"],
+        },
+      },
+      {
+        name: "github_delete_file",
+        description: "Delete a safe non-secret file from a GitHub repository.",
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            owner: { type: Type.STRING, description: "Repository owner." },
+            repo: { type: Type.STRING, description: "Repository name." },
+            path: { type: Type.STRING, description: "Relative file path to delete." },
+            message: { type: Type.STRING, description: "Commit message." },
+            branch: { type: Type.STRING, description: "Optional branch name." },
+          },
+          required: ["owner", "repo", "path"],
+        },
+      },
+      {
+        name: "canva_list_designs",
+        description: "List recent designs from the user's connected Canva account.",
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            query: { type: Type.STRING, description: "Optional search query to filter designs by title." },
+          },
+        },
+      },
+      {
+        name: "canva_create_design",
+        description:
+          "Create a new real editable design in the user's connected Canva account. Returns edit_url and view_url.",
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            title: { type: Type.STRING, description: "Title for the new Canva design." },
+            preset: {
+              type: Type.STRING,
+              description:
+                "Design preset: presentation, doc, whiteboard, instagram_post, instagram_story, youtube_thumbnail, poster, flyer, banner, facebook_post, logo.",
+            },
+            width: { type: Type.INTEGER, description: "Optional custom width in pixels (40-8000)." },
+            height: { type: Type.INTEGER, description: "Optional custom height in pixels (40-8000)." },
+          },
+        },
+      },
+      {
+        name: "canva_get_design",
+        description: "Fetch metadata and edit/view URLs for a specific Canva design ID.",
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            design_id: { type: Type.STRING, description: "Canva design ID." },
+          },
+          required: ["design_id"],
+        },
+      },
+      {
+        name: "canva_list_brand_templates",
+        description: "List Brand Templates available in the user's connected Canva account (requires Canva Pro/Enterprise).",
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            query: { type: Type.STRING, description: "Optional search term." },
+          },
+        },
+      },
+      {
+        name: "canva_autofill_template",
+        description: "Create a new Canva design by autofilling a Brand Template ID with text fields.",
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            brand_template_id: { type: Type.STRING, description: "ID of the Canva Brand Template." },
+            title: { type: Type.STRING, description: "Title for the generated design." },
+            fields_json: {
+              type: Type.STRING,
+              description: "JSON object mapping template field keys to string values (e.g. {\"headline\":\"Sale\"}).",
+            },
+          },
+          required: ["brand_template_id"],
+        },
+      },
+      {
+        name: "canva_create_folder",
+        description: "Create a real folder in the user's connected Canva account. Returns folder_url.",
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            name: { type: Type.STRING, description: "Folder name." },
+            parent_folder_id: { type: Type.STRING, description: "Optional parent folder ID (default 'root')." },
+          },
+          required: ["name"],
+        },
+      },
+      {
+        name: "canva_list_folders",
+        description: "List folders and items inside a Canva folder (default 'root').",
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            folder_id: { type: Type.STRING, description: "Folder ID to inspect (default 'root')." },
+          },
+        },
+      },
+      {
+        name: "canva_rename_folder",
+        description: "Rename an existing folder in the user's Canva account.",
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            folder_id: { type: Type.STRING, description: "Folder ID to rename." },
+            name: { type: Type.STRING, description: "New folder name." },
+          },
+          required: ["folder_id", "name"],
+        },
+      },
+      {
+        name: "canva_move_item_to_folder",
+        description: "Move a Canva design, folder, or asset into another Canva folder.",
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            item_id: { type: Type.STRING, description: "ID of the design, folder, or asset to move." },
+            to_folder_id: { type: Type.STRING, description: "Destination folder ID (or 'root')." },
+          },
+          required: ["item_id", "to_folder_id"],
+        },
+      },
+      {
+        name: "gmail_send_email",
+        description: "Send a real email through the user's connected Gmail account.",
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            to: { type: Type.STRING, description: "Recipient email address." },
+            subject: { type: Type.STRING, description: "Email subject line." },
+            body: { type: Type.STRING, description: "Plain text email body." },
+          },
+          required: ["to", "subject", "body"],
+        },
+      },
+      {
+        name: "drive_list_files",
+        description: "List or search files inside the user's connected Google Drive.",
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            query: { type: Type.STRING, description: "Optional file name search query." },
+          },
+        },
+      },
+      {
+        name: "spotify_get_recent",
+        description: "Fetch the user's recently played tracks from connected Spotify.",
+        parameters: { type: Type.OBJECT, properties: {} },
       },
     ],
   },
@@ -5657,21 +6033,22 @@ async function prepareChatContext(
     /https?:\/\/|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b(?:[a-z0-9-]+\.)+(?:com|net|org|io|ma|fr|co|app|dev|ai|info|biz|me|xyz|tech|cloud|gov|edu|uk|de|es|ru|jp|cn|tv|gg|ly|sh)\b/i.test(
       trimmedMsg
     );
-  const hasGithubPluginIntent =
-    /\b(github|repo|repos|repository|repositories|branch|branches|commit|commits|issue|issues|pull\s*request|pull\s*requests|pr|prs)\b/i.test(
+  const hasPluginIntent =
+    Boolean(detectPluginIntent(trimmedMsg)) ||
+    /\b(github|repo|repos|repository|repositories|branch|branches|commit|commits|issue|issues|pull\s*request|pull\s*requests|pr|prs|canva|kanva|gmail|drive|spotify|brand\s*template|autofill)\b/i.test(
       trimmedMsg
     );
   const needsToolsIntent =
-    hasGithubPluginIntent ||
+    hasPluginIntent ||
     /\b(document|documents|file|files|uploaded|pdf|scan|audit|inspect|analyze|analyse|refactor|architecture|bundle|source|code|zip|archive|folder|project|export|download|generate|convert|translate|rewrite|fix|clean|extract|imports|exports|dependencies|package\.json|endpoint|endpoints|plan|steps|draw|svg|diagram|diagrams|mermaid|flowchart|sequence|er|erd|schema|mindmap|timeline|gantt|uml|mokhatat|khotata|logo|poster|illustration|image|images|pic|picture|wallpaper|photo|art|9ad|sayeb|sawb|tswira|tsawer|soura|sowra|remember|memory|memories|forget|recall|prefer|preference|39el|t39el|tfakar|nsa|osint|dns|whois|rdap|ip|asn|mx|spf|dmarc|nameserver|nameservers|header|headers|ssl|tls|domain|domains|website|site|url|urls|link|links|lien|liens|leins|source|sources|search|google|lookup|check|find|news|latest|today|current|now|recent|2025|2026|2027|price|weather|stock|company|breach|recon|9aleb|chouf|xof|ma3lomat|akhbar|lyom|chkon|xkon|maw9i3|chercher|recherche|domaine|actualite|actualité|qui est|7alel|7alal|koud|3tini|bdel|tarjem|dossier|fichier|iwald|twald)\b|(موقع|دومين|رابط|روابط|مصدر|مصادر|ابحث|بحث|قلب|أخبار|اخبار|اليوم|شكون|معلومات|سيرفر|فحص|تحليل|كود|بنية|حول|ترجم|اعطيني|رجع|اكتب|نسخة|مجلد|ملف|مضغوط|تحميل|خطة|ارسم|شعار|مستند|صورة|صور|صمم|قاد|صاوب|مخطط|خطاطة|رسم بياني|هندسة|تذكر|عقل|ذاكرة|انسى)/i.test(
       trimmedMsg
     );
   // Explicit OSINT shortcuts pre-run real tools and allow follow-up tool calls.
-  // Fast mode skips heavy OSINT/web chains while keeping uploaded-document and GitHub plugin tools.
+  // Fast mode skips heavy OSINT/web chains while keeping uploaded-document and connected plugin tools.
   const useTools = shortcutPlan?.forceTools
     ? true
     : isFastMode
-      ? docIds.length > 0 || hasGithubPluginIntent
+      ? docIds.length > 0 || hasPluginIntent
       : docIds.length > 0 || hasDomainOrIpOrUrl || needsToolsIntent;
   // Give Fast mode generous maxOutputTokens headroom so internal thinking tokens and
   // multi-token Arabic/Darija text never truncate a reply mid-sentence.
@@ -5712,7 +6089,8 @@ async function runAiChat(
   languageHint = "auto",
   docIds: number[] = [],
   excludeMessageId?: number,
-  userId?: number
+  userId?: number,
+  googleAccessToken?: string
 ) {
   const shortcutPlan = await resolveSlashShortcutPlan(
     conversationId,
@@ -5824,6 +6202,7 @@ async function runAiChat(
           model !== "oten-fast"
             ? promoteInlineMermaidReply(promotedSvg.reply, toolAudit, "ai", userId)
             : { reply: promotedSvg.reply, diagramsAdded: 0 };
+        appendMissingPluginCardsToAudit(toolAudit, userMessage, userId, googleAccessToken);
         return {
           success: true,
           reply: finalPromoted.reply,
@@ -5843,7 +6222,7 @@ async function runAiChat(
       for (const fc of functionCalls) {
         const fnName = fc.name || "";
         const fnArgs = (fc.args || {}) as Record<string, unknown>;
-        const res = await executeWebTool(fnName, fnArgs, "ai", userId);
+        const res = await executeWebTool(fnName, fnArgs, "ai", userId, { googleAccessToken });
         if ((fnName === "create_vector_visual" || fnName === "create_playable_game") && res.success) {
           imagesCreated += 1;
         }
@@ -5887,7 +6266,8 @@ async function runAiChatStream(
   userId?: number,
   onDelta?: (delta: string) => void,
   shouldAbort?: () => boolean,
-  abortSignal?: AbortSignal
+  abortSignal?: AbortSignal,
+  googleAccessToken?: string
 ) {
   const shortcutPlan = await resolveSlashShortcutPlan(
     conversationId,
@@ -6065,6 +6445,7 @@ async function runAiChatStream(
           model !== "oten-fast"
             ? promoteInlineMermaidReply(promotedSvg.reply, toolAudit, "ai", userId)
             : { reply: promotedSvg.reply, diagramsAdded: 0 };
+        appendMissingPluginCardsToAudit(toolAudit, userMessage, userId, googleAccessToken);
         return {
           success: true,
           reply: finalPromoted.reply,
@@ -6095,7 +6476,7 @@ async function runAiChatStream(
         }
         const fnName = fc.name || "";
         const fnArgs = (fc.args || {}) as Record<string, unknown>;
-        const res = await executeWebTool(fnName, fnArgs, "ai", userId);
+        const res = await executeWebTool(fnName, fnArgs, "ai", userId, { googleAccessToken });
         if ((fnName === "create_vector_visual" || fnName === "create_playable_game") && res.success) {
           imagesCreated += 1;
         }
@@ -6229,6 +6610,10 @@ async function startServer() {
       }
     });
 
+    if (req.path.startsWith("/api")) {
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+      res.setHeader("Pragma", "no-cache");
+    }
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
     res.setHeader("Permissions-Policy", "camera=(), microphone=(self), geolocation=()");
@@ -6848,27 +7233,38 @@ async function startServer() {
     authDomain?: string;
     appId?: string;
   } | null {
+    let parsed: {
+      projectId?: string;
+      firestoreDatabaseId?: string;
+      apiKey?: string;
+      authDomain?: string;
+      appId?: string;
+    } = {};
     try {
       const cfgPath = path.resolve(PROJECT_ROOT, "firebase-applet-config.json");
-      if (!fs.existsSync(cfgPath)) return null;
-      const parsed = JSON.parse(fs.readFileSync(cfgPath, "utf8")) as {
-        projectId?: string;
-        firestoreDatabaseId?: string;
-        apiKey?: string;
-        authDomain?: string;
-        appId?: string;
-      };
-      if (!parsed.projectId) return null;
-      return {
-        projectId: String(parsed.projectId),
-        firestoreDatabaseId: String(parsed.firestoreDatabaseId || "(default)"),
-        apiKey: parsed.apiKey ? String(parsed.apiKey) : undefined,
-        authDomain: parsed.authDomain ? String(parsed.authDomain) : undefined,
-        appId: parsed.appId ? String(parsed.appId) : undefined,
-      };
+      if (fs.existsSync(cfgPath)) {
+        parsed = JSON.parse(fs.readFileSync(cfgPath, "utf8")) as typeof parsed;
+      }
     } catch {
-      return null;
+      parsed = {};
     }
+    const projectId = String(
+      process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || parsed.projectId || ""
+    ).trim();
+    if (!projectId || projectId.startsWith("YOUR_")) return null;
+    return {
+      projectId,
+      firestoreDatabaseId: String(
+        process.env.VITE_FIREBASE_DATABASE_ID || process.env.FIREBASE_DATABASE_ID || parsed.firestoreDatabaseId || "(default)"
+      ).trim() || "(default)",
+      apiKey:
+        String(process.env.VITE_FIREBASE_API_KEY || process.env.FIREBASE_API_KEY || parsed.apiKey || "").trim() || undefined,
+      authDomain:
+        String(process.env.VITE_FIREBASE_AUTH_DOMAIN || process.env.FIREBASE_AUTH_DOMAIN || parsed.authDomain || "").trim() ||
+        undefined,
+      appId:
+        String(process.env.VITE_FIREBASE_APP_ID || process.env.FIREBASE_APP_ID || parsed.appId || "").trim() || undefined,
+    };
   }
 
   async function getFirebasePublicCerts(): Promise<Record<string, string>> {
@@ -8422,7 +8818,9 @@ async function startServer() {
   }
 
   // Standalone PowerShell / CLI Admin endpoints (Authorization: Bearer only, no cookies)
-  app.get("/admin-cli/oten-admin.ps1", (_req, res) => {
+  app.get("/admin-cli/oten-admin.ps1", (req, res) => {
+    const adminUser = requireAdminPortalUser(req, res);
+    if (!adminUser) return;
     const cliDir = path.resolve(PROJECT_ROOT, "admin-cli");
     const scriptPath = path.resolve(cliDir, "oten-admin.ps1");
     if (!scriptPath.startsWith(cliDir + path.sep) || !fs.existsSync(scriptPath)) {
@@ -9464,12 +9862,13 @@ async function startServer() {
           const stream = await invokeOtexInteractionWithResilience<string>({
             ai,
             modelCandidates: ["oten-fast"],
-            explicitModel: true,
+            explicitModel: false,
+            preferGenerateContent: true,
             systemInstruction: "Reply with OK.",
             userPrompt: "Ping",
             thinkingLevel: "minimal",
             mode: "low",
-            totalBudgetMs: 12_000,
+            totalBudgetMs: 15_000,
             firstEventTimeoutMs: 10_000,
             stallTimeoutMs: 8_000,
             maxRetriesPerModel: 0,
@@ -10069,6 +10468,7 @@ async function startServer() {
     } catch {
       sqliteOk = false;
     }
+    const isAdminCaller = auth?.user.role === "admin";
     const cloudRun = isCloudRunRuntime();
     const cloudSqlConfigured = isCloudSqlEnvConfigured();
     res.status(sqliteOk ? 200 : 503).json({
@@ -10078,17 +10478,21 @@ async function startServer() {
       model: activeModel,
       email_verification_configured: isSmtpConfigured(),
       has_users: hasUsers,
-      uptime_seconds: Math.round(process.uptime()),
-      persistence: {
-        database_engine: "sqlite",
-        sqlite_ok: sqliteOk,
-        cloud_sql_configured: cloudSqlConfigured,
-        gcs_fuse_blocked_for_db: true,
-        cloud_run_sqlite_blocker: cloudRun && !cloudSqlConfigured,
-        data_dir_custom: Boolean(String(process.env.OTEN_DATA_DIR || "").trim()),
-        uploads_dir_custom: Boolean(String(process.env.OTEN_UPLOADS_DIR || "").trim()),
-        backups_dir_custom: Boolean(String(process.env.OTEN_BACKUPS_DIR || "").trim()),
-      },
+      ...(isAdminCaller
+        ? {
+            uptime_seconds: Math.round(process.uptime()),
+            persistence: {
+              database_engine: "sqlite",
+              sqlite_ok: sqliteOk,
+              cloud_sql_configured: cloudSqlConfigured,
+              gcs_fuse_blocked_for_db: true,
+              cloud_run_sqlite_blocker: cloudRun && !cloudSqlConfigured,
+              data_dir_custom: Boolean(String(process.env.OTEN_DATA_DIR || "").trim()),
+              uploads_dir_custom: Boolean(String(process.env.OTEN_UPLOADS_DIR || "").trim()),
+              backups_dir_custom: Boolean(String(process.env.OTEN_BACKUPS_DIR || "").trim()),
+            },
+          }
+        : {}),
     });
   });
 
@@ -10238,8 +10642,17 @@ async function startServer() {
       return;
     }
 
+    const googleAccessToken = String(req.headers["x-google-access-token"] || "").trim() || undefined;
     const userMsg = addMessage(conversationId, "user", message, language);
-    const aiRes = await runAiChat(conversationId, message, language, docIds, Number(userMsg.id), user.id);
+    const aiRes = await runAiChat(
+      conversationId,
+      message,
+      language,
+      docIds,
+      Number(userMsg.id),
+      user.id,
+      googleAccessToken
+    );
     if (!aiRes.success) {
       const errMsg = addMessage(
         conversationId,
@@ -10345,6 +10758,7 @@ async function startServer() {
       res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
     };
 
+    const googleAccessToken = String(req.headers["x-google-access-token"] || "").trim() || undefined;
     const userMsg = addMessage(conversationId, "user", message, language);
     sendEvent("start", { user_message: userMsg });
 
@@ -10358,7 +10772,8 @@ async function startServer() {
         user.id,
         (delta) => sendEvent("delta", { text: delta }),
         () => clientClosed,
-        streamAbort.signal
+        streamAbort.signal,
+        googleAccessToken
       );
 
       if (clientClosed || aiRes.aborted) {
@@ -12243,54 +12658,136 @@ ${langInstruction}`;
   const DARIJA_ARABIC_RULE =
     "CRITICAL LANGUAGE RULE FOR MOROCCAN DARIJA: If the user writes in Moroccan Darija (even using Latin/Arabizi letters with numbers like 3, 7, 9, 5, 2, e.g. 'salam', 'labas', 'db', 'kayn', 'bghit', 'ms7', 'kolxi', 'bdel', 'kifach', 'chno', 'mzyan', 'wach', '3afak'), ALWAYS reply in natural Moroccan Darija written strictly in Arabic script (بالحروف العربية). NEVER reply using Latin/English transliteration (Arabizi). Keep code blocks, filenames, paths, CLI commands, and identifiers in standard code syntax.";
 
+  type OtexTurnIntent = "chat" | "build_project" | "edit_files" | "audit";
+
+  function isOtexAssistantBuildOffer(lastAssistantMessage?: string): boolean {
+    const prevAssistant = String(lastAssistantMessage || "");
+    if (!prevAssistant) return false;
+    return /\b(?:scaffold|generate the initial files|would you like me to|want me to (?:build|create|scaffold|add|write)|should i (?:build|create|scaffold|add|write)|shall i)\b|(?:واش\s+بغيتي\s+(?:نقاد|نصاوب|نبني|ندير)|بغيتي\s+نبدا)/i.test(
+      prevAssistant
+    );
+  }
+
+  function isOtexShortAffirmative(message: string): boolean {
+    const m = String(message || "").trim();
+    if (!m || m.length > 80) return false;
+    return /^(?:yes|yeah|yep|yup|sure|ok|okay|do it|go ahead|please|yalla|yallah|safi|sf|ah|ahh|نعم|اه|آه|يلا|صافي|دير)(?:[\s!.,]+.*)?$/i.test(
+      m
+    );
+  }
+
   function isOtexSimpleChatMessage(
     message: string,
     hasExplicitFiles: boolean,
     opts?: { projectName?: string; lastAssistantMessage?: string }
   ): boolean {
     const m = String(message || "").trim();
-    if (!m || m.length > 500 || hasExplicitFiles) return false;
+    if (!m || m.length > 1200 || hasExplicitFiles) return false;
     if (m.includes("```")) return false;
-    if (/\.[a-z0-9]{1,5}(?:\b|$)/i.test(m)) return false; // references a specific file like app.ts, index.html
 
-    // Explicit destructive, file-editing, project-scaffolding, or write-code commands must NEVER take casual chat
+    // Explicit destructive, direct write-code, or new-project build commands must NEVER take casual chat
     if (detectDestructiveWorkspaceIntent(m) !== null) return false;
     if (isDirectWriteCodeCommand(m) || isNewProjectBuildRequest(m)) return false;
-
-    // Brainstorming / project ideas / recommendations / coding Q&A always take the instant chat path
-    const ideasOrQuestionRe =
-      /(?:^|\s)(?:3tini|a3tini|give\s+me\s+(?:some\s+)?(?:project|app|website|site|coding)?\s*ideas?|ideas?\s+(?:for|of|to\s+(?:build|make|create|code))|idee|id[eé]es?|des\s+projets?|propose|suggest|recommend|brainstorm|what\s+(?:should|can|is|are)|how\s+(?:do|does|can|to)|why\s+|explain|compare|difference|difference\s+between|best\s+(?:way|stack|framework|language)|chno|shno|achno|kifach|kifash|wach|wash|wax|3lach|ay\s+wa7d|اقترح|أفكار|افكار|اعطيني|أعطيني|عطيني|شنو|كيفاش|واش|علاش|شرح|اشرح|قارن)(?=\s|$|[?.!,])/i;
-    if (ideasOrQuestionRe.test(m)) return true;
-
-    const strictAgentActionRe =
-      /\b(?:build|bild|buid|create|creat|crate|make|mkae|mak|scaffold|scaffol|rebuild|rewrite|refactor|edit|update|modify|upgrade|redesign|improve|change\s+(?:the\s+|this\s+)?|fix|debug|delete|delet|remove|erase|wipe|clear|implement|audit|scan|generate|generat|write|put\s+in|add\s+|sayeb|sayb|saybo|9ad|9ado|qad|qado|bni|bnih|sall7|sla7|sala7|bdel|bedel|ghayer|zid|zidi|rdo|redo|rj3o|7awlo|na9es|tarjem|trjem|khdem|ms7|mse7|msa7|7ayed|7yed|hayed|hyed|wadir|dir\s+(?:l\s*|fih\s+|delet)|ktb|kteb|7ot|hott|dakhlo|corrige|modifie|cree|creer|construis|supprime|supprimer)\b/i;
-    const arabicStrictAgentRe =
-      /(?:صاوب|قاد|بني|صلح|بدل|عدل|غير|زيد|ردو|ترجم|مسح|امسح|حيد|حذف|انشئ|أنشئ|دير|كتب|حط|فحص\s+الثغرات|فحص\s+أمني|فحص\s+امني)/;
-    if (strictAgentActionRe.test(m) || arabicStrictAgentRe.test(m)) return false;
-
-    // Mentioning the active project name (e.g. "in gardii") is a targeted workspace command, not casual chat
-    const cleanProjName = String(opts?.projectName || "").trim().toLowerCase();
-    if (cleanProjName.length >= 2 && m.toLowerCase().includes(cleanProjName)) return false;
-
-    // Short affirmative replies right after OTEX Code offered to build/scaffold files should execute the build
-    const prevAssistant = String(opts?.lastAssistantMessage || "");
-    const assistantOfferedBuild =
-      /\b(?:scaffold|generate the initial files|would you like me to|want me to (?:build|create|scaffold|add|write)|should i (?:build|create|scaffold|add|write)|shall i)\b/i.test(
-        prevAssistant
-      );
-    const shortAffirmativeRe =
-      /^(?:yes|yeah|yep|yup|sure|ok|okay|do it|go ahead|please|yalla|yallah|safi|sf|ah|ahh|نعم|اه|آه|يلا|صافي|دير)(?:[\s!.,]+.*)?$/i;
-    if (assistantOfferedBuild && m.length <= 80 && shortAffirmativeRe.test(m)) return false;
 
     // Greetings / normal casual chat
     const greetingOrCasualRe =
       /^(?:salam|slm|hi|hello|hey|yo|bonjour|salut|hola|labas|lbas|cv|smitk|who\s+are\s+you|what\s+are\s+you|thanks|thank\s+you|merci|chokran|shokran|ok|okay|safi|sf|mzyan|mzian|nice|cool|good|great|bye|test|ping|السلام|سلام|أهلا|اهلا|مرحبا|لاباس|سميتك|شكون|شكرا|صافي|مزيان)(?:[\s!?.،,]*)$/i;
     if (greetingOrCasualRe.test(m)) return true;
 
-    // Only keep short conversational Q&A on fast chat; anything referencing building/code/UI goes to the real agent
-    const anyCodeEditKeyword =
-      /\b(?:file|files|folder|directory|patch|diff|terminal|zip|export|import|deploy|docker|migration|schema|website|site|web|app|page|code|css|html|js|react|component|form|navbar|button|doctor|doctour|douctour|tbib|clinic|tswira|tsawer|soura|loun|dark\s*mode|light\s*mode|animation|motion|effect|effects|search|filter|booking|menu|footer|header|hero|modal|responsive|mobile|arabic|french|english|darija|3arbiya)\b/i;
-    return m.length <= 160 && !anyCodeEditKeyword.test(m);
+    // Short affirmative replies right after OTEX Code offered to build/scaffold files should go to the classifier / builder
+    if (isOtexAssistantBuildOffer(opts?.lastAssistantMessage) && isOtexShortAffirmative(m)) {
+      return false;
+    }
+
+    // Complaints, feedback, meta-instructions, questions, and brainstorming always take fast chat immediately
+    const feedbackOrQuestionRe =
+      /(?:^|\s)(?:3tini|a3tini|give\s+me\s+(?:some\s+)?(?:project|app|website|site|coding)?\s*ideas?|ideas?\s+(?:for|of|to\s+(?:build|make|create|code))|idee|id[eé]es?|des\s+projets?|propose|suggest|recommend|brainstorm|what\s+(?:should|can|is|are|do|does)|how\s+(?:do|does|can|to|is|are)|why\s+|explain|compare|difference\s+between|best\s+(?:way|stack|framework|language)|can\s+you\s+(?:explain|tell|check|answer|help)|do\s+you\s+|chno|shno|achno|xno|kifach|kifash|wach|wash|wax|3lach|3lax|golia|goli|goulia|moxkil|mochkil|moshkil|mab9ax|makyjawbx|mkyjawbx|kykharb9|kkharb9|fhamti\w*|mafhemt\w*|mafhamt\w*|bghit\s+(?:nsawl\w*|nfhem\w*|nchof\w*|n3raf\w*|nhder\w*)|baghi\s+(?:nsawl\w*|nfhem\w*|nchof\w*|n3raf\w*|nhder\w*)|khasni\s+nfhem\w*|khasek\s+tfhem\w*|khaso\s+ifham\w*|maxi\s+ghir|machi\s+ghir|don'?t\s+build|stop\s+building|اقترح|أفكار|افكار|اعطيني|أعطيني|عطيني|شنو|كيفاش|واش|علاش|قوليا|مشكل|ما\s*كيفهمش|ما\s*فهمتش|ما\s*كيجاوبش|كايخربق|بغيت\s+نسول\w*|بغيت\s+نفهم\w*|خاصو\s+يفهم|شرح|اشرح|قارن)(?=\s|$|[?.!,])/i;
+    if (feedbackOrQuestionRe.test(m)) return true;
+
+    // Specific file reference (e.g. app.ts, index.html, styles.css) -> let classifier / editing agent inspect it
+    const fileRefRe = /\b[a-z0-9_-]+\.(?:tsx?|jsx?|html|css|scss|json|md|py|go|rs|java|php|sql|ya?ml|env|sh)\b/i;
+    if (fileRefRe.test(m)) return false;
+
+    // Real action verbs that might mean editing, building, or auditing -> route to fast AI intent classifier
+    const strictAgentActionRe =
+      /\b(?:build|bild|buid|create|creat|crate|make|mkae|mak|scaffold|scaffol|rebuild|rewrite|refactor|edit|update|modify|upgrade|redesign|improve|change|fix|debug|delete|delet|remove|erase|wipe|clear|implement|audit|scan|generate|generat|write|put\s+in|add|sayeb|sayb|saybo|9ad|9ado|qad|qado|bni|bnih|sall7|sla7|sala7|bdel|bedel|ghayer|zid|zidi|rdo|redo|rj3o|7awlo|na9es|tarjem|trjem|khdem|ms7|mse7|msa7|7ayed|7yed|hayed|hyed|wadir|dir\s+(?:l\s*|fih\s+|delet|lia|liya)|ktb|kteb|7ot|hott|dakhlo|corrige|modifie|cree|creer|construis|supprime|supprimer)\b/i;
+    const arabicStrictAgentRe =
+      /(?:صاوب|قاد|بني|صلح|بدل|عدل|غير|زيد|ردو|ترجم|مسح|امسح|حيد|حذف|انشئ|أنشئ|دير|كتب|حط|فحص\s+الثغرات|فحص\s+أمني|فحص\s+امني)/;
+    if (strictAgentActionRe.test(m) || arabicStrictAgentRe.test(m)) return false;
+
+    // Mentioning the active project name alongside non-question text -> verify via fast classifier
+    const cleanProjName = String(opts?.projectName || "").trim().toLowerCase();
+    if (cleanProjName.length >= 2 && m.toLowerCase().includes(cleanProjName) && !m.endsWith("?")) {
+      return false;
+    }
+
+    // Pure conversational messages without edit/build verbs always stay on fast chat —
+    // even if they are longer than 160 chars or mention words like 'web', 'app', 'site', 'code', 'darija', 'arabic'.
+    return true;
+  }
+
+  async function classifyOtexTurnIntentFast(params: {
+    ai: GoogleGenAI;
+    message: string;
+    projectName?: string;
+    projectFileCount?: number;
+    lastAssistantMessage?: string;
+    callerSignal?: AbortSignal;
+  }): Promise<OtexTurnIntent> {
+    const allowed = new Set<OtexTurnIntent>(["chat", "build_project", "edit_files", "audit"]);
+    const timeoutController = new AbortController();
+    const timer = setTimeout(() => timeoutController.abort(new Error("intent_timeout")), 3_500);
+    const onCallerAbort = () => timeoutController.abort(params.callerSignal?.reason || new Error("CLIENT_ABORTED"));
+    if (params.callerSignal) {
+      if (params.callerSignal.aborted) {
+        clearTimeout(timer);
+        return "chat";
+      }
+      params.callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+    }
+
+    try {
+      const prompt = [
+        `Active project: ${params.projectName ? `${params.projectName} (${params.projectFileCount ?? 0} files)` : "none"}`,
+        params.lastAssistantMessage
+          ? `Last assistant message (truncated): ${params.lastAssistantMessage.slice(0, 300)}`
+          : "",
+        `User message: ${params.message.slice(0, 1000)}`,
+        `Classify the user's immediate intent into strictly one JSON object: {"intent":"chat"|"build_project"|"edit_files"|"audit"}.`,
+        `Rules:`,
+        `- Choose "build_project" ONLY when the user explicitly commands creating/building/scaffolding a whole new website, app, API, or multi-file project right now (or says yes directly to an assistant build offer).`,
+        `- Choose "edit_files" ONLY when the user explicitly commands editing, fixing, updating, refactoring, or adding code to existing project files right now.`,
+        `- Choose "audit" ONLY when the user explicitly asks to run a security/vulnerability audit on the project code.`,
+        `- Choose "chat" for EVERYTHING else: questions, complaints, feedback, saying OTEX misunderstood/is broken/isn't replying, instructions about how OTEX should behave, brainstorming, ideas, greetings, discussions, explanations, or ANY ambiguous message.`,
+        `- Understand Moroccan Darija (Arabizi & Arabic), Arabic, French, English, Spanish.`,
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+      const resp = await params.ai.models.generateContent({
+        model: "gemini-3.5-flash-lite",
+        contents: prompt,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          maxOutputTokens: 32,
+          temperature: 0,
+          responseMimeType: "application/json",
+          abortSignal: timeoutController.signal,
+        },
+      });
+      const raw = String(resp.text || "").trim();
+      const parsed = JSON.parse(raw) as { intent?: string };
+      const intent = String(parsed?.intent || "").trim().toLowerCase() as OtexTurnIntent;
+      return allowed.has(intent) ? intent : "chat";
+    } catch {
+      // Safe default: if classification times out or fails, respond naturally in chat instead of accidentally building files.
+      return "chat";
+    } finally {
+      clearTimeout(timer);
+      if (params.callerSignal) {
+        params.callerSignal.removeEventListener("abort", onCallerAbort);
+      }
+    }
   }
 
   type OtexProjectRow = {
@@ -12858,28 +13355,610 @@ ${langInstruction}`;
       return;
     }
 
+    // Handle plugin tasks directly in OTEX Code (Canva, Gmail, Google Drive, GitHub, Spotify)
+    const otexPluginIntent = detectPluginIntent(message);
+    if (otexPluginIntent) {
+      const otexGoogleToken = String(req.headers["x-google-access-token"] || "").trim() || undefined;
+      const statusSnap = getPluginStatusSnapshot(user.id, otexGoogleToken);
+      const missingCards: PluginActionCard[] = [];
+      for (const provider of otexPluginIntent.providers) {
+        const st = statusSnap[provider];
+        const needsCanvaWrite =
+          provider === "canva" &&
+          (otexPluginIntent.wantsCreate || otexPluginIntent.wantsTemplate) &&
+          !otexPluginIntent.wantsFolder;
+        const needsCanvaFolderWrite =
+          provider === "canva" &&
+          otexPluginIntent.wantsFolder &&
+          (otexPluginIntent.wantsCreate || otexPluginIntent.wantsMove) &&
+          Boolean(st?.scope) &&
+          !hasCanvaFolderWriteScope(st?.scope);
+        const missingReqScope = Boolean((needsCanvaWrite && st?.missingScope) || needsCanvaFolderWrite);
+        if (!st?.connected || missingReqScope) {
+          missingCards.push(
+            buildMissingPluginCard({
+              provider,
+              configured: st?.configured ?? true,
+              connected: Boolean(st?.connected),
+              missingScope: Boolean(st?.connected && missingReqScope),
+              retryPrompt: message,
+              isDarija: userLooksDarija,
+            })
+          );
+        }
+      }
+
+      if (missingCards.length > 0) {
+        const actionTs = utcNow();
+        const names = missingCards.map((c) => c.provider.charAt(0).toUpperCase() + c.provider.slice(1)).join(", ");
+        const replyText = userLooksDarija
+          ? `باش نكمل ليك هاد المهمة، خاصك تربط **${names}** الأول (أو تحدث الصلاحيات). ضغط على الزر لتحت وغادي يتسجل الربط عندك ومن بعد عاود جرب بنفس المهمة:`
+          : `To run this task, please connect **${names}** (or grant updated access) using the button below. Your connection stays saved once connected:`;
+        const astMeta: Record<string, unknown> = {
+          action_type: "chat",
+          intelligence_mode: intelligenceMode,
+          model_used: "oten-code",
+          steps: [{ phase: "planning", label: `Plugin access required (${names})`, detail: "Waiting for user connection", status: "info" }],
+          plugin_actions: missingCards,
+        };
+        const astMetaJson = JSON.stringify(astMeta);
+        const savedAst = safeInsertOtexChatMessage(sqlite, {
+          userId: user.id,
+          conversationId,
+          projectId,
+          role: "assistant",
+          content: replyText,
+          metaJson: astMetaJson,
+          createdAt: actionTs,
+        });
+        const assistantMessage = formatOtexChatRow({
+          id: savedAst.id,
+          conversation_id: savedAst.persisted ? conversationId : null,
+          project_id: savedAst.projectId,
+          role: "assistant",
+          content: replyText,
+          meta_json: astMetaJson,
+          created_at: actionTs,
+        });
+        const responsePayload = {
+          conversation: getUserOtexConversationById(conversationId, user.id),
+          user_message: userMessage,
+          assistant_message: assistantMessage,
+          created_project: null,
+          created_files: [],
+          updated_project_files: null,
+        };
+        if (requestId) otexRequestDeduper.complete(user.id, requestId, responsePayload);
+        cleanupRequestLifecycle();
+        if (opts.streamMode) {
+          emitSse("done", responsePayload);
+          if (!res.writableEnded) res.end();
+        } else if (!res.writableEnded) {
+          res.json(responsePayload);
+        }
+        return;
+      }
+
+      // Connected: execute real direct plugin tasks right from OTEX Code when requested
+      let directReply: string | null = null;
+      const resultCards: PluginActionCard[] = [];
+      const actionSteps: Array<{ phase: string; label: string; detail: string; status: "done" | "info" | "warning" }> = [];
+      const primary = otexPluginIntent.primary;
+
+      if (primary === "canva") {
+        if (otexPluginIntent.wantsFolder && !otexPluginIntent.wantsCreate && otexPluginIntent.wantsList) {
+          const listRes = await runPluginTool(user.id, "canva_list_folders", { folder_id: "root" });
+          if (listRes.reconnect_required || listRes.missing_scope) {
+            resultCards.push(
+              buildMissingPluginCard({
+                provider: "canva",
+                configured: statusSnap.canva.configured,
+                connected: statusSnap.canva.connected,
+                missingScope: Boolean(listRes.missing_scope),
+                expired: Boolean(listRes.reconnect_required && !listRes.missing_scope),
+                retryPrompt: message,
+                isDarija: userLooksDarija,
+              })
+            );
+            directReply = String(listRes.error || "Please reconnect Canva with folder access.");
+          } else if (listRes.success) {
+            const folders = Array.isArray(listRes.folders)
+              ? (listRes.folders as Array<{ id: string; name: string; folder_url?: string }>)
+              : [];
+            actionSteps.push({ phase: "editing", label: "Loaded Canva folders", detail: `${folders.length} folder(s)`, status: "done" });
+            directReply = userLooksDarija
+              ? `ها هما المجلدات ديالك فـ Canva (${folders.length}):`
+              : `Here are your Canva folders (${folders.length}):`;
+            for (const f of folders.slice(0, 6)) {
+              resultCards.push({
+                provider: "canva",
+                kind: "result",
+                title: f.name || "Untitled Folder",
+                description: `Folder ID: ${f.id}`,
+                action_label: "Open Folder",
+                url: f.folder_url || `https://www.canva.com/folder/${encodeURIComponent(f.id)}`,
+              });
+            }
+          } else {
+            directReply = String(listRes.error || "Could not load Canva folders.");
+          }
+        } else if (otexPluginIntent.wantsFolder && otexPluginIntent.wantsCreate) {
+          const folderName = parseCanvaFolderName(message);
+          const folderRes = await runPluginTool(user.id, "canva_create_folder", { name: folderName, parent_folder_id: "root" });
+          if (folderRes.reconnect_required || folderRes.missing_scope) {
+            resultCards.push(
+              buildMissingPluginCard({
+                provider: "canva",
+                configured: statusSnap.canva.configured,
+                connected: statusSnap.canva.connected,
+                missingScope: Boolean(folderRes.missing_scope),
+                expired: Boolean(folderRes.reconnect_required && !folderRes.missing_scope),
+                retryPrompt: message,
+                isDarija: userLooksDarija,
+              })
+            );
+            directReply = String(folderRes.error || "Please reconnect Canva with folder:write access.");
+          } else if (folderRes.success && folderRes.folder && typeof folderRes.folder === "object") {
+            const f = folderRes.folder as { id: string; name: string; folder_url?: string };
+            const folderUrl = f.folder_url || `https://www.canva.com/folder/${encodeURIComponent(f.id)}`;
+            actionSteps.push({ phase: "editing", label: "Created Canva folder", detail: f.name || folderName, status: "done" });
+            resultCards.push({
+              provider: "canva",
+              kind: "result",
+              title: f.name || folderName,
+              description: "New Canva folder",
+              action_label: "Open Folder in Canva",
+              url: folderUrl,
+            });
+            directReply = userLooksDarija
+              ? `صافي قاديت ليك المجلد **${f.name || folderName}** فحساب Canva ديالك. ضغط لتحت باش تحلو ديريكت وتلقاه:`
+              : `Created folder **${f.name || folderName}** in your Canva account. Click below to open it directly:`;
+          } else {
+            directReply = String(folderRes.error || "Could not create Canva folder.");
+          }
+        } else if (otexPluginIntent.wantsTemplate && !otexPluginIntent.wantsCreate) {
+          const tplRes = await runPluginTool(user.id, "canva_list_brand_templates", {});
+          if (tplRes.reconnect_required || tplRes.missing_scope) {
+            resultCards.push(
+              buildMissingPluginCard({
+                provider: "canva",
+                configured: statusSnap.canva.configured,
+                connected: statusSnap.canva.connected,
+                missingScope: Boolean(tplRes.missing_scope),
+                expired: Boolean(tplRes.reconnect_required && !tplRes.missing_scope),
+                retryPrompt: message,
+                isDarija: userLooksDarija,
+              })
+            );
+            directReply = String(tplRes.error || "Please reconnect Canva with template access.");
+          } else if (tplRes.success) {
+            const templates = Array.isArray(tplRes.templates)
+              ? (tplRes.templates as Array<{ id: string; title: string; create_url?: string; view_url?: string }>)
+              : [];
+            actionSteps.push({ phase: "editing", label: "Loaded Canva Brand Templates", detail: `${templates.length} template(s)`, status: "done" });
+            if (templates.length > 0) {
+              directReply = userLooksDarija
+                ? `لقيت ${templates.length} قوالب (Brand Templates) فـ Canva ديالك:`
+                : `Found ${templates.length} Brand Template(s) in your Canva account:`;
+              for (const tpl of templates.slice(0, 4)) {
+                resultCards.push({
+                  provider: "canva",
+                  kind: "result",
+                  title: tpl.title || tpl.id,
+                  description: `Template ID: ${tpl.id}`,
+                  action_label: "Use in Canva",
+                  url: tpl.create_url || tpl.view_url,
+                });
+              }
+            } else {
+              directReply = userLooksDarija
+                ? `ما لقيتش Brand Templates فحساب Canva ديالك (هاد الميزة كتحتاج Canva Pro/Enterprise). إلى بغيتي نقاد ليك ديزاين جديد دابا، قول ليا غير العنوان والقياس (مثلاً Poster أو Instagram Post).`
+                : `No Brand Templates were found in your Canva account (Brand Templates require Canva Pro/Enterprise). Ask me to create a new editable Canva design instead and I'll generate it for you right away.`;
+            }
+          } else {
+            directReply = String(tplRes.error || "Could not load Canva Brand Templates.");
+          }
+        } else if (otexPluginIntent.wantsCreate || otexPluginIntent.wantsTemplate) {
+          const preset = parseCanvaPresetFromMessage(message);
+          const title = parseCanvaDesignTitle(message);
+          const createRes = await runPluginTool(user.id, "canva_create_design", { title, preset });
+          if (createRes.reconnect_required || createRes.missing_scope) {
+            resultCards.push(
+              buildMissingPluginCard({
+                provider: "canva",
+                configured: statusSnap.canva.configured,
+                connected: statusSnap.canva.connected,
+                missingScope: Boolean(createRes.missing_scope),
+                expired: Boolean(createRes.reconnect_required && !createRes.missing_scope),
+                retryPrompt: message,
+                isDarija: userLooksDarija,
+              })
+            );
+            directReply = String(createRes.error || "Please reconnect Canva with write access.");
+          } else if (createRes.success && createRes.design && typeof createRes.design === "object") {
+            const d = createRes.design as { id?: string; title?: string; edit_url?: string; view_url?: string; preset_label?: string };
+            actionSteps.push({ phase: "editing", label: "Created Canva design", detail: d.title || title, status: "done" });
+            resultCards.push({
+              provider: "canva",
+              kind: "result",
+              title: d.title || title,
+              description: d.preset_label || preset,
+              action_label: "Open in Canva",
+              url: d.edit_url || d.view_url,
+            });
+            directReply = userLooksDarija
+              ? `صافي قاديت ليك ديزاين جديد فـ Canva بعنوان **${d.title || title}** (${d.preset_label || preset}). ضغط على الزر لتحت باش تحلو وتعدل عليه ديريكت:`
+              : `Created a new editable Canva design **${d.title || title}** (${d.preset_label || preset}). Click below to open and customize it in Canva:`;
+          } else {
+            directReply = String(createRes.error || "Could not create Canva design.");
+          }
+        } else {
+          const listRes = await runPluginTool(user.id, "canva_list_designs", {});
+          if (listRes.reconnect_required || listRes.missing_scope) {
+            resultCards.push(
+              buildMissingPluginCard({
+                provider: "canva",
+                configured: statusSnap.canva.configured,
+                connected: statusSnap.canva.connected,
+                missingScope: Boolean(listRes.missing_scope),
+                expired: Boolean(listRes.reconnect_required && !listRes.missing_scope),
+                retryPrompt: message,
+                isDarija: userLooksDarija,
+              })
+            );
+            directReply = String(listRes.error || "Please reconnect Canva.");
+          } else if (listRes.success) {
+            const designs = Array.isArray(listRes.designs)
+              ? (listRes.designs as Array<{ id: string; title: string; urls?: { edit_url?: string; view_url?: string } }>)
+              : [];
+            actionSteps.push({ phase: "editing", label: "Loaded Canva designs", detail: `${designs.length} design(s)`, status: "done" });
+            directReply = userLooksDarija
+              ? `ها هما آخر التصاميم لي عندك فـ Canva (${designs.length}):`
+              : `Here are your recent Canva designs (${designs.length}):`;
+            for (const d of designs.slice(0, 5)) {
+              resultCards.push({
+                provider: "canva",
+                kind: "result",
+                title: d.title || "Untitled Design",
+                description: `ID: ${d.id}`,
+                action_label: "Open in Canva",
+                url: d.urls?.edit_url || d.urls?.view_url,
+              });
+            }
+          } else {
+            directReply = String(listRes.error || "Could not load Canva designs.");
+          }
+        }
+      } else if (primary === "github" && (otexPluginIntent.wantsPush || (otexPluginIntent.wantsCreate && !/build|code|app|site|website|project\s+with/i.test(message)))) {
+        const repoName = parseGithubRepoNameFromMessage(message, project?.name || "oten-project");
+        const isPrivate = /\b(private|privé|prive|خفي|خاص)\b/i.test(message);
+        const createRes = await runPluginTool(user.id, "github_create_repo", {
+          name: repoName,
+          description: appendBuiltWithOtenDescription(project?.description || "Created from OTEX Code"),
+          private: isPrivate,
+        });
+        if (createRes.reconnect_required) {
+          resultCards.push(
+            buildMissingPluginCard({
+              provider: "github",
+              configured: statusSnap.github.configured,
+              connected: statusSnap.github.connected,
+              expired: true,
+              retryPrompt: message,
+              isDarija: userLooksDarija,
+            })
+          );
+          directReply = String(createRes.error || "Please reconnect GitHub.");
+        } else if (createRes.success && createRes.repo && typeof createRes.repo === "object") {
+          const repo = createRes.repo as { full_name: string; html_url: string; name: string; default_branch?: string };
+          const [ownerLogin, createdRepoName] = String(repo.full_name || "").split("/");
+          let pushedCount = 0;
+          let skippedSecrets = 0;
+          const targetBranch = repo.default_branch || "main";
+          if (otexPluginIntent.wantsPush && ownerLogin && createdRepoName) {
+            let sawReadme = false;
+            if (project && allFiles.length > 0) {
+              for (const f of allFiles.slice(0, 25)) {
+                if (!isSafeGithubFilePath(f.path)) {
+                  skippedSecrets += 1;
+                  continue;
+                }
+                let fileContent = f.content;
+                if (/^readme\.md$/i.test(f.path.trim())) {
+                  sawReadme = true;
+                  fileContent = injectBuiltWithOtenReadme(f.content, project.name || createdRepoName, project.description || "");
+                }
+                const pushRes = await runPluginTool(user.id, "github_create_or_update_file", {
+                  owner: ownerLogin,
+                  repo: createdRepoName,
+                  path: f.path,
+                  content: fileContent,
+                  message: `Published with OTen Studio: ${f.path}`,
+                  branch: targetBranch,
+                });
+                if (pushRes.success) pushedCount += 1;
+              }
+            }
+            if (!sawReadme) {
+              const readmeRes = await runPluginTool(user.id, "github_create_or_update_file", {
+                owner: ownerLogin,
+                repo: createdRepoName,
+                path: "README.md",
+                content: injectBuiltWithOtenReadme("", project?.name || createdRepoName, project?.description || ""),
+                message: "Add README with Built with OTen badge",
+                branch: targetBranch,
+              });
+              if (readmeRes.success) pushedCount += 1;
+            }
+          }
+          actionSteps.push({
+            phase: "editing",
+            label: otexPluginIntent.wantsPush ? `Created repo & pushed ${pushedCount} file(s)` : "Created GitHub repository",
+            detail: repo.full_name,
+            status: "done",
+          });
+          resultCards.push({
+            provider: "github",
+            kind: "result",
+            title: repo.full_name,
+            description: pushedCount > 0
+              ? `Pushed ${pushedCount} file(s) · Built with OTen badge added${skippedSecrets ? ` (${skippedSecrets} secret/unsafe skipped)` : ""}`
+              : "New GitHub repository · Built with OTen Studio",
+            action_label: "Open on GitHub",
+            url: repo.html_url,
+          });
+          directReply = userLooksDarija
+            ? pushedCount > 0
+              ? `صافي قاديت الريبو **${repo.full_name}** ورفعت ليه ${pushedCount} ملفات مع شارة **Built with OTen** فـ README.md${skippedSecrets ? ` (تجنبت ${skippedSecrets} ملفات حساسة بحال .env)` : ""}.`
+              : `صافي قاديت ليك الريبو الجديد **${repo.full_name}** على GitHub مع وصف **Built with OTen Studio**.`
+            : pushedCount > 0
+              ? `Created **${repo.full_name}** and pushed ${pushedCount} file(s) with the **Built with OTen** badge in \`README.md\`${skippedSecrets ? ` (skipped ${skippedSecrets} secret/unsafe file(s))` : ""}.`
+              : `Created new GitHub repository **${repo.full_name}** with **Built with OTen Studio** attribution.`;
+        } else {
+          directReply = String(createRes.error || "Could not create GitHub repository.");
+        }
+      } else if (primary === "github" && otexPluginIntent.wantsList) {
+        const listRes = await runPluginTool(user.id, "github_list_repos", { per_page: 8 });
+        if (listRes.success && Array.isArray(listRes.repos)) {
+          const repos = listRes.repos as Array<{ full_name: string; html_url: string; description?: string | null; private?: boolean }>;
+          actionSteps.push({ phase: "editing", label: "Loaded GitHub repositories", detail: `${repos.length} repo(s)`, status: "done" });
+          directReply = userLooksDarija
+            ? `ها هما آخر الريبوات ديالك فـ GitHub (${repos.length}):`
+            : `Here are your latest GitHub repositories (${repos.length}):`;
+          for (const r of repos.slice(0, 5)) {
+            resultCards.push({
+              provider: "github",
+              kind: "result",
+              title: r.full_name,
+              description: r.description || (r.private ? "Private repository" : "Public repository"),
+              action_label: "Open on GitHub",
+              url: r.html_url,
+            });
+          }
+        } else {
+          directReply = String(listRes.error || "Could not load GitHub repositories.");
+        }
+      } else if (primary === "drive") {
+        const driveRes = await runPluginTool(user.id, "drive_list_files", {}, { googleAccessToken: otexGoogleToken });
+        if (driveRes.success && Array.isArray(driveRes.files)) {
+          const files = driveRes.files as Array<{ id: string; name: string; mimeType?: string; webViewLink?: string }>;
+          actionSteps.push({ phase: "editing", label: "Loaded Google Drive files", detail: `${files.length} file(s)`, status: "done" });
+          directReply = userLooksDarija
+            ? `ها هما آخر الملفات ديالك فـ Google Drive (${files.length}):`
+            : `Here are your recent Google Drive files (${files.length}):`;
+          for (const f of files.slice(0, 5)) {
+            resultCards.push({
+              provider: "drive",
+              kind: "result",
+              title: f.name,
+              description: f.mimeType || "Drive file",
+              action_label: "Open in Drive",
+              url: f.webViewLink,
+            });
+          }
+        } else {
+          if (driveRes.reconnect_required) {
+            resultCards.push(
+              buildMissingPluginCard({
+                provider: "drive",
+                configured: true,
+                connected: false,
+                expired: true,
+                retryPrompt: message,
+                isDarija: userLooksDarija,
+              })
+            );
+          }
+          directReply = String(driveRes.error || "Could not list Google Drive files.");
+        }
+      } else if (primary === "spotify") {
+        const spRes = await runPluginTool(user.id, "spotify_get_recent", {});
+        if (spRes.success && Array.isArray(spRes.tracks)) {
+          const tracks = spRes.tracks as Array<{ name: string; artist: string; url?: string }>;
+          actionSteps.push({ phase: "editing", label: "Loaded Spotify activity", detail: `${tracks.length} track(s)`, status: "done" });
+          directReply = userLooksDarija
+            ? `ها هما آخر الأغاني لي سمعتي فـ Spotify:`
+            : `Here are your recently played Spotify tracks:`;
+          for (const t of tracks.slice(0, 5)) {
+            resultCards.push({
+              provider: "spotify",
+              kind: "result",
+              title: t.name,
+              description: t.artist,
+              action_label: "Open in Spotify",
+              url: t.url,
+            });
+          }
+        } else {
+          directReply = String(spRes.error || "Could not load Spotify activity.");
+        }
+      } else if (primary === "gmail" && otexPluginIntent.wantsSend) {
+        const emailMatch = message.match(/[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+/);
+        if (emailMatch?.[0]) {
+          const to = emailMatch[0];
+          const subjectMatch = message.match(/(?:subject|objet|العنوان|موضوع)\s*[:=-]\s*([^\n.;]{2,100})/i);
+          const subject = subjectMatch?.[1]?.trim() || "Message from OTen";
+          const bodyClean = message
+            .replace(emailMatch[0], "")
+            .replace(/(?:subject|objet|العنوان|موضوع)\s*[:=-]\s*[^\n.;]{2,100}/i, "")
+            .trim();
+          const sendRes = await runPluginTool(
+            user.id,
+            "gmail_send_email",
+            { to, subject, body: bodyClean || message },
+            { googleAccessToken: otexGoogleToken }
+          );
+          if (sendRes.success) {
+            actionSteps.push({ phase: "editing", label: "Email sent via Gmail", detail: `To: ${to}`, status: "done" });
+            resultCards.push({
+              provider: "gmail",
+              kind: "result",
+              title: `Sent to ${to}`,
+              description: subject,
+              action_label: "Open Gmail",
+              url: "https://mail.google.com/mail/u/0/#sent",
+            });
+            directReply = userLooksDarija
+              ? `صافي صيفطت الإيميل بنجاح لـ **${to}** بعنوان «${subject}».`
+              : `Email sent successfully to **${to}** with subject "${subject}".`;
+          } else {
+            if (sendRes.reconnect_required) {
+              resultCards.push(
+                buildMissingPluginCard({
+                  provider: "gmail",
+                  configured: true,
+                  connected: false,
+                  expired: true,
+                  retryPrompt: message,
+                  isDarija: userLooksDarija,
+                })
+              );
+            }
+            directReply = String(sendRes.error || "Could not send email via Gmail.");
+          }
+        } else {
+          directReply = userLooksDarija
+            ? `Gmail مربوط عندك! كتب ليا الإيميل ديال المستقبل، العنوان (Subject:)، والرسالة لي بغيتي نصيفطها.`
+            : `Gmail is connected! Provide the recipient email address, subject (e.g. Subject: ...), and message body to send it.`;
+        }
+      }
+
+      if (directReply) {
+        const actionTs = utcNow();
+        const astMeta: Record<string, unknown> = {
+          action_type: "chat",
+          intelligence_mode: intelligenceMode,
+          model_used: "oten-code",
+          steps: actionSteps,
+          ...(resultCards.length > 0 ? { plugin_actions: resultCards } : {}),
+        };
+        const astMetaJson = JSON.stringify(astMeta);
+        const savedAst = safeInsertOtexChatMessage(sqlite, {
+          userId: user.id,
+          conversationId,
+          projectId,
+          role: "assistant",
+          content: directReply,
+          metaJson: astMetaJson,
+          createdAt: actionTs,
+        });
+        const assistantMessage = formatOtexChatRow({
+          id: savedAst.id,
+          conversation_id: savedAst.persisted ? conversationId : null,
+          project_id: savedAst.projectId,
+          role: "assistant",
+          content: directReply,
+          meta_json: astMetaJson,
+          created_at: actionTs,
+        });
+        const responsePayload = {
+          conversation: getUserOtexConversationById(conversationId, user.id),
+          user_message: userMessage,
+          assistant_message: assistantMessage,
+          created_project: null,
+          created_files: [],
+          updated_project_files: null,
+        };
+        if (requestId) otexRequestDeduper.complete(user.id, requestId, responsePayload);
+        cleanupRequestLifecycle();
+        if (opts.streamMode) {
+          emitSse("done", responsePayload);
+          if (!res.writableEnded) res.end();
+        } else if (!res.writableEnded) {
+          res.json(responsePayload);
+        }
+        return;
+      }
+    }
+
     const lastAssistantText = [...recentRows].reverse().find((r) => r.role === "assistant")?.content || "";
-    const simpleFastPath = isOtexSimpleChatMessage(message, fileIds.length > 0 && fileIds.length < allFiles.length, {
+    const explicitFileSelection = fileIds.length > 0 && fileIds.length < allFiles.length;
+    const deterministicFastChat = isOtexSimpleChatMessage(message, explicitFileSelection, {
       projectName: project?.name,
       lastAssistantMessage: lastAssistantText,
     });
+    const clearlyExplicitBuildOrWrite =
+      isDirectWriteCodeCommand(message) || isNewProjectBuildRequest(message);
+    const assistantOfferedBuildFollowup =
+      isOtexAssistantBuildOffer(lastAssistantText) && isOtexShortAffirmative(message);
+
+    let turnIntent: OtexTurnIntent = deterministicFastChat
+      ? "chat"
+      : clearlyExplicitBuildOrWrite
+        ? "build_project"
+        : explicitFileSelection
+          ? "edit_files"
+          : "chat";
+
+    // Think-first step: for ambiguous messages (action words, filenames, project name, or short reply after offer),
+    // run a sub-second AI intent check before ever touching project files or starting a build.
+    if (!deterministicFastChat && !clearlyExplicitBuildOrWrite && !explicitFileSelection) {
+      const apiKey = getOtenApiKey();
+      if (apiKey) {
+        emitSse("status", {
+          phase: "thinking",
+          label: "Understanding request...",
+          detail: "Checking intent",
+        });
+        turnIntent = await classifyOtexTurnIntentFast({
+          ai: getGeminiClient(apiKey),
+          message,
+          projectName: project?.name,
+          projectFileCount: allFiles.length,
+          lastAssistantMessage: lastAssistantText,
+          callerSignal: reqAbortController.signal,
+        });
+        if (reqAbortController.signal.aborted) {
+          releaseDedupe();
+          cleanupRequestLifecycle();
+          if (opts.streamMode) {
+            if (!res.writableEnded) res.end();
+          } else if (!res.writableEnded) {
+            res.status(499).json({ error: "Request was cancelled.", error_kind: "aborted", retryable: false });
+          }
+          return;
+        }
+      } else {
+        turnIntent = "chat";
+      }
+    }
+
+    const simpleFastPath = deterministicFastChat || turnIntent === "chat";
     const userSkills = ensureUserOtexSkills(user.id);
 
-    // Fast coding-specialist conversational path (matches Chat speed with minimal/low thinking + live token streaming)
+    // Fast coding-specialist conversational path (gemini-3.5-flash-lite first with minimal/low thinking + live token streaming)
     if (simpleFastPath) {
       try {
         const apiKey = getOtenApiKey();
         if (!apiKey) throw new Error("Server AI engine is not configured.");
         const ai = getGeminiClient(apiKey);
-        const fastModel =
-          requestedModel === "oten-fast" ? "oten-fast" : "oten-pro";
         const fastCandidates = buildOtexCandidateList({
-          requestedModel: fastModel,
-          preferredModel: "oten-pro",
-          fallbackModel: "oten-fast",
+          requestedModel: "oten-fast",
+          preferredModel: "oten-fast",
+          fallbackModel: "oten-pro",
         });
         const fastThinking: OtexThinkingLevel =
-          intelligenceMode === "low" || message.length <= 90 ? "minimal" : "low";
+          intelligenceMode === "low" || message.length <= 140 ? "minimal" : "low";
         const fastSkillSelection = selectAndLoadSkillsForTask(userSkills, {
           message,
           projectType: project?.stack,
@@ -12917,10 +13996,11 @@ ${langInstruction}`;
           systemInstruction: [
             "You are OTEX Code — the fast, coding-specialized senior software engineer inside OTen.",
             "You chat as naturally, warmly, and quickly as OTen Chat, while being noticeably stronger at software engineering, architecture, debugging, APIs, security, and practical code examples.",
-            "HONESTY RULE: In this quick-chat turn you have NOT edited, deleted, or created any project files. NEVER pretend or claim you cleaned, fixed, updated, or deleted files. If something is unclear or the user says you misunderstood, acknowledge honestly what project/files are open and ask what exact change they want.",
+            "THINK-FIRST RULE: Directly answer what the user actually wrote. Understand complaints, feedback, questions, and ideas as conversation — NEVER start building or claim you are scaffolding files unless they explicitly ask you to build/edit.",
+            "HONESTY RULE: In this quick-chat turn you have NOT edited, deleted, or created any project files. NEVER pretend or claim you cleaned, fixed, updated, built, or deleted files. If the user says you misunderstood or gave nonsense before, acknowledge it honestly and directly, explain briefly what project/files are currently open (if any), and ask what exact action they want.",
             "When the user asks for project ideas (e.g. projects to build together), propose concrete, modern, impressive ideas with a short pitch, recommended tech stack, and first MVP step — and offer to build any chosen idea directly into their project.",
             "NEVER dump full multi-file website/app starter code blocks in chat telling the user to copy-paste them manually; files are created automatically by the OTEX Code builder when the user asks to build/create.",
-            "For casual greetings or simple chat, stay concise and natural (1-3 sentences). For coding questions or project brainstorming, give crisp, structured, actionable engineering answers.",
+            "For casual greetings, complaints, or simple chat, stay concise, clear, and natural (1-3 sentences). For coding questions or project brainstorming, give crisp, structured, actionable engineering answers.",
             OTEX_DARIJA_GLOSSARY,
             DARIJA_ARABIC_RULE,
             "For all other languages (Arabic, English, French, Spanish, Russian), match the user's language.",
@@ -12928,9 +14008,9 @@ ${langInstruction}`;
           userPrompt: fastPrompt,
           thinkingLevel: fastThinking,
           mode: fastThinking === "minimal" ? "low" : "medium",
-          totalBudgetMs: 35_000,
-          firstEventTimeoutMs: 20_000,
-          stallTimeoutMs: 12_000,
+          totalBudgetMs: 25_000,
+          firstEventTimeoutMs: 12_000,
+          stallTimeoutMs: 10_000,
           maxRetriesPerModel: 1,
           callerSignal: reqAbortController.signal,
           onTextDelta: (delta) => {
@@ -13006,10 +14086,10 @@ ${langInstruction}`;
         }
         return;
       } catch (err) {
-        const classified = classifyOtexAiError(err, { model: requestedModel === "auto" ? "oten-pro" : requestedModel, clientAborted: reqAbortController.signal.aborted });
+        const classified = classifyOtexAiError(err, { model: "oten-fast", clientAborted: reqAbortController.signal.aborted });
+        releaseDedupe();
+        cleanupRequestLifecycle();
         if (classified.isClientAbort) {
-          releaseDedupe();
-          cleanupRequestLifecycle();
           if (opts.streamMode) {
             if (!res.writableEnded) res.end();
           } else if (!res.writableEnded) {
@@ -13017,7 +14097,28 @@ ${langInstruction}`;
           }
           return;
         }
-        console.warn("[otex-ai]", JSON.stringify({ event: "fast_path_fallback", errorKind: classified.kind, statusCode: classified.statusCode }));
+        // NEVER silently fall back from a failed normal chat turn into the heavy monolithic builder!
+        const status = httpStatusForOtexErrorKind(classified.kind);
+        const friendly =
+          err instanceof OtexAiError
+            ? err.message
+            : formatOtexFriendlyError(classified, { mode: intelligenceMode, model: classified.model });
+        console.warn("[otex-ai]", JSON.stringify({ event: "fast_chat_failed", errorKind: classified.kind, statusCode: status }));
+        logAudit("ai", "otex_chat", project?.name || "general", "FAILED", `fast=true,kind=${classified.kind},status=${status}`, user.id);
+        const errorBody = {
+          error: friendly,
+          error_kind: classified.kind,
+          retryable: true,
+          conversation: getUserOtexConversationById(conversationId, user.id),
+          user_message: userMessage,
+        };
+        if (opts.streamMode) {
+          emitSse("error", errorBody);
+          if (!res.writableEnded) res.end();
+        } else if (!res.writableEnded) {
+          res.status(status).json(errorBody);
+        }
+        return;
       }
     }
 
@@ -13044,9 +14145,7 @@ ${langInstruction}`;
       .map((r) => `${r.role === "assistant" ? "OTEX Code" : "User"}: ${r.content.slice(0, intelligenceMode === "low" ? 600 : 1600)}`)
       .join("\n\n");
 
-    // Incremental multi-step builder for new project / empty starter project / direct build commands.
-    // If the active project is empty/starter (<=1 non-README file) OR the user names the active project,
-    // build directly INSIDE that active project instead of spawning a duplicate project.
+    // Incremental multi-step builder for explicitly classified build_project turns only.
     const nonReadmeFiles = allFiles.filter((f) => !/^readme(\.md)?$/i.test(f.path));
     const isStarterOrEmptyProject = Boolean(project) && nonReadmeFiles.length <= 1;
     const mentionsActiveProject = Boolean(
@@ -13061,7 +14160,8 @@ ${langInstruction}`;
     const wantsNewStandaloneProject =
       isNewProjectBuildRequest(message) && !isStarterOrEmptyProject && !mentionsActiveProject && !targetsActiveWorkspace;
     const useIncrementalPath =
-      isMultiFileProjectRequest(message, Boolean(project)) &&
+      turnIntent === "build_project" &&
+      (isMultiFileProjectRequest(message, Boolean(project)) || clearlyExplicitBuildOrWrite || assistantOfferedBuildFollowup) &&
       (!project || isStarterOrEmptyProject || wantsNewStandaloneProject || mentionsActiveProject || targetsActiveWorkspace || autoApply);
 
     const requestedDesignOptions = normalizeOtexDesignOptions(req.body?.design_options);
@@ -15316,6 +16416,13 @@ ${langInstruction}`;
     __otenPluginOAuthStates?: Map<string, PluginPendingState>;
     __otenPluginStartTickets?: Map<string, PluginStartTicket>;
     __otenPluginOAuthCallback?: (rq: express.Request, rs: express.Response) => Promise<void>;
+    __otenPluginStatusHelper?: (uid: number | undefined, gToken?: string) => PluginStatusSnapshot;
+    __otenPluginToolRunner?: (
+      uid: number,
+      toolName: string,
+      args: Record<string, unknown>,
+      runtimeCtx?: { googleAccessToken?: string }
+    ) => Promise<Record<string, unknown>>;
     __otenGithubToolRunner?: (
       uid: number,
       toolName: string,
@@ -15505,9 +16612,9 @@ ${langInstruction}`;
 
   const getUserPluginToken = (userId: number, provider: PluginOAuthProvider) => {
     const row = sqlite
-      .prepare("SELECT access_token, refresh_token, account_label, scope, updated_at FROM user_plugin_connections WHERE user_id = ? AND provider = ?")
+      .prepare("SELECT access_token, refresh_token, account_label, scope, expires_at, updated_at FROM user_plugin_connections WHERE user_id = ? AND provider = ?")
       .get(userId, provider) as
-      | { access_token: string; refresh_token: string; account_label: string; scope: string; updated_at: string }
+      | { access_token: string; refresh_token: string; account_label: string; scope: string; expires_at: string; updated_at: string }
       | undefined;
     return row || null;
   };
@@ -15564,11 +16671,97 @@ ${langInstruction}`;
   };
 
   const extractGoogleTokenFromRequest = (req: express.Request): string => {
-    const custom = String(req.headers["x-google-access-token"] || "").trim();
-    if (custom) return custom;
-    const authHeader = String(req.headers.authorization || "").trim();
-    if (authHeader.toLowerCase().startsWith("bearer ")) return authHeader.slice(7).trim();
-    return "";
+    return String(req.headers["x-google-access-token"] || "").trim();
+  };
+
+  const getValidPluginAccessToken = async (
+    userId: number,
+    provider: PluginOAuthProvider
+  ): Promise<{ token: string; scope: string; accountLabel: string } | null> => {
+    const conn = getUserPluginToken(userId, provider);
+    if (!conn?.access_token) return null;
+
+    const expiresMs = conn.expires_at ? Date.parse(conn.expires_at) : 0;
+    const isNearExpiry = Boolean(expiresMs && Number.isFinite(expiresMs) && expiresMs - Date.now() < 60_000);
+    if (!isNearExpiry || !conn.refresh_token || provider === "github") {
+      return { token: conn.access_token, scope: conn.scope || "", accountLabel: conn.account_label || "" };
+    }
+
+    const creds = getPluginCredentials(provider);
+    if (!creds) {
+      return { token: conn.access_token, scope: conn.scope || "", accountLabel: conn.account_label || "" };
+    }
+
+    try {
+      const basicAuth = `Basic ${Buffer.from(`${creds.clientId}:${creds.clientSecret}`).toString("base64")}`;
+      const tokenUrl =
+        provider === "canva"
+          ? "https://api.canva.com/rest/v1/oauth/token"
+          : "https://accounts.spotify.com/api/token";
+      const body = new URLSearchParams({
+        grant_type: "refresh_token",
+        refresh_token: conn.refresh_token,
+      });
+      const resp = await fetch(tokenUrl, {
+        method: "POST",
+        headers: {
+          Authorization: basicAuth,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body,
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!resp.ok) {
+        return { token: conn.access_token, scope: conn.scope || "", accountLabel: conn.account_label || "" };
+      }
+      const data = (await resp.json()) as {
+        access_token?: string;
+        refresh_token?: string;
+        scope?: string;
+        expires_in?: number;
+      };
+      if (!data.access_token) {
+        return { token: conn.access_token, scope: conn.scope || "", accountLabel: conn.account_label || "" };
+      }
+      const newScope = data.scope || conn.scope || "";
+      saveUserPluginToken(
+        userId,
+        provider,
+        data.access_token,
+        data.refresh_token || conn.refresh_token,
+        conn.account_label || "",
+        newScope,
+        data.expires_in
+      );
+      return { token: data.access_token, scope: newScope, accountLabel: conn.account_label || "" };
+    } catch {
+      return { token: conn.access_token, scope: conn.scope || "", accountLabel: conn.account_label || "" };
+    }
+  };
+
+  pluginGlobal.__otenPluginStatusHelper = (uid, gToken) => {
+    const hasGoogle = Boolean(gToken && gToken.trim());
+    const build = (p: PluginOAuthProvider) => {
+      const configured = Boolean(getPluginCredentials(p));
+      const conn = uid ? getUserPluginToken(uid, p) : null;
+      const connected = Boolean(conn?.access_token);
+      const missingScope =
+        p === "canva" && connected && Boolean(conn?.scope) && !hasRequiredCanvaWriteScopes(conn?.scope);
+      return {
+        configured,
+        connected,
+        missingScope,
+        account_label: conn?.account_label || null,
+        scope: conn?.scope || null,
+      };
+    };
+    return {
+      github: build("github"),
+      canva: build("canva"),
+      spotify: build("spotify"),
+      gmail: { configured: true, connected: hasGoogle },
+      drive: { configured: true, connected: hasGoogle },
+    };
   };
 
   const encodeBase64Url = (input: string | Buffer): string =>
@@ -15600,7 +16793,7 @@ ${langInstruction}`;
         response_type: "code",
         client_id: creds.clientId,
         redirect_uri: redirectUri,
-        scope: "design:meta:read",
+        scope: CANVA_FULL_SCOPES,
         state,
       });
       return `https://www.canva.com/api/oauth/authorize?${params.toString().replace(/\+/g, "%20")}`;
@@ -15615,6 +16808,116 @@ ${langInstruction}`;
     });
     return `https://accounts.spotify.com/authorize?${params.toString().replace(/\+/g, "%20")}`;
   };
+
+  // Private Vault (zero-knowledge metadata + 2FA lock status; never stores plaintext secrets or passwords)
+  app.get("/api/vault/2fa", (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const row = sqlite
+      .prepare("SELECT two_factor_enabled, totp_key_hash, locked_at FROM user_vault_2fa WHERE user_id = ?")
+      .get(user.id) as { two_factor_enabled: number; totp_key_hash: string; locked_at: string | null } | undefined;
+    res.json({
+      two_factor_enabled: Boolean(row?.two_factor_enabled),
+      totp_key_hash: row?.totp_key_hash || "",
+      locked_at: row?.locked_at || null,
+    });
+  });
+
+  app.post("/api/vault/2fa/lock", (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const hash = String(req.body?.totp_key_hash || "").trim();
+    if (!/^[a-fA-F0-9]{64}$/.test(hash)) {
+      res.status(400).json({ error: "Invalid TOTP key hash." });
+      return;
+    }
+    const existing = sqlite
+      .prepare("SELECT two_factor_enabled, totp_key_hash FROM user_vault_2fa WHERE user_id = ?")
+      .get(user.id) as { two_factor_enabled: number; totp_key_hash: string } | undefined;
+    if (existing?.two_factor_enabled && existing.totp_key_hash && existing.totp_key_hash !== hash) {
+      res.status(409).json({ error: "2FA is already locked to another device key for this account." });
+      return;
+    }
+    const now = utcNow();
+    sqlite
+      .prepare(
+        `INSERT INTO user_vault_2fa (user_id, two_factor_enabled, totp_key_hash, locked_at, updated_at)
+         VALUES (?, 1, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           two_factor_enabled = 1,
+           totp_key_hash = excluded.totp_key_hash,
+           locked_at = COALESCE(user_vault_2fa.locked_at, excluded.locked_at),
+           updated_at = excluded.updated_at`
+      )
+      .run(user.id, hash.toLowerCase(), now, now);
+    res.json({ ok: true });
+  });
+
+  app.get("/api/vault/projects", (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const rows = sqlite
+      .prepare(
+        "SELECT project_id, name, description, file_count, total_plain_bytes FROM user_vault_projects WHERE user_id = ? ORDER BY updated_at DESC LIMIT 200"
+      )
+      .all(user.id) as Array<{
+      project_id: string;
+      name: string;
+      description: string;
+      file_count: number;
+      total_plain_bytes: number;
+    }>;
+    res.json({
+      projects: rows.map((r) => ({
+        id: r.project_id,
+        ownerId: String(user.id),
+        name: r.name,
+        description: r.description,
+        fileCount: Number(r.file_count || 0),
+        totalPlainBytes: Number(r.total_plain_bytes || 0),
+      })),
+    });
+  });
+
+  app.post("/api/vault/projects", (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const id = String(req.body?.id || "").trim();
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)) {
+      res.status(400).json({ error: "Invalid vault project id." });
+      return;
+    }
+    const name = String(req.body?.name || "Untitled Project").trim().slice(0, 64) || "Untitled Project";
+    const description = String(req.body?.description || "").trim().slice(0, 140);
+    const fileCount = Math.max(0, Math.min(100000, Math.round(Number(req.body?.fileCount || 0))));
+    const totalPlainBytes = Math.max(0, Math.min(50000000000, Math.round(Number(req.body?.totalPlainBytes || 0))));
+    const now = utcNow();
+    sqlite
+      .prepare(
+        `INSERT INTO user_vault_projects (user_id, project_id, name, description, file_count, total_plain_bytes, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, project_id) DO UPDATE SET
+           name = excluded.name,
+           description = excluded.description,
+           file_count = excluded.file_count,
+           total_plain_bytes = excluded.total_plain_bytes,
+           updated_at = excluded.updated_at`
+      )
+      .run(user.id, id, name, description, fileCount, totalPlainBytes, now);
+    res.json({ ok: true });
+  });
+
+  app.delete("/api/vault/projects/:projectId", (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const id = String(req.params["projectId"] || "").trim();
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)) {
+      res.status(400).json({ error: "Invalid vault project id." });
+      return;
+    }
+    sqlite.prepare("DELETE FROM user_vault_projects WHERE user_id = ? AND project_id = ?").run(user.id, id);
+    res.json({ ok: true });
+  });
 
   app.get("/api/plugins/status", (req, res) => {
     const user = requireAuth(req, res);
@@ -16206,19 +17509,24 @@ ${langInstruction}`;
 
   async function githubApiRequest<T>(
     token: string,
-    apiPath: string
+    apiPath: string,
+    reqOpts: { method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; body?: unknown } = {}
   ): Promise<
     | { ok: true; status: number; data: T; scopes: string }
     | { ok: false; status: number; error: string; reconnectRequired?: boolean }
   > {
     try {
+      const method = reqOpts.method || "GET";
       const resp = await fetch(`https://api.github.com${apiPath}`, {
+        method,
         headers: {
           Authorization: `Bearer ${token}`,
           Accept: "application/vnd.github+json",
           "User-Agent": "OTen-AI-Workspace",
           "X-GitHub-Api-Version": "2022-11-28",
+          ...(reqOpts.body !== undefined ? { "Content-Type": "application/json" } : {}),
         },
+        ...(reqOpts.body !== undefined ? { body: JSON.stringify(reqOpts.body) } : {}),
         signal: AbortSignal.timeout(12000),
       });
       const scopes = resp.headers.get("x-oauth-scopes") || "";
@@ -16614,80 +17922,1317 @@ ${langInstruction}`;
     res.json(out.payload);
   });
 
-  // Canva Designs
+  // Canva Connect Actions & Endpoints (with automatic token refresh & scope checks)
+  async function executeCanvaAction(
+    userId: number,
+    action:
+      | "list_designs"
+      | "create_design"
+      | "get_design"
+      | "list_brand_templates"
+      | "autofill_template"
+      | "create_folder"
+      | "list_folders"
+      | "rename_folder"
+      | "move_item_to_folder",
+    opts: {
+      query?: string;
+      title?: string;
+      preset?: string;
+      width?: number;
+      height?: number;
+      designId?: string;
+      brandTemplateId?: string;
+      data?: Record<string, { type: "text"; text: string }>;
+      folderName?: string;
+      folderId?: string;
+      parentFolderId?: string;
+      itemId?: string;
+      toFolderId?: string;
+    } = {}
+  ): Promise<
+    | { ok: true; payload: Record<string, unknown> }
+    | { ok: false; status: number; error: string; reconnectRequired?: boolean; missingScope?: boolean }
+  > {
+    const authInfo = await getValidPluginAccessToken(userId, "canva");
+    if (!authInfo?.token) {
+      return {
+        ok: false,
+        status: 401,
+        reconnectRequired: true,
+        error: "Canva is not connected. Click Connect Canva to grant access.",
+      };
+    }
+
+    if (action === "create_design" && authInfo.scope && !hasRequiredCanvaWriteScopes(authInfo.scope)) {
+      return {
+        ok: false,
+        status: 403,
+        reconnectRequired: true,
+        missingScope: true,
+        error: "Canva needs write permission (design:content:write). Click Grant Canva Access to reconnect.",
+      };
+    }
+    if (
+      (action === "list_brand_templates" || action === "autofill_template") &&
+      authInfo.scope &&
+      !hasCanvaBrandTemplateScope(authInfo.scope)
+    ) {
+      return {
+        ok: false,
+        status: 403,
+        reconnectRequired: true,
+        missingScope: true,
+        error: "Canva needs Brand Template permission. Click Grant Canva Access to reconnect.",
+      };
+    }
+    if (action === "list_folders" && authInfo.scope && !hasCanvaFolderReadScope(authInfo.scope)) {
+      return {
+        ok: false,
+        status: 403,
+        reconnectRequired: true,
+        missingScope: true,
+        error: "Canva needs folder read permission (folder:read). Click Update Access to reconnect Canva.",
+      };
+    }
+    if (
+      (action === "create_folder" || action === "rename_folder" || action === "move_item_to_folder") &&
+      authInfo.scope &&
+      !hasCanvaFolderWriteScope(authInfo.scope)
+    ) {
+      return {
+        ok: false,
+        status: 403,
+        reconnectRequired: true,
+        missingScope: true,
+        error: "Canva needs folder write permission (folder:write). Enable folder:write in Canva Developer Portal and reconnect.",
+      };
+    }
+
+    try {
+      if (action === "list_designs") {
+        const qs = new URLSearchParams({ limit: "15" });
+        if (opts.query?.trim()) qs.set("query", opts.query.trim().slice(0, 80));
+        const apiResp = await fetch(`https://api.canva.com/rest/v1/designs?${qs.toString()}`, {
+          headers: { Authorization: `Bearer ${authInfo.token}` },
+          signal: AbortSignal.timeout(12000),
+        });
+        const data = (await apiResp.json().catch(() => ({}))) as {
+          items?: Array<{ id: string; title?: string; updated_at?: number; urls?: { view_url?: string; edit_url?: string } }>;
+          message?: string;
+        };
+        if (!apiResp.ok) {
+          return {
+            ok: false,
+            status: apiResp.status === 401 ? 401 : apiResp.status === 403 ? 403 : 400,
+            reconnectRequired: apiResp.status === 401 || apiResp.status === 403,
+            missingScope: apiResp.status === 403,
+            error: data.message || "Failed to load Canva designs.",
+          };
+        }
+        return {
+          ok: true,
+          payload: {
+            designs: (data.items || []).map((d) => ({
+              id: d.id,
+              title: d.title || "Untitled Design",
+              updated_at: d.updated_at,
+              urls: d.urls,
+            })),
+          },
+        };
+      }
+
+      if (action === "create_design") {
+        const resolved = resolveCanvaDesignType(opts.preset, opts.width, opts.height);
+        const safeTitle = String(opts.title || "OTen Design").trim().slice(0, 120) || "OTen Design";
+        const apiResp = await fetch("https://api.canva.com/rest/v1/designs", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${authInfo.token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            design_type: resolved.designType,
+            title: safeTitle,
+          }),
+          signal: AbortSignal.timeout(15000),
+        });
+        const data = (await apiResp.json().catch(() => ({}))) as {
+          design?: { id?: string; title?: string; urls?: { view_url?: string; edit_url?: string } };
+          message?: string;
+        };
+        if (!apiResp.ok || !data.design?.id) {
+          return {
+            ok: false,
+            status: apiResp.status === 401 ? 401 : apiResp.status === 403 ? 403 : 400,
+            reconnectRequired: apiResp.status === 401 || apiResp.status === 403,
+            missingScope: apiResp.status === 403,
+            error: data.message || "Could not create Canva design. Make sure Canva write scopes are enabled.",
+          };
+        }
+        return {
+          ok: true,
+          payload: {
+            design: {
+              id: data.design.id,
+              title: data.design.title || safeTitle,
+              edit_url: data.design.urls?.edit_url,
+              view_url: data.design.urls?.view_url,
+              preset_label: resolved.label,
+              width: resolved.width,
+              height: resolved.height,
+            },
+          },
+        };
+      }
+
+      if (action === "get_design") {
+        const designId = String(opts.designId || "").trim();
+        if (!designId || !/^[a-zA-Z0-9_-]{3,80}$/.test(designId)) {
+          return { ok: false, status: 400, error: "Invalid Canva design ID." };
+        }
+        const apiResp = await fetch(`https://api.canva.com/rest/v1/designs/${encodeURIComponent(designId)}`, {
+          headers: { Authorization: `Bearer ${authInfo.token}` },
+          signal: AbortSignal.timeout(12000),
+        });
+        const data = (await apiResp.json().catch(() => ({}))) as {
+          design?: { id?: string; title?: string; updated_at?: number; urls?: { view_url?: string; edit_url?: string } };
+          message?: string;
+        };
+        if (!apiResp.ok || !data.design) {
+          return {
+            ok: false,
+            status: apiResp.status === 401 ? 401 : apiResp.status === 403 ? 403 : 400,
+            reconnectRequired: apiResp.status === 401 || apiResp.status === 403,
+            error: data.message || "Failed to fetch Canva design.",
+          };
+        }
+        return {
+          ok: true,
+          payload: {
+            design: {
+              id: data.design.id,
+              title: data.design.title || "Untitled Design",
+              updated_at: data.design.updated_at,
+              edit_url: data.design.urls?.edit_url,
+              view_url: data.design.urls?.view_url,
+            },
+          },
+        };
+      }
+
+      if (action === "list_brand_templates") {
+        const qs = new URLSearchParams({ limit: "20" });
+        if (opts.query?.trim()) qs.set("query", opts.query.trim().slice(0, 80));
+        const apiResp = await fetch(`https://api.canva.com/rest/v1/brand-templates?${qs.toString()}`, {
+          headers: { Authorization: `Bearer ${authInfo.token}` },
+          signal: AbortSignal.timeout(12000),
+        });
+        const data = (await apiResp.json().catch(() => ({}))) as {
+          items?: Array<{
+            id: string;
+            title?: string;
+            view_url?: string;
+            create_url?: string;
+            thumbnail?: { url?: string };
+            updated_at?: number;
+          }>;
+          message?: string;
+        };
+        if (!apiResp.ok) {
+          return {
+            ok: false,
+            status: apiResp.status === 401 ? 401 : apiResp.status === 403 ? 403 : 400,
+            reconnectRequired: apiResp.status === 401 || apiResp.status === 403,
+            missingScope: apiResp.status === 403,
+            error:
+              apiResp.status === 403
+                ? "Brand Templates require Canva Pro/Enterprise and brandtemplate:meta:read scope."
+                : data.message || "Failed to load Canva Brand Templates.",
+          };
+        }
+        return {
+          ok: true,
+          payload: {
+            templates: (data.items || []).map((t) => ({
+              id: t.id,
+              title: t.title || "Brand Template",
+              view_url: t.view_url,
+              create_url: t.create_url,
+              thumbnail_url: t.thumbnail?.url,
+              updated_at: t.updated_at,
+            })),
+            ...(data.items && data.items.length === 0
+              ? { note: "No Brand Templates found (Canva Brand Templates require Canva Pro/Enterprise)." }
+              : {}),
+          },
+        };
+      }
+
+      if (action === "create_folder") {
+        const name = String(opts.folderName || "").trim().slice(0, 255);
+        if (!name) return { ok: false, status: 400, error: "Folder name is required." };
+        const parentId = String(opts.parentFolderId || "root").trim() || "root";
+        if (parentId !== "root" && !/^[a-zA-Z0-9_-]{3,80}$/.test(parentId)) {
+          return { ok: false, status: 400, error: "Invalid parent folder ID." };
+        }
+        const apiResp = await fetch("https://api.canva.com/rest/v1/folders", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${authInfo.token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ name, parent_folder_id: parentId }),
+          signal: AbortSignal.timeout(12000),
+        });
+        const data = (await apiResp.json().catch(() => ({}))) as {
+          folder?: { id?: string; name?: string; created_at?: number; updated_at?: number };
+          message?: string;
+        };
+        if (!apiResp.ok || !data.folder?.id) {
+          return {
+            ok: false,
+            status: apiResp.status === 401 ? 401 : apiResp.status === 403 ? 403 : 400,
+            reconnectRequired: apiResp.status === 401 || apiResp.status === 403,
+            missingScope: apiResp.status === 403,
+            error: data.message || "Could not create Canva folder. Ensure folder:write scope is enabled.",
+          };
+        }
+        return {
+          ok: true,
+          payload: {
+            folder: {
+              id: data.folder.id,
+              name: data.folder.name || name,
+              created_at: data.folder.created_at,
+              updated_at: data.folder.updated_at,
+              folder_url: `https://www.canva.com/folder/${encodeURIComponent(data.folder.id)}`,
+            },
+          },
+        };
+      }
+
+      if (action === "list_folders") {
+        const folderId = String(opts.folderId || "root").trim() || "root";
+        if (folderId !== "root" && !/^[a-zA-Z0-9_-]{3,80}$/.test(folderId)) {
+          return { ok: false, status: 400, error: "Invalid Canva folder ID." };
+        }
+        const apiResp = await fetch(
+          `https://api.canva.com/rest/v1/folders/${encodeURIComponent(folderId)}/items?limit=50`,
+          {
+            headers: { Authorization: `Bearer ${authInfo.token}` },
+            signal: AbortSignal.timeout(12000),
+          }
+        );
+        const data = (await apiResp.json().catch(() => ({}))) as {
+          items?: Array<{
+            type?: string;
+            folder?: { id?: string; name?: string; created_at?: number; updated_at?: number };
+            design?: { id?: string; title?: string; urls?: { edit_url?: string; view_url?: string } };
+          }>;
+          message?: string;
+        };
+        if (!apiResp.ok) {
+          return {
+            ok: false,
+            status: apiResp.status === 401 ? 401 : apiResp.status === 403 ? 403 : 400,
+            reconnectRequired: apiResp.status === 401 || apiResp.status === 403,
+            missingScope: apiResp.status === 403,
+            error: data.message || "Could not list Canva folders. Ensure folder:read scope is enabled.",
+          };
+        }
+        const items = data.items || [];
+        const folders = items
+          .filter((i) => i.type === "folder" && i.folder?.id)
+          .map((i) => ({
+            id: i.folder!.id!,
+            name: i.folder!.name || "Untitled Folder",
+            created_at: i.folder!.created_at,
+            updated_at: i.folder!.updated_at,
+            folder_url: `https://www.canva.com/folder/${encodeURIComponent(i.folder!.id!)}`,
+          }));
+        const designs = items
+          .filter((i) => i.type === "design" && i.design?.id)
+          .map((i) => ({
+            id: i.design!.id!,
+            title: i.design!.title || "Untitled Design",
+            urls: i.design!.urls,
+          }));
+        return { ok: true, payload: { folder_id: folderId, folders, designs } };
+      }
+
+      if (action === "rename_folder") {
+        const folderId = String(opts.folderId || "").trim();
+        const name = String(opts.folderName || "").trim().slice(0, 255);
+        if (!folderId || !/^[a-zA-Z0-9_-]{3,80}$/.test(folderId) || !name) {
+          return { ok: false, status: 400, error: "Valid folder ID and new name are required." };
+        }
+        const apiResp = await fetch(`https://api.canva.com/rest/v1/folders/${encodeURIComponent(folderId)}`, {
+          method: "PATCH",
+          headers: {
+            Authorization: `Bearer ${authInfo.token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ name }),
+          signal: AbortSignal.timeout(12000),
+        });
+        const data = (await apiResp.json().catch(() => ({}))) as {
+          folder?: { id?: string; name?: string; updated_at?: number };
+          message?: string;
+        };
+        if (!apiResp.ok) {
+          return {
+            ok: false,
+            status: apiResp.status === 401 ? 401 : apiResp.status === 403 ? 403 : 400,
+            reconnectRequired: apiResp.status === 401 || apiResp.status === 403,
+            missingScope: apiResp.status === 403,
+            error: data.message || "Could not rename Canva folder.",
+          };
+        }
+        return {
+          ok: true,
+          payload: {
+            folder: {
+              id: data.folder?.id || folderId,
+              name: data.folder?.name || name,
+              updated_at: data.folder?.updated_at,
+              folder_url: `https://www.canva.com/folder/${encodeURIComponent(data.folder?.id || folderId)}`,
+            },
+          },
+        };
+      }
+
+      if (action === "move_item_to_folder") {
+        const itemId = String(opts.itemId || "").trim();
+        const toFolderId = String(opts.toFolderId || "").trim();
+        if (
+          !itemId ||
+          !/^[a-zA-Z0-9_-]{3,80}$/.test(itemId) ||
+          !toFolderId ||
+          (toFolderId !== "root" && !/^[a-zA-Z0-9_-]{3,80}$/.test(toFolderId))
+        ) {
+          return { ok: false, status: 400, error: "Valid item ID and destination folder ID are required." };
+        }
+        const apiResp = await fetch("https://api.canva.com/rest/v1/folders/move", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${authInfo.token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ item_id: itemId, to_folder_id: toFolderId }),
+          signal: AbortSignal.timeout(12000),
+        });
+        if (!apiResp.ok) {
+          const errData = (await apiResp.json().catch(() => ({}))) as { message?: string };
+          return {
+            ok: false,
+            status: apiResp.status === 401 ? 401 : apiResp.status === 403 ? 403 : 400,
+            reconnectRequired: apiResp.status === 401 || apiResp.status === 403,
+            missingScope: apiResp.status === 403,
+            error: errData.message || "Could not move item into Canva folder.",
+          };
+        }
+        return {
+          ok: true,
+          payload: {
+            moved: true,
+            item_id: itemId,
+            to_folder_id: toFolderId,
+            folder_url:
+              toFolderId === "root"
+                ? "https://www.canva.com/projects"
+                : `https://www.canva.com/folder/${encodeURIComponent(toFolderId)}`,
+          },
+        };
+      }
+
+      // autofill_template
+      const tplId = String(opts.brandTemplateId || "").trim();
+      if (!tplId || !/^[a-zA-Z0-9_-]{3,120}$/.test(tplId)) {
+        return { ok: false, status: 400, error: "Invalid Canva Brand Template ID." };
+      }
+      const apiResp = await fetch("https://api.canva.com/rest/v1/autofills", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${authInfo.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          brand_template_id: tplId,
+          title: String(opts.title || "OTen Autofill Design").slice(0, 120),
+          data: opts.data || {},
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+      const data = (await apiResp.json().catch(() => ({}))) as {
+        job?: {
+          id?: string;
+          status?: string;
+          result?: { design?: { id?: string; title?: string; urls?: { edit_url?: string; view_url?: string } } };
+        };
+        message?: string;
+      };
+      if (!apiResp.ok || !data.job) {
+        return {
+          ok: false,
+          status: apiResp.status === 401 ? 401 : apiResp.status === 403 ? 403 : 400,
+          reconnectRequired: apiResp.status === 401 || apiResp.status === 403,
+          missingScope: apiResp.status === 403,
+          error: data.message || "Could not autofill Canva Brand Template.",
+        };
+      }
+      const d = data.job.result?.design;
+      return {
+        ok: true,
+        payload: {
+          job: {
+            id: data.job.id,
+            status: data.job.status,
+            ...(d
+              ? {
+                  design: {
+                    id: d.id,
+                    title: d.title || opts.title || "OTen Autofill Design",
+                    edit_url: d.urls?.edit_url,
+                    view_url: d.urls?.view_url,
+                  },
+                }
+              : {}),
+          },
+        },
+      };
+    } catch {
+      return { ok: false, status: 500, error: "Could not reach Canva API." };
+    }
+  }
+
+  // Register unified plugin tool runner (GitHub + Canva + Gmail + Drive + Spotify)
+  pluginGlobal.__otenPluginToolRunner = async (uid, toolName, args, runtimeCtx) => {
+    if (toolName.startsWith("github_")) {
+      const conn = getUserPluginToken(uid, "github");
+      if (!conn?.access_token) {
+        return {
+          success: false,
+          plugin_provider: "github",
+          not_connected: true,
+          reconnect_required: true,
+          error: "GitHub is not connected. Click Connect GitHub to continue.",
+        };
+      }
+      if (toolName === "github_create_repo") {
+        const name = String(args.name || "").trim();
+        if (!isValidGithubSegment(name)) {
+          return { success: false, error: "Invalid GitHub repository name." };
+        }
+        const desc = appendBuiltWithOtenDescription(
+          typeof args.description === "string" ? args.description : undefined
+        );
+        const created = await githubApiRequest<{
+          id: number;
+          name: string;
+          full_name: string;
+          html_url: string;
+          private: boolean;
+          default_branch?: string;
+        }>(conn.access_token, "/user/repos", {
+          method: "POST",
+          body: {
+            name,
+            description: desc,
+            private: Boolean(args.private),
+            auto_init: true,
+          },
+        });
+        if (!created.ok) {
+          return {
+            success: false,
+            plugin_provider: "github",
+            error: created.error,
+            ...(created.reconnectRequired ? { reconnect_required: true } : {}),
+          };
+        }
+        const [ownerLogin, createdName] = String(created.data.full_name || "").split("/");
+        if (ownerLogin && createdName) {
+          await githubApiRequest(
+            conn.access_token,
+            `/repos/${encodeURIComponent(ownerLogin)}/${encodeURIComponent(createdName)}/topics`,
+            { method: "PUT", body: { names: ["built-with-oten", "oten-studio"] } }
+          ).catch(() => null);
+        }
+        return { success: true, repo: created.data };
+      }
+      if (toolName === "github_create_issue") {
+        const owner = String(args.owner || "").trim();
+        const repo = String(args.repo || "").trim();
+        const title = String(args.title || "").trim().slice(0, 200);
+        if (!isValidGithubSegment(owner) || !isValidGithubSegment(repo) || !title) {
+          return { success: false, error: "Valid owner, repo, and issue title are required." };
+        }
+        const created = await githubApiRequest<{
+          id: number;
+          number: number;
+          title: string;
+          html_url: string;
+          state: string;
+        }>(conn.access_token, `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues`, {
+          method: "POST",
+          body: { title, body: String(args.body || "").slice(0, 10000) },
+        });
+        if (!created.ok) {
+          return {
+            success: false,
+            plugin_provider: "github",
+            error: created.error,
+            ...(created.reconnectRequired ? { reconnect_required: true } : {}),
+          };
+        }
+        return { success: true, issue: created.data };
+      }
+      if (toolName === "github_create_or_update_file") {
+        const owner = String(args.owner || "").trim();
+        const repo = String(args.repo || "").trim();
+        const filePath = String(args.path || "").replace(/\\/g, "/").trim();
+        const content = String(args.content ?? "");
+        const branch = args.branch ? sanitizeGithubRef(args.branch) : "";
+        if (!isValidGithubSegment(owner) || !isValidGithubSegment(repo)) {
+          return { success: false, error: "Invalid repository owner or name." };
+        }
+        if (isSecretFilePath(filePath)) {
+          return { success: false, error: `Refusing to push sensitive file path '${filePath}' to GitHub.` };
+        }
+        if (!isSafeGithubFilePath(filePath)) {
+          return { success: false, error: `Invalid GitHub file path '${filePath}'.` };
+        }
+        const encodedPath = filePath.split("/").map(encodeURIComponent).join("/");
+        const apiPath = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}`;
+        let existingSha: string | undefined;
+        const existingResp = await githubApiRequest<{ sha?: string }>(
+          conn.access_token,
+          `${apiPath}${branch ? `?ref=${encodeURIComponent(branch)}` : ""}`
+        );
+        if (existingResp.ok && existingResp.data?.sha) {
+          existingSha = existingResp.data.sha;
+        }
+        const pushed = await githubApiRequest<{
+          content?: { path?: string; sha?: string; html_url?: string };
+        }>(conn.access_token, apiPath, {
+          method: "PUT",
+          body: {
+            message: String(args.message || `Update ${filePath}`).slice(0, 180),
+            content: Buffer.from(content, "utf-8").toString("base64"),
+            ...(branch ? { branch } : {}),
+            ...(existingSha ? { sha: existingSha } : {}),
+          },
+        });
+        if (!pushed.ok) {
+          return {
+            success: false,
+            plugin_provider: "github",
+            error: pushed.error,
+            ...(pushed.reconnectRequired ? { reconnect_required: true } : {}),
+          };
+        }
+        return {
+          success: true,
+          file: {
+            path: pushed.data.content?.path || filePath,
+            sha: pushed.data.content?.sha,
+            html_url: pushed.data.content?.html_url,
+          },
+        };
+      }
+      if (toolName === "github_create_branch") {
+        const owner = String(args.owner || "").trim();
+        const repo = String(args.repo || "").trim();
+        const branch = sanitizeGithubRef(args.branch);
+        if (!isValidGithubSegment(owner) || !isValidGithubSegment(repo) || !branch) {
+          return { success: false, plugin_provider: "github", error: "Valid owner, repo, and branch name are required." };
+        }
+        let baseBranch = args.from_branch ? sanitizeGithubRef(args.from_branch) : "";
+        if (!baseBranch) {
+          const repoInfo = await githubApiRequest<{ default_branch?: string }>(
+            conn.access_token,
+            `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`
+          );
+          if (!repoInfo.ok) {
+            return {
+              success: false,
+              plugin_provider: "github",
+              error: repoInfo.error,
+              ...(repoInfo.reconnectRequired ? { reconnect_required: true } : {}),
+            };
+          }
+          baseBranch = repoInfo.data.default_branch || "main";
+        }
+        const refInfo = await githubApiRequest<{ object?: { sha?: string } }>(
+          conn.access_token,
+          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/ref/heads/${encodeURIComponent(baseBranch)}`
+        );
+        if (!refInfo.ok || !refInfo.data.object?.sha) {
+          return {
+            success: false,
+            plugin_provider: "github",
+            error: !refInfo.ok ? refInfo.error : `Base branch '${baseBranch}' not found.`,
+            ...(!refInfo.ok && refInfo.reconnectRequired ? { reconnect_required: true } : {}),
+          };
+        }
+        const created = await githubApiRequest<{ ref?: string; url?: string }>(
+          conn.access_token,
+          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/refs`,
+          { method: "POST", body: { ref: `refs/heads/${branch}`, sha: refInfo.data.object.sha } }
+        );
+        if (!created.ok) {
+          return {
+            success: false,
+            plugin_provider: "github",
+            error: created.error,
+            ...(created.reconnectRequired ? { reconnect_required: true } : {}),
+          };
+        }
+        return {
+          success: true,
+          plugin_provider: "github",
+          branch: {
+            name: branch,
+            from: baseBranch,
+            sha: refInfo.data.object.sha,
+            html_url: `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/tree/${encodeURIComponent(branch)}`,
+          },
+        };
+      }
+      if (toolName === "github_create_pull_request") {
+        const owner = String(args.owner || "").trim();
+        const repo = String(args.repo || "").trim();
+        const title = String(args.title || "").trim().slice(0, 200);
+        const head = sanitizeGithubRef(args.head);
+        const base = args.base ? sanitizeGithubRef(args.base) : "main";
+        if (!isValidGithubSegment(owner) || !isValidGithubSegment(repo) || !title || !head || !base) {
+          return { success: false, plugin_provider: "github", error: "Valid owner, repo, title, head, and base are required." };
+        }
+        const created = await githubApiRequest<{
+          id: number;
+          number: number;
+          title: string;
+          html_url: string;
+          state: string;
+        }>(conn.access_token, `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls`, {
+          method: "POST",
+          body: { title, head, base, body: String(args.body || "").slice(0, 10000) },
+        });
+        if (!created.ok) {
+          return {
+            success: false,
+            plugin_provider: "github",
+            error: created.error,
+            ...(created.reconnectRequired ? { reconnect_required: true } : {}),
+          };
+        }
+        return { success: true, plugin_provider: "github", pull_request: created.data };
+      }
+      if (toolName === "github_delete_file") {
+        const owner = String(args.owner || "").trim();
+        const repo = String(args.repo || "").trim();
+        const filePath = String(args.path || "").replace(/\\/g, "/").trim();
+        const branch = args.branch ? sanitizeGithubRef(args.branch) : "";
+        if (!isValidGithubSegment(owner) || !isValidGithubSegment(repo)) {
+          return { success: false, plugin_provider: "github", error: "Invalid repository owner or name." };
+        }
+        if (isSecretFilePath(filePath) || !isSafeGithubFilePath(filePath)) {
+          return { success: false, plugin_provider: "github", error: `Invalid or protected file path '${filePath}'.` };
+        }
+        const encodedPath = filePath.split("/").map(encodeURIComponent).join("/");
+        const apiPath = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}`;
+        const existingResp = await githubApiRequest<{ sha?: string }>(
+          conn.access_token,
+          `${apiPath}${branch ? `?ref=${encodeURIComponent(branch)}` : ""}`
+        );
+        if (!existingResp.ok || !existingResp.data?.sha) {
+          return {
+            success: false,
+            plugin_provider: "github",
+            error: !existingResp.ok ? existingResp.error : `File '${filePath}' not found.`,
+            ...(!existingResp.ok && existingResp.reconnectRequired ? { reconnect_required: true } : {}),
+          };
+        }
+        const delResp = await githubApiRequest(conn.access_token, apiPath, {
+          method: "DELETE",
+          body: {
+            message: String(args.message || `Delete ${filePath}`).slice(0, 180),
+            sha: existingResp.data.sha,
+            ...(branch ? { branch } : {}),
+          },
+        });
+        if (!delResp.ok) {
+          return {
+            success: false,
+            plugin_provider: "github",
+            error: delResp.error,
+            ...(delResp.reconnectRequired ? { reconnect_required: true } : {}),
+          };
+        }
+        return { success: true, plugin_provider: "github", deleted_path: filePath };
+      }
+      if (pluginGlobal.__otenGithubToolRunner) {
+        const res = await pluginGlobal.__otenGithubToolRunner(uid, toolName, args);
+        return res.success ? res : { ...res, plugin_provider: "github" };
+      }
+      return { success: false, plugin_provider: "github", error: `Unsupported GitHub tool '${toolName}'.` };
+    }
+
+    if (toolName.startsWith("canva_")) {
+      let dataFields: Record<string, { type: "text"; text: string }> | undefined;
+      if (toolName === "canva_autofill_template" && typeof args.fields_json === "string") {
+        try {
+          const parsed = JSON.parse(args.fields_json) as Record<string, unknown>;
+          dataFields = {};
+          for (const [k, v] of Object.entries(parsed)) {
+            if (typeof v === "string" || typeof v === "number") {
+              dataFields[k] = { type: "text", text: String(v) };
+            }
+          }
+        } catch {
+          return { success: false, plugin_provider: "canva", error: "fields_json must be valid JSON." };
+        }
+      }
+      const actionMap: Record<
+        string,
+        | "list_designs"
+        | "create_design"
+        | "get_design"
+        | "list_brand_templates"
+        | "autofill_template"
+        | "create_folder"
+        | "list_folders"
+        | "rename_folder"
+        | "move_item_to_folder"
+      > = {
+        canva_list_designs: "list_designs",
+        canva_create_design: "create_design",
+        canva_get_design: "get_design",
+        canva_list_brand_templates: "list_brand_templates",
+        canva_autofill_template: "autofill_template",
+        canva_create_folder: "create_folder",
+        canva_list_folders: "list_folders",
+        canva_rename_folder: "rename_folder",
+        canva_move_item_to_folder: "move_item_to_folder",
+      };
+      const action = actionMap[toolName];
+      if (!action) return { success: false, plugin_provider: "canva", error: `Unsupported Canva tool '${toolName}'.` };
+      const out = await executeCanvaAction(uid, action, {
+        query: typeof args.query === "string" ? args.query : undefined,
+        title: typeof args.title === "string" ? args.title : undefined,
+        preset: typeof args.preset === "string" ? args.preset : undefined,
+        width: typeof args.width === "number" ? args.width : undefined,
+        height: typeof args.height === "number" ? args.height : undefined,
+        designId: typeof args.design_id === "string" ? args.design_id : undefined,
+        brandTemplateId: typeof args.brand_template_id === "string" ? args.brand_template_id : undefined,
+        data: dataFields,
+        folderName: typeof args.name === "string" ? args.name : undefined,
+        folderId: typeof args.folder_id === "string" ? args.folder_id : undefined,
+        parentFolderId: typeof args.parent_folder_id === "string" ? args.parent_folder_id : undefined,
+        itemId: typeof args.item_id === "string" ? args.item_id : undefined,
+        toFolderId: typeof args.to_folder_id === "string" ? args.to_folder_id : undefined,
+      });
+      if (!out.ok) {
+        return {
+          success: false,
+          plugin_provider: "canva",
+          error: out.error,
+          ...(out.reconnectRequired ? { reconnect_required: true } : {}),
+          ...(out.missingScope ? { missing_scope: true } : {}),
+        };
+      }
+      return { success: true, plugin_provider: "canva", ...out.payload };
+    }
+
+    if (toolName === "gmail_send_email") {
+      const gToken = String(runtimeCtx?.googleAccessToken || "").trim();
+      if (!gToken) {
+        return {
+          success: false,
+          plugin_provider: "gmail",
+          not_connected: true,
+          reconnect_required: true,
+          error: "Gmail is not connected. Click Connect Gmail to send this email.",
+        };
+      }
+      const to = sanitizeHeaderValue(String(args.to || ""));
+      const subject = sanitizeHeaderValue(String(args.subject || ""));
+      const body = String(args.body || "").trim();
+      if (!isValidEmailAddress(to) || !subject || !body) {
+        return { success: false, plugin_provider: "gmail", error: "Valid recipient email, subject, and body are required." };
+      }
+      const rawMime = [`To: ${to}`, `Subject: =?UTF-8?B?${Buffer.from(subject, "utf-8").toString("base64")}?=`, "Content-Type: text/plain; charset=utf-8", "", body].join("\r\n");
+      try {
+        const apiResp = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${gToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ raw: encodeBase64Url(rawMime) }),
+          signal: AbortSignal.timeout(12000),
+        });
+        const data = (await apiResp.json().catch(() => ({}))) as { id?: string; error?: { message?: string } };
+        if (!apiResp.ok) {
+          return {
+            success: false,
+            plugin_provider: "gmail",
+            ...(apiResp.status === 401 ? { reconnect_required: true } : {}),
+            error: data.error?.message || "Failed to send email via Gmail.",
+          };
+        }
+        return { success: true, plugin_provider: "gmail", id: data.id, to, subject };
+      } catch {
+        return { success: false, plugin_provider: "gmail", error: "Could not reach Gmail API." };
+      }
+    }
+
+    if (toolName === "drive_list_files") {
+      const gToken = String(runtimeCtx?.googleAccessToken || "").trim();
+      if (!gToken) {
+        return {
+          success: false,
+          plugin_provider: "drive",
+          not_connected: true,
+          reconnect_required: true,
+          error: "Google Drive is not connected. Click Connect Drive to list your files.",
+        };
+      }
+      const qRaw = String(args.query || "").trim().slice(0, 80);
+      const params = new URLSearchParams({
+        pageSize: "15",
+        fields: "files(id,name,mimeType,modifiedTime,webViewLink)",
+        orderBy: "modifiedTime desc",
+      });
+      if (qRaw) {
+        const escaped = qRaw.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+        params.set("q", `trashed = false and name contains '${escaped}'`);
+      } else {
+        params.set("q", "trashed = false");
+      }
+      try {
+        const apiResp = await fetch(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, {
+          headers: { Authorization: `Bearer ${gToken}` },
+          signal: AbortSignal.timeout(12000),
+        });
+        const data = (await apiResp.json().catch(() => ({}))) as {
+          files?: Array<{ id: string; name: string; mimeType: string; modifiedTime?: string; webViewLink?: string }>;
+          error?: { message?: string };
+        };
+        if (!apiResp.ok) {
+          return {
+            success: false,
+            plugin_provider: "drive",
+            ...(apiResp.status === 401 ? { reconnect_required: true } : {}),
+            error: data.error?.message || "Failed to list Google Drive files.",
+          };
+        }
+        return { success: true, plugin_provider: "drive", files: data.files || [] };
+      } catch {
+        return { success: false, plugin_provider: "drive", error: "Could not reach Google Drive API." };
+      }
+    }
+
+    if (toolName === "spotify_get_recent") {
+      const authInfo = await getValidPluginAccessToken(uid, "spotify");
+      if (!authInfo?.token) {
+        return {
+          success: false,
+          plugin_provider: "spotify",
+          not_connected: true,
+          reconnect_required: true,
+          error: "Spotify is not connected. Click Connect Spotify to view recent tracks.",
+        };
+      }
+      try {
+        const apiResp = await fetch("https://api.spotify.com/v1/me/player/recently-played?limit=10", {
+          headers: { Authorization: `Bearer ${authInfo.token}` },
+          signal: AbortSignal.timeout(12000),
+        });
+        if (!apiResp.ok) {
+          return {
+            success: false,
+            plugin_provider: "spotify",
+            ...(apiResp.status === 401 ? { reconnect_required: true } : {}),
+            error: "Failed to load Spotify activity.",
+          };
+        }
+        const data = (await apiResp.json()) as {
+          items?: Array<{
+            played_at: string;
+            track?: {
+              id?: string;
+              name?: string;
+              artists?: Array<{ name?: string }>;
+              album?: { name?: string };
+              external_urls?: { spotify?: string };
+            };
+          }>;
+        };
+        const tracks = (data.items || []).map((item, idx) => ({
+          id: `${item.track?.id || idx}-${item.played_at}`,
+          name: item.track?.name || "Unknown track",
+          artist: (item.track?.artists || []).map((a) => a.name).filter(Boolean).join(", ") || "Unknown artist",
+          album: item.track?.album?.name || "",
+          played_at: item.played_at,
+          url: item.track?.external_urls?.spotify,
+        }));
+        return { success: true, plugin_provider: "spotify", tracks };
+      } catch {
+        return { success: false, plugin_provider: "spotify", error: "Could not reach Spotify API." };
+      }
+    }
+
+    return { success: false, error: `Unsupported plugin tool '${toolName}'.` };
+  };
+
+  // GitHub write endpoints
+  app.post("/api/plugins/github/repos", async (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user || !validatePluginMutationOrigin(req, res)) return;
+    const out = await runPluginTool(user.id, "github_create_repo", {
+      name: req.body?.name,
+      description: req.body?.description,
+      private: req.body?.private,
+    });
+    if (!out.success) {
+      res.status(out.reconnect_required ? 401 : 400).json({
+        error: out.error || "Failed to create repository.",
+        ...(out.reconnect_required ? { reconnect_required: true } : {}),
+      });
+      return;
+    }
+    res.json({ repo: out.repo });
+  });
+
+  app.post("/api/plugins/github/repos/:owner/:repo/issues", async (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user || !validatePluginMutationOrigin(req, res)) return;
+    const out = await runPluginTool(user.id, "github_create_issue", {
+      owner: req.params.owner,
+      repo: req.params.repo,
+      title: req.body?.title,
+      body: req.body?.body,
+    });
+    if (!out.success) {
+      res.status(out.reconnect_required ? 401 : 400).json({
+        error: out.error || "Failed to create issue.",
+        ...(out.reconnect_required ? { reconnect_required: true } : {}),
+      });
+      return;
+    }
+    res.json({ issue: out.issue });
+  });
+
+  app.put("/api/plugins/github/repos/:owner/:repo/contents", async (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user || !validatePluginMutationOrigin(req, res)) return;
+    const out = await runPluginTool(user.id, "github_create_or_update_file", {
+      owner: req.params.owner,
+      repo: req.params.repo,
+      path: req.body?.path,
+      content: req.body?.content,
+      message: req.body?.message,
+      branch: req.body?.branch,
+    });
+    if (!out.success) {
+      res.status(out.reconnect_required ? 401 : 400).json({
+        error: out.error || "Failed to push file.",
+        ...(out.reconnect_required ? { reconnect_required: true } : {}),
+      });
+      return;
+    }
+    res.json({ file: out.file });
+  });
+
+  app.post("/api/plugins/github/repos/:owner/:repo/branches", async (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user || !validatePluginMutationOrigin(req, res)) return;
+    const out = await runPluginTool(user.id, "github_create_branch", {
+      owner: req.params.owner,
+      repo: req.params.repo,
+      branch: req.body?.branch,
+      from_branch: req.body?.from_branch,
+    });
+    if (!out.success) {
+      res.status(out.reconnect_required ? 401 : 400).json({
+        error: out.error || "Failed to create branch.",
+        ...(out.reconnect_required ? { reconnect_required: true } : {}),
+      });
+      return;
+    }
+    res.json({ branch: out.branch });
+  });
+
+  app.post("/api/plugins/github/repos/:owner/:repo/pulls", async (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user || !validatePluginMutationOrigin(req, res)) return;
+    const out = await runPluginTool(user.id, "github_create_pull_request", {
+      owner: req.params.owner,
+      repo: req.params.repo,
+      title: req.body?.title,
+      head: req.body?.head,
+      base: req.body?.base,
+      body: req.body?.body,
+    });
+    if (!out.success) {
+      res.status(out.reconnect_required ? 401 : 400).json({
+        error: out.error || "Failed to create pull request.",
+        ...(out.reconnect_required ? { reconnect_required: true } : {}),
+      });
+      return;
+    }
+    res.json({ pull_request: out.pull_request });
+  });
+
+  // Publish an OTEX Code project to GitHub with automatic Built with OTen badge & attribution
+  app.post("/api/otex/projects/:id/publish-github", async (req, res) => {
+    const user = requireOtexAccess(req, res);
+    if (!user || !validatePluginMutationOrigin(req, res)) return;
+    const projectId = Number(req.params.id);
+    if (!Number.isInteger(projectId) || projectId <= 0) {
+      res.status(400).json({ error: "Invalid project ID." });
+      return;
+    }
+    const project = sqlite
+      .prepare("SELECT id, name, description, stack FROM otex_projects WHERE id = ? AND user_id = ?")
+      .get(projectId, user.id) as { id: number; name: string; description: string; stack: string } | undefined;
+    if (!project) {
+      res.status(404).json({ error: "Project not found." });
+      return;
+    }
+    const conn = getUserPluginToken(user.id, "github");
+    if (!conn?.access_token) {
+      res.status(401).json({
+        error: "GitHub is not connected. Connect GitHub first to publish this project.",
+        not_connected: true,
+        reconnect_required: true,
+      });
+      return;
+    }
+    const repoNameInput = String(req.body?.repo_name || "").trim();
+    const repoName = parseGithubRepoNameFromMessage(repoNameInput ? `repo "${repoNameInput}"` : "", project.name || "oten-project");
+    const isPrivate = Boolean(req.body?.private);
+    const description = appendBuiltWithOtenDescription(
+      typeof req.body?.description === "string" && req.body.description.trim()
+        ? req.body.description
+        : project.description || `Built with OTen Studio (${project.stack || "web"})`
+    );
+
+    const createRes = await runPluginTool(user.id, "github_create_repo", {
+      name: repoName,
+      description,
+      private: isPrivate,
+    });
+    if (!createRes.success || !createRes.repo || typeof createRes.repo !== "object") {
+      res.status(createRes.reconnect_required ? 401 : 400).json({
+        error: createRes.error || "Could not create GitHub repository.",
+        ...(createRes.reconnect_required ? { reconnect_required: true } : {}),
+      });
+      return;
+    }
+    const repo = createRes.repo as { full_name: string; html_url: string; name: string; default_branch?: string };
+    const [ownerLogin, createdRepoName] = String(repo.full_name || "").split("/");
+    const branch = repo.default_branch || "main";
+    const files = listOtexProjectFiles(projectId, user.id) as Array<{ path: string; content: string }>;
+
+    let pushedCount = 0;
+    let skippedCount = 0;
+    let sawReadme = false;
+    for (const f of files.slice(0, 40)) {
+      if (!isSafeGithubFilePath(f.path)) {
+        skippedCount += 1;
+        continue;
+      }
+      let content = f.content;
+      if (/^readme\.md$/i.test(f.path.trim())) {
+        sawReadme = true;
+        content = injectBuiltWithOtenReadme(f.content, project.name || createdRepoName, description);
+      }
+      const pushRes = await runPluginTool(user.id, "github_create_or_update_file", {
+        owner: ownerLogin,
+        repo: createdRepoName,
+        path: f.path,
+        content,
+        message: `Published with OTen Studio: ${f.path}`,
+        branch,
+      });
+      if (pushRes.success) pushedCount += 1;
+    }
+    if (!sawReadme) {
+      const readmeRes = await runPluginTool(user.id, "github_create_or_update_file", {
+        owner: ownerLogin,
+        repo: createdRepoName,
+        path: "README.md",
+        content: injectBuiltWithOtenReadme("", project.name || createdRepoName, description),
+        message: "Add README with Built with OTen badge",
+        branch,
+      });
+      if (readmeRes.success) pushedCount += 1;
+    }
+
+    res.json({
+      repo,
+      pushed_count: pushedCount,
+      skipped_count: skippedCount,
+      built_with_oten: true,
+    });
+  });
+
+  // Canva Designs, Folders & Brand Templates
   app.get("/api/plugins/canva/designs", async (req, res) => {
     const user = requireAuth(req, res);
     if (!user) return;
-    const conn = getUserPluginToken(user.id, "canva");
-    if (!conn) {
-      res.status(401).json({ error: "Canva is not connected." });
+    const query = typeof req.query["query"] === "string" ? req.query["query"] : undefined;
+    const out = await executeCanvaAction(user.id, "list_designs", { query });
+    if (!out.ok) {
+      res.status(out.status).json({
+        error: out.error,
+        ...(out.reconnectRequired ? { reconnect_required: true } : {}),
+        ...(out.missingScope ? { missing_scope: true } : {}),
+      });
       return;
     }
-    try {
-      const apiResp = await fetch("https://api.canva.com/rest/v1/designs?limit=12", {
-        headers: { Authorization: `Bearer ${conn.access_token}` },
-      });
-      if (!apiResp.ok) {
-        res.status(apiResp.status === 401 ? 401 : 400).json({ error: "Failed to load Canva designs." });
-        return;
-      }
-      const data = (await apiResp.json()) as {
-        items?: Array<{ id: string; title?: string; updated_at?: number; urls?: { view_url?: string } }>;
-      };
-      res.json({
-        designs: (data.items || []).map((d) => ({
-          id: d.id,
-          title: d.title || "Untitled Design",
-          updated_at: d.updated_at,
-          urls: d.urls,
-        })),
-      });
-    } catch {
-      res.status(500).json({ error: "Could not reach Canva API." });
-    }
+    res.json(out.payload);
   });
 
-  // Spotify Recently Played
+  app.post("/api/plugins/canva/designs", async (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user || !validatePluginMutationOrigin(req, res)) return;
+    const out = await executeCanvaAction(user.id, "create_design", {
+      title: typeof req.body?.title === "string" ? req.body.title : undefined,
+      preset: typeof req.body?.preset === "string" ? req.body.preset : undefined,
+      width: typeof req.body?.width === "number" ? req.body.width : undefined,
+      height: typeof req.body?.height === "number" ? req.body.height : undefined,
+    });
+    if (!out.ok) {
+      res.status(out.status).json({
+        error: out.error,
+        ...(out.reconnectRequired ? { reconnect_required: true } : {}),
+        ...(out.missingScope ? { missing_scope: true } : {}),
+      });
+      return;
+    }
+    res.json(out.payload);
+  });
+
+  app.get("/api/plugins/canva/folders", async (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const folderId = typeof req.query["folderId"] === "string" ? req.query["folderId"] : "root";
+    const out = await executeCanvaAction(user.id, "list_folders", { folderId });
+    if (!out.ok) {
+      res.status(out.status).json({
+        error: out.error,
+        ...(out.reconnectRequired ? { reconnect_required: true } : {}),
+        ...(out.missingScope ? { missing_scope: true } : {}),
+      });
+      return;
+    }
+    res.json(out.payload);
+  });
+
+  app.post("/api/plugins/canva/folders", async (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user || !validatePluginMutationOrigin(req, res)) return;
+    const out = await executeCanvaAction(user.id, "create_folder", {
+      folderName: typeof req.body?.name === "string" ? req.body.name : undefined,
+      parentFolderId: typeof req.body?.parent_folder_id === "string" ? req.body.parent_folder_id : "root",
+    });
+    if (!out.ok) {
+      res.status(out.status).json({
+        error: out.error,
+        ...(out.reconnectRequired ? { reconnect_required: true } : {}),
+        ...(out.missingScope ? { missing_scope: true } : {}),
+      });
+      return;
+    }
+    res.json(out.payload);
+  });
+
+  app.patch("/api/plugins/canva/folders/:folderId", async (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user || !validatePluginMutationOrigin(req, res)) return;
+    const out = await executeCanvaAction(user.id, "rename_folder", {
+      folderId: req.params.folderId,
+      folderName: typeof req.body?.name === "string" ? req.body.name : undefined,
+    });
+    if (!out.ok) {
+      res.status(out.status).json({
+        error: out.error,
+        ...(out.reconnectRequired ? { reconnect_required: true } : {}),
+        ...(out.missingScope ? { missing_scope: true } : {}),
+      });
+      return;
+    }
+    res.json(out.payload);
+  });
+
+  app.post("/api/plugins/canva/folders/move", async (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user || !validatePluginMutationOrigin(req, res)) return;
+    const out = await executeCanvaAction(user.id, "move_item_to_folder", {
+      itemId: typeof req.body?.item_id === "string" ? req.body.item_id : undefined,
+      toFolderId: typeof req.body?.to_folder_id === "string" ? req.body.to_folder_id : undefined,
+    });
+    if (!out.ok) {
+      res.status(out.status).json({
+        error: out.error,
+        ...(out.reconnectRequired ? { reconnect_required: true } : {}),
+        ...(out.missingScope ? { missing_scope: true } : {}),
+      });
+      return;
+    }
+    res.json(out.payload);
+  });
+
+  app.get("/api/plugins/canva/brand-templates", async (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const query = typeof req.query["query"] === "string" ? req.query["query"] : undefined;
+    const out = await executeCanvaAction(user.id, "list_brand_templates", { query });
+    if (!out.ok) {
+      res.status(out.status).json({
+        error: out.error,
+        ...(out.reconnectRequired ? { reconnect_required: true } : {}),
+        ...(out.missingScope ? { missing_scope: true } : {}),
+      });
+      return;
+    }
+    res.json(out.payload);
+  });
+
+  app.post("/api/plugins/canva/autofill", async (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user || !validatePluginMutationOrigin(req, res)) return;
+    const out = await executeCanvaAction(user.id, "autofill_template", {
+      brandTemplateId: typeof req.body?.brand_template_id === "string" ? req.body.brand_template_id : undefined,
+      title: typeof req.body?.title === "string" ? req.body.title : undefined,
+      data: req.body?.data && typeof req.body.data === "object" ? req.body.data : undefined,
+    });
+    if (!out.ok) {
+      res.status(out.status).json({
+        error: out.error,
+        ...(out.reconnectRequired ? { reconnect_required: true } : {}),
+        ...(out.missingScope ? { missing_scope: true } : {}),
+      });
+      return;
+    }
+    res.json(out.payload);
+  });
+
+  // Spotify Recently Played (with auto-refresh)
   app.get("/api/plugins/spotify/recent", async (req, res) => {
     const user = requireAuth(req, res);
     if (!user) return;
-    const conn = getUserPluginToken(user.id, "spotify");
-    if (!conn) {
-      res.status(401).json({ error: "Spotify is not connected." });
+    const out = await runPluginTool(user.id, "spotify_get_recent", {});
+    if (!out.success) {
+      res.status(out.reconnect_required ? 401 : 400).json({
+        error: out.error || "Failed to load Spotify activity.",
+        ...(out.reconnect_required ? { reconnect_required: true } : {}),
+      });
       return;
     }
-    try {
-      const apiResp = await fetch("https://api.spotify.com/v1/me/player/recently-played?limit=10", {
-        headers: { Authorization: `Bearer ${conn.access_token}` },
-      });
-      if (!apiResp.ok) {
-        res.status(apiResp.status === 401 ? 401 : 400).json({ error: "Failed to load Spotify activity." });
-        return;
-      }
-      const data = (await apiResp.json()) as {
-        items?: Array<{
-          played_at: string;
-          track?: {
-            id?: string;
-            name?: string;
-            artists?: Array<{ name?: string }>;
-            album?: { name?: string };
-            external_urls?: { spotify?: string };
-          };
-        }>;
-      };
-      const tracks = (data.items || []).map((item, idx) => ({
-        id: `${item.track?.id || idx}-${item.played_at}`,
-        name: item.track?.name || "Unknown track",
-        artist: (item.track?.artists || []).map((a) => a.name).filter(Boolean).join(", ") || "Unknown artist",
-        album: item.track?.album?.name || "",
-        played_at: item.played_at,
-        url: item.track?.external_urls?.spotify,
-      }));
-      res.json({ tracks });
-    } catch {
-      res.status(500).json({ error: "Could not reach Spotify API." });
-    }
+    res.json({ tracks: out.tracks || [] });
   });
 
   app.get("/api/activity/season", (req, res) => {

@@ -43,15 +43,18 @@ import { api } from "../api/client";
 import { sendDesktopNotification } from "../hooks/useDesktop";
 import { MermaidDiagramCard } from "./MermaidDiagramCard";
 import { SessionsHeatmap } from "./SessionsHeatmap";
+import { InlinePluginActionCard } from "./InlinePluginActionCard";
 import type {
   ChatMessage,
   Conversation,
   LanguageMode,
+  PluginActionCard,
   QuotaState,
   ThinkingMode,
   UploadedDocument,
   UserPlan,
 } from "../types";
+import { getWorkspaceAccessToken } from "../utils/workspaceAuth";
 import { getUiCopy, LANGUAGE_OPTIONS } from "../utils/i18n";
 import {
   filterSlashShortcuts,
@@ -127,6 +130,7 @@ interface ChatPanelProps {
   onConversationDeleted?: (id: number) => Promise<void>;
   onAllConversationsCleared?: () => Promise<void>;
   onQuotaUpdated?: (quota: Partial<QuotaState>) => void;
+  onOpenPlugins?: () => void;
 }
 
 interface SpeechRecognitionEventLike {
@@ -471,6 +475,7 @@ export function ChatPanel({
   onConversationDeleted,
   onAllConversationsCleared,
   onQuotaUpdated,
+  onOpenPlugins,
 }: ChatPanelProps) {
   const [messages, setMessages] = useState<ChatMessage[]>(() => []);
   const [input, setInput] = useState(() => (hasOptionalCookieConsent() ? loadUiState().chatDraft || "" : ""));
@@ -726,67 +731,74 @@ export function ChatPanel({
     let receivedDoneOrError = false;
 
     try {
-      await api.sendChatStream(targetConversationId, text, language, docsSnapshot, {
-        onStart: ({ user_message }) => {
-          serverUserId = user_message.id;
-          setMessages((prev) =>
-            dedupeMessages(prev.map((m) => (m.id === tempUserId ? user_message : m)))
-          );
-        },
-        onDelta: (delta) => {
-          setStreamHasTokens(true);
-          setMessages((prev) => {
-            const idx = prev.findIndex((m) => m.id === tempAssistantId);
-            if (idx === -1) {
-              const draftAssistant: ChatMessage = {
-                id: tempAssistantId,
-                conversation_id: targetConversationId,
-                role: "assistant",
-                content: delta,
-                language,
-                tool_calls: [],
-                attachments: [],
-                timestamp: "Now",
-              };
-              return dedupeMessages([...prev, draftAssistant]);
+      await api.sendChatStream(
+        targetConversationId,
+        text,
+        language,
+        docsSnapshot,
+        {
+          onStart: ({ user_message }) => {
+            serverUserId = user_message.id;
+            setMessages((prev) =>
+              dedupeMessages(prev.map((m) => (m.id === tempUserId ? user_message : m)))
+            );
+          },
+          onDelta: (delta) => {
+            setStreamHasTokens(true);
+            setMessages((prev) => {
+              const idx = prev.findIndex((m) => m.id === tempAssistantId);
+              if (idx === -1) {
+                const draftAssistant: ChatMessage = {
+                  id: tempAssistantId,
+                  conversation_id: targetConversationId,
+                  role: "assistant",
+                  content: delta,
+                  language,
+                  tool_calls: [],
+                  attachments: [],
+                  timestamp: "Now",
+                };
+                return dedupeMessages([...prev, draftAssistant]);
+              }
+              const next = [...prev];
+              next[idx] = { ...next[idx], content: next[idx].content + delta };
+              return next;
+            });
+          },
+          onDone: (res) => {
+            receivedDoneOrError = true;
+            onQuotaUpdated?.(res);
+            setMessages((prev) => {
+              const cleaned = prev.filter(
+                (m) => m.id !== tempUserId && m.id !== serverUserId && m.id !== tempAssistantId
+              );
+              return dedupeMessages([...cleaned, res.user_message, res.assistant_message]);
+            });
+            setAttachedDocIds([]);
+            void onRefreshConversations();
+            void onWorkspaceMutated?.();
+            if (res.success && ttsEnabled) {
+              speakText(res.assistant_message.content);
             }
-            const next = [...prev];
-            next[idx] = { ...next[idx], content: next[idx].content + delta };
-            return next;
-          });
+            if (res.success && res.assistant_message?.content) {
+              const preview = res.assistant_message.content.replace(/\s+/g, " ").trim().slice(0, 120);
+              sendDesktopNotification("OTen replied", preview || "Your AI response is ready.");
+            }
+          },
+          onErrorEvent: (res) => {
+            receivedDoneOrError = true;
+            onQuotaUpdated?.(res);
+            setMessages((prev) => {
+              const cleaned = prev.filter(
+                (m) => m.id !== tempUserId && m.id !== serverUserId && m.id !== tempAssistantId
+              );
+              return dedupeMessages([...cleaned, res.user_message, res.assistant_message]);
+            });
+            void onRefreshConversations();
+          },
         },
-        onDone: (res) => {
-          receivedDoneOrError = true;
-          onQuotaUpdated?.(res);
-          setMessages((prev) => {
-            const cleaned = prev.filter(
-              (m) => m.id !== tempUserId && m.id !== serverUserId && m.id !== tempAssistantId
-            );
-            return dedupeMessages([...cleaned, res.user_message, res.assistant_message]);
-          });
-          setAttachedDocIds([]);
-          void onRefreshConversations();
-          void onWorkspaceMutated?.();
-          if (res.success && ttsEnabled) {
-            speakText(res.assistant_message.content);
-          }
-          if (res.success && res.assistant_message?.content) {
-            const preview = res.assistant_message.content.replace(/\s+/g, " ").trim().slice(0, 120);
-            sendDesktopNotification("OTen replied", preview || "Your AI response is ready.");
-          }
-        },
-        onErrorEvent: (res) => {
-          receivedDoneOrError = true;
-          onQuotaUpdated?.(res);
-          setMessages((prev) => {
-            const cleaned = prev.filter(
-              (m) => m.id !== tempUserId && m.id !== serverUserId && m.id !== tempAssistantId
-            );
-            return dedupeMessages([...cleaned, res.user_message, res.assistant_message]);
-          });
-          void onRefreshConversations();
-        },
-      });
+        { googleAccessToken: getWorkspaceAccessToken() }
+      );
 
       if (!receivedDoneOrError) {
         setMessages((prev) => prev.filter((m) => m.id !== tempAssistantId));
@@ -1466,6 +1478,108 @@ export function ChatPanel({
               const imageSecurityScans = (msg.tool_calls || []).filter(
                 (tc) => tc.name === "osint_image_analysis" && tc.result?.success && tc.result?.security_scan
               );
+              const pluginActionCards: PluginActionCard[] = [];
+              const seenPluginCardKey = new Set<string>();
+              const pushUniqueCard = (c: PluginActionCard) => {
+                const key = `${c.provider}:${c.kind}:${c.url || c.title}`;
+                if (seenPluginCardKey.has(key)) return;
+                seenPluginCardKey.add(key);
+                pluginActionCards.push(c);
+              };
+              for (const tc of msg.tool_calls || []) {
+                const r = (tc.result || {}) as Record<string, unknown>;
+                if (tc.name === "plugin_action_card" && r.card && typeof r.card === "object") {
+                  pushUniqueCard(r.card as PluginActionCard);
+                } else if (tc.name === "canva_create_design" && r.success && r.design && typeof r.design === "object") {
+                  const d = r.design as { title?: string; preset_label?: string; edit_url?: string; view_url?: string };
+                  pushUniqueCard({
+                    provider: "canva",
+                    kind: "result",
+                    title: d.title || "Canva Design",
+                    description: d.preset_label || "Editable Canva design",
+                    action_label: "Open in Canva",
+                    url: d.edit_url || d.view_url,
+                  });
+                } else if (tc.name === "canva_create_folder" && r.success && r.folder && typeof r.folder === "object") {
+                  const f = r.folder as { id?: string; name?: string; folder_url?: string };
+                  pushUniqueCard({
+                    provider: "canva",
+                    kind: "result",
+                    title: f.name || "Canva Folder",
+                    description: "Folder created in Canva",
+                    action_label: "Open Folder",
+                    url: f.folder_url || (f.id ? `https://www.canva.com/folder/${encodeURIComponent(f.id)}` : undefined),
+                  });
+                } else if (tc.name === "canva_move_item_to_folder" && r.success) {
+                  pushUniqueCard({
+                    provider: "canva",
+                    kind: "result",
+                    title: "Moved in Canva",
+                    description: `Moved item into folder`,
+                    action_label: "Open Folder",
+                    url: typeof r.folder_url === "string" ? r.folder_url : undefined,
+                  });
+                } else if (tc.name === "github_create_repo" && r.success && r.repo && typeof r.repo === "object") {
+                  const repo = r.repo as { full_name?: string; html_url?: string };
+                  pushUniqueCard({
+                    provider: "github",
+                    kind: "result",
+                    title: repo.full_name || "New GitHub Repository",
+                    description: "Built with OTen Studio · Repository created",
+                    action_label: "Open on GitHub",
+                    url: repo.html_url,
+                  });
+                } else if (tc.name === "github_create_branch" && r.success && r.branch && typeof r.branch === "object") {
+                  const br = r.branch as { name?: string; from?: string; html_url?: string };
+                  pushUniqueCard({
+                    provider: "github",
+                    kind: "result",
+                    title: br.name || "New branch",
+                    description: br.from ? `Created from ${br.from}` : "Branch created on GitHub",
+                    action_label: "Open Branch",
+                    url: br.html_url,
+                  });
+                } else if (tc.name === "github_create_pull_request" && r.success && r.pull_request && typeof r.pull_request === "object") {
+                  const pr = r.pull_request as { number?: number; title?: string; html_url?: string };
+                  pushUniqueCard({
+                    provider: "github",
+                    kind: "result",
+                    title: `PR #${pr.number || ""}: ${pr.title || ""}`.trim(),
+                    description: "Pull request opened on GitHub",
+                    action_label: "Open PR",
+                    url: pr.html_url,
+                  });
+                } else if (tc.name === "github_create_issue" && r.success && r.issue && typeof r.issue === "object") {
+                  const issue = r.issue as { title?: string; number?: number; html_url?: string };
+                  pushUniqueCard({
+                    provider: "github",
+                    kind: "result",
+                    title: `Issue #${issue.number || ""}: ${issue.title || ""}`.trim(),
+                    description: "Created on GitHub",
+                    action_label: "View Issue",
+                    url: issue.html_url,
+                  });
+                } else if (tc.name === "github_create_or_update_file" && r.success && r.file && typeof r.file === "object") {
+                  const f = r.file as { path?: string; html_url?: string };
+                  pushUniqueCard({
+                    provider: "github",
+                    kind: "result",
+                    title: f.path || "Updated file",
+                    description: "Committed to GitHub",
+                    action_label: "View File",
+                    url: f.html_url,
+                  });
+                } else if (tc.name === "gmail_send_email" && r.success) {
+                  pushUniqueCard({
+                    provider: "gmail",
+                    kind: "result",
+                    title: `Sent to ${String(r.to || "")}`,
+                    description: String(r.subject || "Email sent via Gmail"),
+                    action_label: "Open Gmail",
+                    url: "https://mail.google.com/mail/u/0/#sent",
+                  });
+                }
+              }
               const isFailed = !isUser && isErrorMessage(msg.content);
               const toolsExpanded = Boolean(expandedTools[msg.id]);
 
@@ -1608,6 +1722,19 @@ export function ChatPanel({
                             </div>
                           );
                         })}
+                      </div>
+                    )}
+
+                    {pluginActionCards.length > 0 && (
+                      <div className="space-y-1.5">
+                        {pluginActionCards.map((card, idx) => (
+                          <InlinePluginActionCard
+                            key={`${msg.id}-plug-${idx}-${card.provider}-${card.kind}`}
+                            card={card}
+                            onOpenPlugins={onOpenPlugins}
+                            onRetryPrompt={(prompt) => void handleSend(prompt)}
+                          />
+                        ))}
                       </div>
                     )}
 

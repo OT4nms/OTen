@@ -243,7 +243,7 @@ async function consumeOtexSseStream(
   url: string,
   body: Record<string, unknown>,
   callbacks?: OtexStreamCallbacks,
-  options?: { signal?: AbortSignal }
+  options?: { signal?: AbortSignal; googleAccessToken?: string | null }
 ): Promise<OtexChatResponse> {
   const res = await fetch(resolveApiUrl(url), {
     method: "POST",
@@ -254,6 +254,7 @@ async function consumeOtexSseStream(
       Accept: "text/event-stream",
       "X-Requested-With": "XMLHttpRequest",
       ...(memoryAuthToken ? { Authorization: `Bearer ${memoryAuthToken}` } : {}),
+      ...(options?.googleAccessToken ? { "X-Google-Access-Token": options.googleAccessToken } : {}),
     },
     body: JSON.stringify(body),
   });
@@ -552,7 +553,13 @@ export const api = {
   clearMessages: (conversationId: number) =>
     requestJson<{ cleared: boolean }>(`/api/conversations/${conversationId}/messages`, { method: "DELETE" }),
 
-  sendChat: (conversationId: number, message: string, language: string, docIds: number[] = []) =>
+  sendChat: (
+    conversationId: number,
+    message: string,
+    language: string,
+    docIds: number[] = [],
+    options?: { googleAccessToken?: string | null }
+  ) =>
     requestJson<
       {
         success: boolean;
@@ -564,6 +571,7 @@ export const api = {
       } & Partial<QuotaState>
     >("/api/chat", {
       method: "POST",
+      headers: options?.googleAccessToken ? { "X-Google-Access-Token": options.googleAccessToken } : undefined,
       body: JSON.stringify({ conversation_id: conversationId, message, language, doc_ids: docIds }),
     }),
 
@@ -592,7 +600,8 @@ export const api = {
           assistant_message: ChatMessage;
         } & Partial<QuotaState>
       ) => void;
-    }
+    },
+    options?: { googleAccessToken?: string | null }
   ): Promise<void> => {
     const res = await fetch(resolveApiUrl("/api/chat/stream"), {
       method: "POST",
@@ -601,6 +610,7 @@ export const api = {
         "Content-Type": "application/json",
         "X-Requested-With": "XMLHttpRequest",
         ...(memoryAuthToken ? { Authorization: `Bearer ${memoryAuthToken}` } : {}),
+        ...(options?.googleAccessToken ? { "X-Google-Access-Token": options.googleAccessToken } : {}),
       },
       body: JSON.stringify({ conversation_id: conversationId, message, language, doc_ids: docIds }),
     });
@@ -1113,6 +1123,26 @@ export const api = {
         method: "POST",
         body: JSON.stringify(payload),
       }),
+    publishProjectToGithub: (
+      projectId: number,
+      payload: { repo_name?: string; description?: string; private?: boolean }
+    ) =>
+      requestJson<{
+        repo: {
+          id?: number;
+          name: string;
+          full_name: string;
+          html_url: string;
+          private: boolean;
+          default_branch?: string;
+        };
+        pushed_count: number;
+        skipped_count: number;
+        built_with_oten: boolean;
+      }>(`/api/otex/projects/${projectId}/publish-github`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
     listConversations: () => requestJson<{ conversations: OtexConversation[] }>("/api/otex/conversations"),
     createConversation: (payload: { title?: string; project_id?: number | null }) =>
       requestJson<{ conversation: OtexConversation }>("/api/otex/conversations", {
@@ -1166,10 +1196,11 @@ export const api = {
         request_id?: string;
         design_options?: OtexDesignOptions;
       },
-      options?: { signal?: AbortSignal }
+      options?: { signal?: AbortSignal; googleAccessToken?: string | null }
     ) =>
       requestJson<OtexChatResponse>("/api/otex/chat", {
         method: "POST",
+        headers: options?.googleAccessToken ? { "X-Google-Access-Token": options.googleAccessToken } : undefined,
         body: JSON.stringify(payload),
         signal: options?.signal,
       }),
@@ -1186,7 +1217,7 @@ export const api = {
         design_options?: OtexDesignOptions;
       },
       callbacks?: OtexStreamCallbacks,
-      options?: { signal?: AbortSignal }
+      options?: { signal?: AbortSignal; googleAccessToken?: string | null }
     ) => consumeOtexSseStream("/api/otex/chat/stream", payload, callbacks, options),
     resumeChatStream: (
       buildRunId: number,
@@ -1618,14 +1649,207 @@ export const api = {
         }>;
       }>(`/api/plugins/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues?state=${state}`),
 
+    createGithubRepo: (payload: { name: string; description?: string; private?: boolean }) =>
+      requestJson<{
+        repo: {
+          id: number;
+          name: string;
+          full_name: string;
+          html_url: string;
+          private: boolean;
+          default_branch: string;
+        };
+      }>("/api/plugins/github/repos", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+    createGithubIssue: (owner: string, repo: string, payload: { title: string; body?: string }) =>
+      requestJson<{
+        issue: { id: number; number: number; title: string; html_url: string; state: string };
+      }>(`/api/plugins/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+    pushGithubFile: (
+      owner: string,
+      repo: string,
+      payload: { path: string; content: string; message?: string; branch?: string }
+    ) =>
+      requestJson<{
+        file: { path: string; sha?: string; html_url?: string };
+      }>(`/api/plugins/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents`, {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      }),
+    createGithubBranch: (
+      owner: string,
+      repo: string,
+      payload: { branch: string; from_branch?: string }
+    ) =>
+      requestJson<{
+        branch: { name: string; from: string; sha: string; html_url: string };
+      }>(`/api/plugins/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+    createGithubPullRequest: (
+      owner: string,
+      repo: string,
+      payload: { title: string; head: string; base?: string; body?: string }
+    ) =>
+      requestJson<{
+        pull_request: { id: number; number: number; title: string; html_url: string; state: string };
+      }>(`/api/plugins/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+
     listCanvaDesigns: () =>
       requestJson<{
-        designs: Array<{ id: string; title: string; updated_at?: number; urls?: { view_url?: string } }>;
+        designs: Array<{
+          id: string;
+          title: string;
+          updated_at?: number;
+          urls?: { view_url?: string; edit_url?: string };
+        }>;
       }>("/api/plugins/canva/designs"),
+    createCanvaDesign: (payload: {
+      title?: string;
+      preset?: string;
+      width?: number;
+      height?: number;
+    }) =>
+      requestJson<{
+        design: {
+          id: string;
+          title: string;
+          edit_url?: string;
+          view_url?: string;
+          width?: number;
+          height?: number;
+        };
+      }>("/api/plugins/canva/designs", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+    listCanvaFolders: (folderId = "root") =>
+      requestJson<{
+        folder_id: string;
+        folders: Array<{
+          id: string;
+          name: string;
+          created_at?: number;
+          updated_at?: number;
+          folder_url: string;
+        }>;
+        designs: Array<{
+          id: string;
+          title: string;
+          urls?: { view_url?: string; edit_url?: string };
+        }>;
+      }>(`/api/plugins/canva/folders?folderId=${encodeURIComponent(folderId)}`),
+    createCanvaFolder: (name: string, parent_folder_id = "root") =>
+      requestJson<{
+        folder: {
+          id: string;
+          name: string;
+          created_at?: number;
+          updated_at?: number;
+          folder_url: string;
+        };
+      }>("/api/plugins/canva/folders", {
+        method: "POST",
+        body: JSON.stringify({ name, parent_folder_id }),
+      }),
+    renameCanvaFolder: (folderId: string, name: string) =>
+      requestJson<{
+        folder: {
+          id: string;
+          name: string;
+          updated_at?: number;
+          folder_url: string;
+        };
+      }>(`/api/plugins/canva/folders/${encodeURIComponent(folderId)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ name }),
+      }),
+    moveCanvaItemToFolder: (item_id: string, to_folder_id: string) =>
+      requestJson<{
+        moved: boolean;
+        item_id: string;
+        to_folder_id: string;
+        folder_url: string;
+      }>("/api/plugins/canva/folders/move", {
+        method: "POST",
+        body: JSON.stringify({ item_id, to_folder_id }),
+      }),
+    listCanvaBrandTemplates: (query = "") =>
+      requestJson<{
+        templates: Array<{
+          id: string;
+          title: string;
+          view_url?: string;
+          create_url?: string;
+          thumbnail_url?: string;
+          updated_at?: number;
+        }>;
+        note?: string;
+      }>(`/api/plugins/canva/brand-templates${query.trim() ? `?query=${encodeURIComponent(query.trim())}` : ""}`),
+    autofillCanvaTemplate: (payload: {
+      brand_template_id: string;
+      title?: string;
+      data?: Record<string, { type: "text"; text: string }>;
+    }) =>
+      requestJson<{
+        job: { id?: string; status?: string; design?: { id?: string; title?: string; edit_url?: string; view_url?: string } };
+      }>("/api/plugins/canva/autofill", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
     getSpotifyRecent: () =>
       requestJson<{
         tracks: Array<{ id: string; name: string; artist: string; album: string; played_at: string; url?: string }>;
       }>("/api/plugins/spotify/recent"),
+  },
+
+  vault: {
+    getTwoFactorStatus: () =>
+      requestJson<{
+        two_factor_enabled: boolean;
+        totp_key_hash: string;
+        locked_at: string | null;
+      }>("/api/vault/2fa"),
+    lockTwoFactor: (totpKeyHash: string) =>
+      requestJson<{ ok: boolean }>("/api/vault/2fa/lock", {
+        method: "POST",
+        body: JSON.stringify({ totp_key_hash: totpKeyHash }),
+      }),
+    listProjects: () =>
+      requestJson<{
+        projects: Array<{
+          id: string;
+          ownerId: string;
+          name: string;
+          description: string;
+          fileCount: number;
+          totalPlainBytes: number;
+        }>;
+      }>("/api/vault/projects"),
+    upsertProject: (payload: {
+      id: string;
+      name: string;
+      description: string;
+      fileCount: number;
+      totalPlainBytes: number;
+    }) =>
+      requestJson<{ ok: boolean }>("/api/vault/projects", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+    deleteProject: (id: string) =>
+      requestJson<{ ok: boolean }>(`/api/vault/projects/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      }),
   },
 };
 

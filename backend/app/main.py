@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import hmac
 import os
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -31,7 +32,14 @@ tools = WebTools(db, paths)
 brain = OTenBrain(db, tools)
 workflow_runner = WorkflowRunner(db, brain, tools)
 
-app = FastAPI(title="OTen Web AI Agent", version="2.0.0")
+_hide_docs = os.environ.get("NODE_ENV") == "production" or os.environ.get("OTEN_HIDE_API_DOCS") == "true"
+app = FastAPI(
+    title="OTen Web AI Agent",
+    version="2.0.0",
+    docs_url=None if _hide_docs else "/docs",
+    redoc_url=None if _hide_docs else "/redoc",
+    openapi_url=None if _hide_docs else "/openapi.json",
+)
 
 allowed_origins = [
     o.strip()
@@ -46,6 +54,29 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["Content-Type", "Authorization"],
 )
+
+
+@app.middleware("http")
+async def security_guard_middleware(request: Request, call_next):
+    expected_token = os.environ.get("OTEN_BACKEND_API_TOKEN", "").strip()
+    if (
+        expected_token
+        and request.url.path.startswith("/api/")
+        and request.url.path != "/api/health"
+        and request.method != "OPTIONS"
+    ):
+        auth_header = request.headers.get("authorization", "")
+        provided = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+        if not provided or not hmac.compare_digest(provided, expected_token):
+            return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
+    return response
 
 
 class ConversationCreate(BaseModel):

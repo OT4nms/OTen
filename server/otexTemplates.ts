@@ -367,9 +367,24 @@ function render(q = "") {
   if (!tbody) return;
   const term = q.trim().toLowerCase();
   const filtered = rows.filter((r) => !term || r.account.toLowerCase().includes(term) || r.plan.toLowerCase().includes(term));
-  tbody.innerHTML = filtered
-    .map((r) => \`<tr><td>\${r.account}</td><td>\${r.plan}</td><td>\${r.status}</td><td class="num">\${r.mrr}</td></tr>\`)
-    .join("");
+  tbody.replaceChildren(
+    ...filtered.map((r) => {
+      const tr = document.createElement("tr");
+      const cols = [
+        { val: r.account, cls: "" },
+        { val: r.plan, cls: "" },
+        { val: r.status, cls: "" },
+        { val: r.mrr, cls: "num" },
+      ];
+      for (const c of cols) {
+        const td = document.createElement("td");
+        if (c.cls) td.className = c.cls;
+        td.textContent = c.val;
+        tr.appendChild(td);
+      }
+      return tr;
+    })
+  );
 }
 
 search?.addEventListener("input", (e) => render(e.target instanceof HTMLInputElement ? e.target.value : ""));

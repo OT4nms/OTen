@@ -1,11 +1,41 @@
 import { initializeApp } from "firebase/app";
 import { browserLocalPersistence, getAuth, GoogleAuthProvider, setPersistence } from "firebase/auth";
 import { doc, getDocFromServer, getFirestore } from "firebase/firestore";
-import firebaseConfig from "../firebase-applet-config.json";
+type FirebaseClientConfig = {
+  apiKey: string;
+  authDomain: string;
+  projectId: string;
+  storageBucket: string;
+  messagingSenderId: string;
+  appId: string;
+  measurementId: string;
+  firestoreDatabaseId: string;
+  oAuthClientId: string;
+  recaptchaSiteKey: string;
+};
+
+declare const __OTEN_FIREBASE_CONFIG__: Partial<FirebaseClientConfig> | undefined;
+
+const injectedConfig: Partial<FirebaseClientConfig> =
+  typeof __OTEN_FIREBASE_CONFIG__ !== "undefined" && __OTEN_FIREBASE_CONFIG__ ? __OTEN_FIREBASE_CONFIG__ : {};
+const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
+
+const firebaseConfig: FirebaseClientConfig = {
+  apiKey: viteEnv.VITE_FIREBASE_API_KEY || injectedConfig.apiKey || "",
+  authDomain: viteEnv.VITE_FIREBASE_AUTH_DOMAIN || injectedConfig.authDomain || "",
+  projectId: viteEnv.VITE_FIREBASE_PROJECT_ID || injectedConfig.projectId || "",
+  storageBucket: viteEnv.VITE_FIREBASE_STORAGE_BUCKET || injectedConfig.storageBucket || "",
+  messagingSenderId: viteEnv.VITE_FIREBASE_MESSAGING_SENDER_ID || injectedConfig.messagingSenderId || "",
+  appId: viteEnv.VITE_FIREBASE_APP_ID || injectedConfig.appId || "",
+  measurementId: viteEnv.VITE_FIREBASE_MEASUREMENT_ID || injectedConfig.measurementId || "",
+  firestoreDatabaseId: viteEnv.VITE_FIREBASE_DATABASE_ID || injectedConfig.firestoreDatabaseId || "(default)",
+  oAuthClientId: viteEnv.VITE_FIREBASE_OAUTH_CLIENT_ID || injectedConfig.oAuthClientId || "",
+  recaptchaSiteKey: viteEnv.VITE_FIREBASE_RECAPTCHA_SITE_KEY || injectedConfig.recaptchaSiteKey || "",
+};
 
 const app = initializeApp(firebaseConfig);
 
-const dbId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
+const dbId = firebaseConfig.firestoreDatabaseId;
 export const db = dbId ? getFirestore(app, dbId) : getFirestore(app);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();

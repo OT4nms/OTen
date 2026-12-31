@@ -7,7 +7,32 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   const isDesktopBuild = process.env.VITE_DESKTOP === 'true';
+  const fbCfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+  let localFbConfig: Record<string, string> = {};
+  if (fs.existsSync(fbCfgPath)) {
+    try {
+      localFbConfig = JSON.parse(fs.readFileSync(fbCfgPath, 'utf-8')) as Record<string, string>;
+    } catch {
+      localFbConfig = {};
+    }
+  }
+  const resolvedFirebaseConfig = {
+    apiKey: process.env.VITE_FIREBASE_API_KEY || localFbConfig.apiKey || '',
+    authDomain: process.env.VITE_FIREBASE_AUTH_DOMAIN || localFbConfig.authDomain || '',
+    projectId: process.env.VITE_FIREBASE_PROJECT_ID || localFbConfig.projectId || '',
+    storageBucket: process.env.VITE_FIREBASE_STORAGE_BUCKET || localFbConfig.storageBucket || '',
+    messagingSenderId: process.env.VITE_FIREBASE_MESSAGING_SENDER_ID || localFbConfig.messagingSenderId || '',
+    appId: process.env.VITE_FIREBASE_APP_ID || localFbConfig.appId || '',
+    measurementId: process.env.VITE_FIREBASE_MEASUREMENT_ID || localFbConfig.measurementId || '',
+    firestoreDatabaseId: process.env.VITE_FIREBASE_DATABASE_ID || localFbConfig.firestoreDatabaseId || '(default)',
+    oAuthClientId: process.env.VITE_FIREBASE_OAUTH_CLIENT_ID || localFbConfig.oAuthClientId || '',
+    recaptchaSiteKey: process.env.VITE_FIREBASE_RECAPTCHA_SITE_KEY || localFbConfig.recaptchaSiteKey || '',
+  };
+
   return {
+    define: {
+      __OTEN_FIREBASE_CONFIG__: JSON.stringify(resolvedFirebaseConfig),
+    },
     plugins: [
       react(),
       tailwindcss(),

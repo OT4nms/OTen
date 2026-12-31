@@ -255,6 +255,27 @@ test("production deployment configurations enforce Cloud SQL PostgreSQL, GCS upl
   assert.match(envExample, /SQL_HOST=/);
   assert.match(envExample, /OTEN_UPLOADS_DIR=/);
   assert.match(envExample, /OTEN_BACKUPS_DIR=/);
+  assert.match(envExample, /VITE_FIREBASE_API_KEY=/);
   assert.equal(/AIzaSy[A-Za-z0-9_-]{10,}/.test(envExample), false);
+
+  const gitignore = fs.readFileSync(path.join(root, ".gitignore"), "utf-8");
+  assert.match(gitignore, /^firebase-applet-config\.json$/m);
+  assert.match(gitignore, /^public\/assets\/aistudio\/$/m);
+  assert.match(gitignore, /^\*\.pem$/m);
+  assert.match(gitignore, /^\*\.key$/m);
+  assert.match(gitignore, /^\*\.db$/m);
+  assert.match(gitignore, /^\.env\*$/m);
+  assert.match(gitignore, /^dist-electron\/$/m);
+
+  assert.match(dockerignore, /public\/assets\/aistudio/);
+  assert.match(dockerignore, /admin-cli/);
+  assert.match(dockerignore, /\*\.db/);
+  assert.match(dockerignore, /walkthrough\.md/);
+
+  const fbExample = fs.readFileSync(path.join(root, "firebase-applet-config.example.json"), "utf-8");
+  assert.equal(/AIzaSy[A-Za-z0-9_-]{10,}/.test(fbExample), false);
+  assert.match(fbExample, /YOUR_FIREBASE_PROJECT_ID/);
+  assert.equal(fs.existsSync(path.join(root, "public/assets/aistudio/image_f4613a1f.png")), false);
 });
+
 

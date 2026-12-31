@@ -263,3 +263,69 @@ test("extractJsonFromText strips trailing commas and stripSingleFileCodeFence un
     "<!doctype html>\n<html><body>Hi</body></html>"
   );
 });
+
+test("invokeOtexInteractionWithResilience retries 503 on flash-lite and falls back to gemini-4-hydrogen when helium times out", async () => {
+  clearModelCooldowns();
+  const tried: string[] = [];
+
+  const fakeAi = {
+    models: {
+      generateContentStream: async (params: { model: string }) => {
+        tried.push(params.model);
+        if (params.model === "gemini-3.5-flash-lite") {
+          throw Object.assign(new Error("503 Service Unavailable"), { status: 503 });
+        }
+        if (params.model === "gemini-helium") {
+          throw Object.assign(new Error("Timeout waiting for stream"), { status: 504 });
+        }
+        async function* okChunks() {
+          yield { text: "Recovered via hydrogen" };
+        }
+        return okChunks();
+      },
+    },
+  } as unknown as Parameters<typeof invokeOtexInteractionWithResilience>[0]["ai"];
+
+  const result = await invokeOtexInteractionWithResilience<string>({
+    ai: fakeAi,
+    modelCandidates: ["oten-ultra", "oten-fast"],
+    explicitModel: false,
+    preferGenerateContent: true,
+    systemInstruction: "sys",
+    userPrompt: "usr",
+    thinkingLevel: "low",
+    mode: "ultra",
+    totalBudgetMs: 60_000,
+    firstEventTimeoutMs: 40_000,
+    stallTimeoutMs: 20_000,
+    sleepFn: async () => {},
+    log: () => {},
+  });
+
+  assert.deepEqual(tried, [
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash-lite",
+    "gemini-helium",
+    "gemini-4-hydrogen",
+  ]);
+  assert.equal(result.data, "Recovered via hydrogen");
+  clearModelCooldowns();
+});
+
+test("classifyOtexAiError classifies Node JSON SyntaxError as invalid_json and extractJsonFromText repairs raw newlines", () => {
+  const err1 = new SyntaxError("Expected ',' or '}' after property value in JSON at position 42");
+  const cls1 = classifyOtexAiError(err1, { model: "oten-fast" });
+  assert.equal(cls1.kind, "invalid_json");
+  assert.equal(cls1.retryable, true);
+
+  const err2 = new Error("Unexpected end of JSON input");
+  const cls2 = classifyOtexAiError(err2, { model: "oten-fast" });
+  assert.equal(cls2.kind, "invalid_json");
+
+  const messy = 'Sure! Here is the JSON:\n```json\n{"code":"line1\nline2\ttab","ok":true,}\n```\nHope that helps!';
+  const parsed = JSON.parse(extractJsonFromText(messy)) as { code: string; ok: boolean };
+  assert.equal(parsed.code, "line1\nline2\ttab");
+  assert.equal(parsed.ok, true);
+});
+
+

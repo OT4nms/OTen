@@ -332,38 +332,48 @@ export async function collectSystemHealthReport(opts: SystemHealthCheckOptions):
     detail: "firebase-applet-config.json not found or incomplete.",
   };
   const fbConfigPath = path.resolve(opts.projectRoot, "firebase-applet-config.json");
+  let fbCfg: { projectId?: string; apiKey?: string; firestoreDatabaseId?: string } = {};
+  let fbJsonError = false;
   if (fs.existsSync(fbConfigPath)) {
     try {
-      const fbCfg = JSON.parse(fs.readFileSync(fbConfigPath, "utf-8")) as {
-        projectId?: string;
-        apiKey?: string;
-        firestoreDatabaseId?: string;
-      };
-      if (fbCfg.projectId && fbCfg.apiKey) {
-        const probe = await (opts.firebaseCheckFn ?? defaultFirebaseCheck)({
-          projectId: fbCfg.projectId,
-          apiKey: fbCfg.apiKey,
-          databaseId: fbCfg.firestoreDatabaseId || "(default)",
-        });
-        firebaseReport = {
-          status: probe.status,
-          configured: true,
-          project_id: fbCfg.projectId,
-          database_id: fbCfg.firestoreDatabaseId || "(default)",
-          latency_ms: probe.latencyMs,
-          detail: probe.detail,
-        };
-      }
+      fbCfg = JSON.parse(fs.readFileSync(fbConfigPath, "utf-8")) as typeof fbCfg;
     } catch {
-      firebaseReport = {
-        status: "degraded",
-        configured: false,
-        project_id: null,
-        database_id: null,
-        latency_ms: null,
-        detail: "Invalid firebase-applet-config.json.",
-      };
+      fbJsonError = true;
     }
+  }
+  const resolvedFbProjectId = String(
+    process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || fbCfg.projectId || ""
+  ).trim();
+  const resolvedFbApiKey = String(
+    process.env.VITE_FIREBASE_API_KEY || process.env.FIREBASE_API_KEY || fbCfg.apiKey || ""
+  ).trim();
+  const resolvedFbDatabaseId = String(
+    process.env.VITE_FIREBASE_DATABASE_ID || process.env.FIREBASE_DATABASE_ID || fbCfg.firestoreDatabaseId || "(default)"
+  ).trim() || "(default)";
+
+  if (fbJsonError && !resolvedFbProjectId) {
+    firebaseReport = {
+      status: "degraded",
+      configured: false,
+      project_id: null,
+      database_id: null,
+      latency_ms: null,
+      detail: "Invalid firebase-applet-config.json.",
+    };
+  } else if (resolvedFbProjectId && resolvedFbApiKey && !resolvedFbProjectId.startsWith("YOUR_")) {
+    const probe = await (opts.firebaseCheckFn ?? defaultFirebaseCheck)({
+      projectId: resolvedFbProjectId,
+      apiKey: resolvedFbApiKey,
+      databaseId: resolvedFbDatabaseId,
+    });
+    firebaseReport = {
+      status: probe.status,
+      configured: true,
+      project_id: resolvedFbProjectId,
+      database_id: resolvedFbDatabaseId,
+      latency_ms: probe.latencyMs,
+      detail: probe.detail,
+    };
   }
 
   // 4. AI engine, model cooldowns & optional live ping

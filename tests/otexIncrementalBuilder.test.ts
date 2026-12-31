@@ -524,6 +524,23 @@ test("looksLikeDarija and detectDestructiveWorkspaceIntent accurately understand
   // Darija "bghit site..." SHOULD trigger project build
   assert.equal(isNewProjectBuildRequest("bghit site dyal cafe"), true);
   assert.equal(isMultiFileProjectRequest("bghit site dyal cafe", false), true);
+  assert.equal(isNewProjectBuildRequest("bghit t9ad lia website dyal restaurant"), true);
+  assert.equal(isMultiFileProjectRequest("bghit t9ad lia website dyal restaurant", false), true);
+
+  // Ambiguous, complaint, meta-instruction, and question messages must NEVER trigger building
+  const nonBuildMessages = [
+    "bghit nsawlek 3la had l app",
+    "khasni nfhem had l code",
+    "mkyjawbx 3la les message wla ghir kkharb9",
+    "khaso ifham l message 3ad ibda itab9 maxi ghir ay message idir building",
+    "i want to discuss my project",
+    "i need help with this page",
+    "code",
+    "don't build a project when i just say hi",
+  ];
+  for (const msg of nonBuildMessages) {
+    assert.equal(isNewProjectBuildRequest(msg), false, `Expected isNewProjectBuildRequest(${JSON.stringify(msg)}) to be false`);
+    assert.equal(isMultiFileProjectRequest(msg, false), false, `Expected isMultiFileProjectRequest(${JSON.stringify(msg)}, false) to be false`);
+    assert.equal(isMultiFileProjectRequest(msg, true), false, `Expected isMultiFileProjectRequest(${JSON.stringify(msg)}, true) to be false`);
+  }
 });
-
-

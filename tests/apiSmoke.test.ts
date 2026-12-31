@@ -65,6 +65,11 @@ test("Backend API security, CORS, request IDs, error monitoring, and auth gating
   assert.equal(healthRes.status, 200);
   assert.ok(healthRes.headers.get("x-request-id"), "X-Request-Id header should be present");
   assert.equal(healthRes.headers.get("x-content-type-options"), "nosniff");
+  assert.match(healthRes.headers.get("cache-control") || "", /no-store/);
+  const healthJson = (await healthRes.json()) as Record<string, unknown>;
+  assert.equal(healthJson.status, "ok");
+  assert.equal(healthJson.persistence, undefined);
+  assert.equal(healthJson.uptime_seconds, undefined);
 
   // Unknown API route must return JSON 404 (not SPA HTML)
   const notFoundRes = await fetch(`${baseUrl}/api/definitely-missing-endpoint`);
@@ -90,6 +95,9 @@ test("Backend API security, CORS, request IDs, error monitoring, and auth gating
   // Admin & OTEX endpoints require authentication
   const adminUnauth = await fetch(`${baseUrl}/api/admin-console/health-dashboard`);
   assert.ok(adminUnauth.status === 401 || adminUnauth.status === 403);
+
+  const adminCliUnauth = await fetch(`${baseUrl}/admin-cli/oten-admin.ps1`);
+  assert.ok(adminCliUnauth.status === 401 || adminCliUnauth.status === 403);
 
   const otexUnauth = await fetch(`${baseUrl}/api/otex/projects`);
   assert.equal(otexUnauth.status, 401);

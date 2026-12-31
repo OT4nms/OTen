@@ -245,10 +245,13 @@ export function detectDestructiveWorkspaceIntent(message: string): DestructiveWo
 }
 
 const IDEA_OR_QUESTION_RE =
-  /(?:^|\s)(?:3tini|a3tini|give\s+me\s+(?:some\s+)?(?:project|app|website|site|coding)?\s*ideas?|ideas?\s+(?:for|of|to\s+(?:build|make|create|code))|suggest|recommend|propose|brainstorm|id[eé]es?\s+de\s+projet|des\s+projets?|propose[- ]moi|what\s+(?:should|can)\s+(?:i|we)\s+build|what\s+is|how\s+(?:to|do|does|can)|explain|compare|difference\s+between|kifach|kifash|chno|shno|achno|افكار|أفكار|اقترح|اعطيني|أعطيني|عطيني|مشاريع\s+نديرو|شنو)(?=\s|$|[?.!,])/i;
+  /(?:^|\s)(?:3tini|a3tini|give\s+me\s+(?:some\s+)?(?:project|app|website|site|coding)?\s*ideas?|ideas?\s+(?:for|of|to\s+(?:build|make|create|code))|suggest|recommend|propose|brainstorm|id[eé]es?\s+de\s+projet|des\s+projets?|propose[- ]moi|what\s+(?:should|can|is|are|does|do)|why\s+|when\s+|where\s+|who\s+|which\s+|how\s+(?:to|do|does|can|is|are)|can\s+you\s+(?:explain|tell|check|answer|help)|do\s+you\s+|are\s+you\s+|explain|compare|difference\s+between|tell\s+me|help\s+me\s+understand|i\s+have\s+a\s+question|kifach|kifash|chno|shno|achno|xno|3lach|3lax|wach|wash|wax|golia|goli|goulia|moxkil|mochkil|moshkil|mab9ax|makyjawbx|mkyjawbx|kykharb9|kkharb9|fhamti\w*|mafhemt\w*|mafhamt\w*|bghit\s+(?:nsawl\w*|nfhem\w*|nchof\w*|n3raf\w*|nhder\w*)|baghi\s+(?:nsawl\w*|nfhem\w*|nchof\w*|n3raf\w*|nhder\w*)|khasni\s+nfhem\w*|khasek\s+tfhem\w*|khaso\s+ifham\w*|afkar|افكار|أفكار|اقترح|اعطيني|أعطيني|عطيني|مشاريع\s+نديرو|شنو|علاش|كيفاش|واش|قوليا|مشكل|ما\s*كيفهمش|ما\s*فهمتش|ما\s*كيجاوبش|كايخربق|بغيت\s+نسول\w*|بغيت\s+نفهم\w*|خاصو\s+يفهم|شرح|اشرح|قارن)(?=\s|$|[?.!,])/i;
+
+const NEGATED_BUILD_RE =
+  /\b(?:don'?t|do\s+not|stop|never|maxi\s+ghir|machi\s+ghir|bla\s+ma|matdirx|matdirch|madirx|madirch|ma\s+t?dirx|ma\s+t?dirch)\b|(?:ما\s*ديرش|بلا\s+ما|ماشي\s+غير|وقف)/i;
 
 const EXPLICIT_BUILD_COMMAND_RE =
-  /\b(?:build|bild|buid|create|creat|crate|make|mkae|mak|generate|generat|scaffold|scaffol|develop|implement|code|write|put|add|i\s+want|i\s+need|je\s+veux)\b|\b(?:bni|bnih|sayeb|sayb|saybo|9ad|9ado|qad|qado|wadir|dir|bghit|bghina|baghi|bagha|khasni|khassni|ktb|kteb|7ot|hott|dakhlo|صاوب|انشئ|أنشئ|بني|قاد|كتب|دير|حط|بغيت|بغينا|خصني)(?:\s+(?:liya|lia|li|l|ليا|لي))?\b/i;
+  /\b(?:build|bild|buid|create|creat|crate|make|mkae|mak|generate|generat|scaffold|scaffol|develop|implement|rebuild|rewrite)\b|\b(?:i\s+want\s+you\s+to\s+(?:build|create|make|code|scaffold)|i\s+need\s+you\s+to\s+(?:build|create|make|code|scaffold)|je\s+veux\s+(?:que\s+tu\s+)?(?:cr[eé]er|cr[eé]es|fais|construis))\b|\b(?:bni|bnih|sayeb|sayb|saybo|9ad|9ado|qad|qado|wadir|bghit(?:k)?\s+(?:t|n)?(?:9ad|qad|sayeb|sayb|bni|dir)|baghi\s+(?:n)?(?:9ad|qad|sayeb|sayb|bni|dir)|khasni\s+(?:t|n)?(?:9ad|qad|sayeb|sayb|bni)|bghit\s+(?:shi|xi|wa7d|wahed|un|une|a)?\s*(?:web\s*site|website|site|web\s*app|webapp|app|application|landing|dashboard|portfolio|store|shop|ecommerce|projet|project)|dir\s+(?:lia|liya|l)\s+(?:web\s*site|website|site|web|app|page|projet|project|dashboard|portfolio|store|shop|api)|ktb|kteb|7ot|hott|dakhlo|صاوب|انشئ|أنشئ|بني|قاد|كتب|حط|بغيت(?:ك)?\s+(?:ت|ن)?(?:قاد|صاوب|بني|دير)|بغيت\s+(?:شي|واحد)?\s*(?:موقع|تطبيق|متجر|سيت))(?:\s+(?:liya|lia|li|l|ليا|لي))?\b/i;
 
 const NEW_PROJECT_NOUN_RE =
   /\b(?:web\s*site|website|site|web\s*app|webapp|web|app|application|landing|dashboard|portfolio|store|shop|ecommerce|e-commerce|clinic|doctour|doctor|tbib|tbeb|medecin|saas|api|backend|server|fullstack|full-stack|game|cli|tool|page|pages|projet|project|code|موقع|تطبيق|متجر|سيت|ويب|كود)\b/i;
@@ -257,6 +260,7 @@ export function isDirectWriteCodeCommand(message: string): boolean {
   const m = String(message || "").trim();
   if (!m) return false;
   if (detectDestructiveWorkspaceIntent(m) !== null) return false;
+  if (NEGATED_BUILD_RE.test(m)) return false;
   return (
     /\b(?:wadir|dir)\s+(?:l\s*)?(?:code|kod|koud|files?|site|web|app|projet|project)\b/i.test(m) ||
     /\b(?:write|create|creat|build|make|put|apply|add)\s+(?:the\s+|it\s+|them\s+)?(?:code|files?|in|into)\b/i.test(m) ||
@@ -271,7 +275,14 @@ export function isNewProjectBuildRequest(message: string): boolean {
   if (detectDestructiveWorkspaceIntent(m) !== null) {
     return false;
   }
+  if (NEGATED_BUILD_RE.test(m)) {
+    return false;
+  }
   if (IDEA_OR_QUESTION_RE.test(m) && !isDirectWriteCodeCommand(m)) {
+    return false;
+  }
+  // Pure trailing question about an idea shouldn't auto-build unless user explicitly commands writing code
+  if (m.endsWith("?") && !isDirectWriteCodeCommand(m)) {
     return false;
   }
   return EXPLICIT_BUILD_COMMAND_RE.test(m) && NEW_PROJECT_NOUN_RE.test(m);
@@ -283,8 +294,14 @@ export function isMultiFileProjectRequest(message: string, hasProject: boolean):
   if (detectDestructiveWorkspaceIntent(m) !== null) {
     return false;
   }
-  // Brainstorming, project ideas, and Q&A should answer immediately instead of scaffolding files.
+  if (NEGATED_BUILD_RE.test(m)) {
+    return false;
+  }
+  // Brainstorming, project ideas, complaints, and Q&A should answer immediately instead of scaffolding files.
   if (IDEA_OR_QUESTION_RE.test(m) && !isDirectWriteCodeCommand(m)) {
+    return false;
+  }
+  if (m.endsWith("?") && !isDirectWriteCodeCommand(m)) {
     return false;
   }
   if (isDirectWriteCodeCommand(m)) {

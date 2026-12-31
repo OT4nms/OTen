@@ -9,7 +9,7 @@ RUN npm ci
 COPY index.html vite.config.ts tsconfig.json ./
 COPY src ./src
 COPY public ./public
-COPY firebase-applet-config.json ./
+COPY firebase-applet-config*.json ./
 
 ARG VITE_API_BASE_URL=""
 ENV VITE_API_BASE_URL=${VITE_API_BASE_URL}
@@ -39,7 +39,7 @@ COPY --chown=node:node package.json tsconfig.json ./
 COPY --chown=node:node server.ts ./
 COPY --chown=node:node server ./server
 COPY --chown=node:node src/utils/slashShortcuts.ts ./src/utils/slashShortcuts.ts
-COPY --chown=node:node firebase-applet-config.json ./
+COPY --chown=node:node firebase-applet-config*.json ./
 
 USER node
 
