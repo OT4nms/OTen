@@ -12,7 +12,6 @@ import {
   PanelLeftOpen,
   Plug,
   Settings,
-  ShieldCheck,
   Snowflake,
   Sun,
   TerminalSquare,
@@ -28,12 +27,10 @@ import { CookieConsentBanner } from "./components/CookieConsentBanner";
 import { LegalModal } from "./components/LegalModal";
 import { OfflineIndicator } from "./components/OfflineIndicator";
 import { OtexCodePanel } from "./components/OtexCodePanel";
-import { PrivateVaultPanel } from "./features/vault/PrivateVaultPanel";
 import { PluginsSection } from "./components/PluginsSection";
 import { PricingPanel } from "./components/PricingPanel";
 import { ProfileSection } from "./components/ProfileSection";
 import { PublicWebsite } from "./components/PublicWebsite";
-import { PWAInstallButton } from "./components/PWAInstallButton";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { SnowfallOverlay } from "./components/SnowfallOverlay";
 import { TitleBar } from "./components/TitleBar";
@@ -85,7 +82,6 @@ import {
 const NAV_ICONS: Array<{ id: NavTab; icon: typeof MessageSquare }> = [
   { id: "chat", icon: MessageSquare },
   { id: "otex", icon: TerminalSquare },
-  { id: "vault", icon: ShieldCheck },
   { id: "plans", icon: Crown },
   { id: "plugins", icon: Plug },
   { id: "profile", icon: UserIcon },
@@ -1184,7 +1180,6 @@ export default function App() {
             >
               {theme === "light" ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
             </button>
-            {!desktop.isDesktop && <PWAInstallButton />}
           </div>
         </header>
 
@@ -1222,10 +1217,6 @@ export default function App() {
               onOpenPlugins={() => handleSelectTab("plugins")}
               onRefreshSession={refreshSessionQuota}
             />
-          )}
-
-          {activeTab === "vault" && (
-            <PrivateVaultPanel currentUser={currentUser} />
           )}
 
           {activeTab === "plans" && (

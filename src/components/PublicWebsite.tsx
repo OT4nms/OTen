@@ -5,7 +5,14 @@ import {
   ArrowUp,
   Check,
   ChevronDown,
+  Code2,
+  Copy,
   ExternalLink,
+  FileLock2,
+  FolderKanban,
+  GitBranch,
+  KeyRound,
+  Lock,
   LogOut,
   Mail,
   Menu,
@@ -13,6 +20,7 @@ import {
   ShieldCheck,
   Snowflake,
   Sun,
+  Terminal,
   User,
   X,
 } from "lucide-react";
@@ -38,9 +46,11 @@ interface PublicWebsiteProps {
 }
 
 type SiteLang = "en" | "ar" | "fr";
-type SitePage = "home" | "product" | "pricing" | "faq" | "dashboard";
+type SitePage = "home" | "product" | "pricing" | "vault" | "faq" | "dashboard";
 
 const DISCORD_URL = "https://discord.gg/NwC38kt4mu";
+const VAULT_GITHUB_URL = "https://github.com/OT4nms/oten-private-security-core";
+const VAULT_CLONE_URL = "https://github.com/OT4nms/oten-private-security-core.git";
 
 const FALLBACK_PRICING: PricingConfig = {
   currency: "USD",
@@ -91,6 +101,7 @@ interface SiteCopy {
   nav: {
     product: string;
     pricing: string;
+    vault: string;
     faq: string;
     dashboard: string;
     signIn: string;
@@ -174,6 +185,7 @@ const COPY: Record<SiteLang, SiteCopy> = {
     nav: {
       product: "Product",
       pricing: "Pricing",
+      vault: "Private Vault",
       faq: "FAQ",
       dashboard: "Account",
       signIn: "Sign in",
@@ -361,6 +373,7 @@ const COPY: Record<SiteLang, SiteCopy> = {
     nav: {
       product: "المنتج",
       pricing: "الأسعار",
+      vault: "الخزنة الخاصة",
       faq: "الأسئلة",
       dashboard: "الحساب",
       signIn: "تسجيل الدخول",
@@ -547,6 +560,7 @@ const COPY: Record<SiteLang, SiteCopy> = {
     nav: {
       product: "Produit",
       pricing: "Tarifs",
+      vault: "Coffre Privé",
       faq: "FAQ",
       dashboard: "Compte",
       signIn: "Connexion",
@@ -761,6 +775,13 @@ export function PublicWebsite({
   const [legalPage, setLegalPage] = useState<LegalPageId>("contact");
   const [resetStatus, setResetStatus] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
   const [resetBusy, setResetBusy] = useState(false);
+  const [copiedSnippet, setCopiedSnippet] = useState<string | null>(null);
+
+  const copyToClipboard = (text: string, id: string) => {
+    void navigator.clipboard.writeText(text);
+    setCopiedSnippet(id);
+    window.setTimeout(() => setCopiedSnippet(null), 2000);
+  };
 
   const copy = COPY[siteLang];
   const isDark = theme !== "light";
@@ -855,6 +876,7 @@ export function PublicWebsite({
   const navLinks: Array<{ id: SitePage; label: string }> = [
     { id: "product", label: copy.nav.product },
     { id: "pricing", label: copy.nav.pricing },
+    { id: "vault", label: copy.nav.vault },
     { id: "faq", label: copy.nav.faq },
     ...(isAuthenticated ? [{ id: "dashboard" as const, label: copy.nav.dashboard }] : []),
   ];
@@ -1368,6 +1390,321 @@ export function PublicWebsite({
                   className={`mt-auto h-11 px-5 rounded-lg text-sm font-semibold cursor-pointer ${primaryBtn}`}
                 >
                   {isAuthenticated ? copy.nav.openWorkspace : copy.pricing.ctaPro}
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {page === "vault" && (
+          <section className="max-w-5xl mx-auto px-5 sm:px-8 py-14 sm:py-20 space-y-16">
+            {/* Hero & GitHub Banner */}
+            <div className="space-y-6">
+              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-white/15 text-xs font-mono tracking-tight bg-white/[0.04]">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Terminal-Only · Zero-Knowledge · Offline C++20 Core</span>
+              </div>
+
+              <div className="space-y-4 max-w-3xl">
+                <h1 className={`font-display text-3xl sm:text-5xl font-bold tracking-tight ${textMain}`}>
+                  OTen Private Security Core &amp; Vault
+                </h1>
+                <p className={`text-base sm:text-lg leading-relaxed ${textDim}`}>
+                  An offline-first, zero-knowledge password manager and encrypted project vault. It <strong className={textMain}>never runs on the website</strong> — it runs exclusively from your terminal as a standalone native C++20 tool with mandatory 2FA Authenticator verification.
+                </p>
+              </div>
+
+              {/* Action Buttons */}
+              <div className="flex flex-wrap items-center gap-3 pt-2">
+                <a
+                  href={VAULT_GITHUB_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={`h-11 px-6 rounded-lg text-sm font-semibold inline-flex items-center gap-2 cursor-pointer shadow-sm transition-colors ${primaryBtn}`}
+                >
+                  <GitBranch className="w-4 h-4" />
+                  <span>View on GitHub</span>
+                  <ExternalLink className="w-3.5 h-3.5 opacity-70" />
+                </a>
+
+                <button
+                  type="button"
+                  onClick={() => copyToClipboard(`git clone ${VAULT_CLONE_URL}`, "clone-hero")}
+                  className={`h-11 px-4 rounded-lg text-xs font-mono inline-flex items-center gap-2 cursor-pointer transition-colors ${secondaryBtn}`}
+                  title="Copy git clone command"
+                >
+                  {copiedSnippet === "clone-hero" ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Copied Clone URL</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>git clone {VAULT_CLONE_URL.replace("https://github.com/", "")}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Terminal Mockup Card */}
+            <div className="rounded-2xl border border-white/12 bg-[#08080A] overflow-hidden shadow-2xl">
+              <div className="flex items-center justify-between px-5 py-3 border-b border-white/10 bg-[#0E0E12]">
+                <div className="flex items-center gap-2 text-xs font-mono text-[#A1A1AA]">
+                  <Terminal className="w-4 h-4 text-[#FAFAFA]" />
+                  <span>Windows Terminal / PowerShell · Standalone Launcher</span>
+                </div>
+                <div className="flex items-center gap-2 text-[11px] font-mono text-emerald-400">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                  <span>C++20 Qt 6 libsodium</span>
+                </div>
+              </div>
+              <div className="p-6 font-mono text-xs sm:text-sm text-[#D4D4D8] space-y-3 bg-[#08080A]/95">
+                <div className="flex items-center gap-2 text-[#71717A]">
+                  <span>PS C:\Users\Owner&gt;</span>
+                  <span className="text-[#FAFAFA] font-bold">oten</span>
+                </div>
+                <p className="text-[#A1A1AA] text-xs">
+                  [SECURITY_CORE] Offline-first zero-knowledge engine loaded.
+                  <br />
+                  [TOTP] Mandatory 2FA enrolled (RFC 6238). Authenticator required.
+                  <br />
+                  [CRYPTO] AES-256-GCM cipher initialized with PBKDF2-SHA256 (250,000 iterations).
+                  <br />
+                  [VAULT] Ready for passwords, notes, encrypted projects, and tamper drills.
+                </p>
+                <div className="pt-2 flex flex-wrap items-center gap-3">
+                  <a
+                    href="#how-to-run"
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#FAFAFA] text-[#09090B] text-xs font-semibold hover:bg-[#E4E4E7] transition-colors"
+                  >
+                    <Terminal className="w-3.5 h-3.5" />
+                    <span>See Setup Instructions</span>
+                  </a>
+                  <span className="text-xs text-[#71717A]">Standalone repo — run locally in your terminal, separate from OTen AI</span>
+                </div>
+              </div>
+            </div>
+
+            {/* How to Run & Use (Terminal Only) */}
+            <div id="how-to-run" className="space-y-8 scroll-mt-24">
+              <div className="space-y-2">
+                <h2 className={`font-display text-2xl sm:text-3xl font-bold tracking-tight ${textMain}`}>
+                  How to Run OTen Private Security Core (Terminal Only)
+                </h2>
+                <p className={`text-sm sm:text-base ${textDim}`}>
+                  This vault never runs in the browser or on this website. Clone it from GitHub and run it directly in your terminal.
+                </p>
+              </div>
+
+              <div className={`rounded-xl border p-6 sm:p-8 flex flex-col gap-5 max-w-3xl ${borderCol} ${surfaceBg}`}>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="inline-flex items-center gap-1.5 text-xs font-mono font-medium text-emerald-400">
+                      <Terminal className="w-3.5 h-3.5" />
+                      <span>Native Terminal CLI (Standalone)</span>
+                    </div>
+                    <h3 className={`font-display text-lg font-bold ${textMain}`}>
+                      Windows Terminal &amp; PowerShell Setup
+                    </h3>
+                  </div>
+                  <span className="text-xs font-mono px-2 py-1 rounded bg-white/5 border border-white/10 text-[#FAFAFA]">
+                    C++20 / Qt 6
+                  </span>
+                </div>
+
+                <p className={`text-xs sm:text-sm leading-relaxed ${textDim}`}>
+                  Builds natively with MSVC and CMake, using <code className="font-mono text-[#FAFAFA]">libsodium</code> and Qt 6 for OS-level memory wiping, AES-256-GCM encryption, and mandatory RFC 6238 2FA. Completely isolated from the web.
+                </p>
+
+                <div className="space-y-3 font-mono text-xs">
+                  <div className="rounded-lg border border-white/10 bg-black/40 p-3 space-y-1">
+                    <div className="flex items-center justify-between text-[11px] text-[#71717A] mb-1">
+                      <span>1. Clone &amp; Enter Directory</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          copyToClipboard(
+                            `git clone ${VAULT_CLONE_URL}\ncd oten-private-security-core/oten-cpp`,
+                            "c1"
+                          )
+                        }
+                        className="hover:text-white cursor-pointer"
+                      >
+                        {copiedSnippet === "c1" ? "Copied" : "Copy"}
+                      </button>
+                    </div>
+                    <code className="text-[#E4E4E7] block whitespace-pre">
+                      git clone {VAULT_CLONE_URL}
+                      {"\n"}cd oten-private-security-core/oten-cpp
+                    </code>
+                  </div>
+
+                  <div className="rounded-lg border border-white/10 bg-black/40 p-3 space-y-1">
+                    <div className="flex items-center justify-between text-[11px] text-[#71717A] mb-1">
+                      <span>2. Automated Windows Setup</span>
+                      <button
+                        type="button"
+                        onClick={() => copyToClipboard("./scripts/setup_oten_windows.ps1", "c2")}
+                        className="hover:text-white cursor-pointer"
+                      >
+                        {copiedSnippet === "c2" ? "Copied" : "Copy"}
+                      </button>
+                    </div>
+                    <code className="text-emerald-400 block">./scripts/setup_oten_windows.ps1</code>
+                  </div>
+
+                  <div className="rounded-lg border border-white/10 bg-black/40 p-3 space-y-1">
+                    <div className="flex items-center justify-between text-[11px] text-[#71717A] mb-1">
+                      <span>3. Register to Windows PATH</span>
+                      <button
+                        type="button"
+                        onClick={() => copyToClipboard("./scripts/register_oten_path.ps1", "c3")}
+                        className="hover:text-white cursor-pointer"
+                      >
+                        {copiedSnippet === "c3" ? "Copied" : "Copy"}
+                      </button>
+                    </div>
+                    <code className="text-emerald-400 block">./scripts/register_oten_path.ps1</code>
+                  </div>
+
+                  <div className="rounded-lg border border-white/10 bg-black/40 p-3 space-y-1">
+                    <div className="flex items-center justify-between text-[11px] text-[#71717A] mb-1">
+                      <span>4. Launch From Terminal</span>
+                      <button
+                        type="button"
+                        onClick={() => copyToClipboard("oten", "c4")}
+                        className="hover:text-white cursor-pointer"
+                      >
+                        {copiedSnippet === "c4" ? "Copied" : "Copy"}
+                      </button>
+                    </div>
+                    <code className="text-[#FAFAFA] font-bold block">oten</code>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Architecture & Capabilities Grid */}
+            <div className="space-y-6">
+              <div className="space-y-2">
+                <h2 className={`font-display text-2xl sm:text-3xl font-bold tracking-tight ${textMain}`}>
+                  Security Architecture &amp; Core Features
+                </h2>
+                <p className={`text-sm sm:text-base ${textDim}`}>
+                  Designed according to defense-in-depth principles with strict zero-knowledge mathematical guarantees.
+                </p>
+              </div>
+
+              <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                {/* 1 */}
+                <div className={`p-5 rounded-xl border space-y-2.5 ${borderCol} ${surfaceBg}`}>
+                  <div className="w-8 h-8 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center">
+                    <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                  </div>
+                  <h3 className={`font-semibold text-sm ${textMain}`}>Zero-Knowledge Cryptography</h3>
+                  <p className={`text-xs leading-relaxed ${textDim}`}>
+                    Authenticated AES-256-GCM encryption with unique 96-bit initialization vectors (IV). Master key derivation uses PBKDF2-SHA256 with 250,000 rounds. Keys exist solely in client volatile memory.
+                  </p>
+                </div>
+
+                {/* 2 */}
+                <div className={`p-5 rounded-xl border space-y-2.5 ${borderCol} ${surfaceBg}`}>
+                  <div className="w-8 h-8 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center">
+                    <KeyRound className="w-4 h-4 text-cyan-400" />
+                  </div>
+                  <h3 className={`font-semibold text-sm ${textMain}`}>Mandatory 2FA (RFC 6238 TOTP)</h3>
+                  <p className={`text-xs leading-relaxed ${textDim}`}>
+                    Enroll with Google Authenticator, Microsoft Authenticator, or Authy. Includes exponential lockout protection (30s lockout after 5 invalid attempts) and device-bound key enrollment.
+                  </p>
+                </div>
+
+                {/* 3 */}
+                <div className={`p-5 rounded-xl border space-y-2.5 ${borderCol} ${surfaceBg}`}>
+                  <div className="w-8 h-8 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center">
+                    <Lock className="w-4 h-4 text-amber-400" />
+                  </div>
+                  <h3 className={`font-semibold text-sm ${textMain}`}>Encrypted Password Manager</h3>
+                  <p className={`text-xs leading-relaxed ${textDim}`}>
+                    Store logins, API keys, and sensitive tokens. Built-in high-entropy password generator with configurable symbols/numbers and zero-clipboard logging.
+                  </p>
+                </div>
+
+                {/* 4 */}
+                <div className={`p-5 rounded-xl border space-y-2.5 ${borderCol} ${surfaceBg}`}>
+                  <div className="w-8 h-8 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center">
+                    <FolderKanban className="w-4 h-4 text-purple-400" />
+                  </div>
+                  <h3 className={`font-semibold text-sm ${textMain}`}>Encrypted Project Vaults</h3>
+                  <p className={`text-xs leading-relaxed ${textDim}`}>
+                    Create multi-project vaults. Seal sensitive source code, environment configs (.env), and database dumps with individual Data Encryption Keys (DEK) wrapped by your Master Key.
+                  </p>
+                </div>
+
+                {/* 5 */}
+                <div className={`p-5 rounded-xl border space-y-2.5 ${borderCol} ${surfaceBg}`}>
+                  <div className="w-8 h-8 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center">
+                    <FileLock2 className="w-4 h-4 text-rose-400" />
+                  </div>
+                  <h3 className={`font-semibold text-sm ${textMain}`}>Tamper Detection Drills</h3>
+                  <p className={`text-xs leading-relaxed ${textDim}`}>
+                    Cryptographic baseline audits compute SHA-256 digests over all sealed ciphertexts. Includes an interactive drill that flips 1 bit in ciphertext to verify OTen detects corruption and halts decryption.
+                  </p>
+                </div>
+
+                {/* 6 */}
+                <div className={`p-5 rounded-xl border space-y-2.5 ${borderCol} ${surfaceBg}`}>
+                  <div className="w-8 h-8 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center">
+                    <Code2 className="w-4 h-4 text-blue-400" />
+                  </div>
+                  <h3 className={`font-semibold text-sm ${textMain}`}>Offline Recovery &amp; Auto-Lock</h3>
+                  <p className={`text-xs leading-relaxed ${textDim}`}>
+                    Generate 8 single-use emergency recovery codes. Automatic idle lock wipes decrypted master keys from memory after inactivity, with pre-restore automated safety snapshots.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* Bottom GitHub CTA */}
+            <div className={`rounded-2xl border p-8 sm:p-10 text-center space-y-5 ${borderCol} ${surfaceBg}`}>
+              <div className="max-w-xl mx-auto space-y-2">
+                <h3 className={`font-display text-2xl font-bold ${textMain}`}>
+                  Open Source &amp; Fully Inspectable
+                </h3>
+                <p className={`text-sm leading-relaxed ${textDim}`}>
+                  Audit the full C++20 and TypeScript codebase on GitHub. Build it, run security tests, or deploy it offline inside your own air-gapped infrastructure.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                <a
+                  href={VAULT_GITHUB_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={`h-11 px-6 rounded-lg text-sm font-semibold inline-flex items-center gap-2 cursor-pointer ${primaryBtn}`}
+                >
+                  <GitBranch className="w-4 h-4" />
+                  <span>Explore Repository on GitHub</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+
+                <button
+                  type="button"
+                  onClick={() => copyToClipboard(`git clone ${VAULT_CLONE_URL}`, "clone-footer")}
+                  className={`h-11 px-5 rounded-lg text-xs font-mono inline-flex items-center gap-2 cursor-pointer transition-colors ${secondaryBtn}`}
+                >
+                  {copiedSnippet === "clone-footer" ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Copied Clone Command</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy git clone Command</span>
+                    </>
+                  )}
                 </button>
               </div>
             </div>

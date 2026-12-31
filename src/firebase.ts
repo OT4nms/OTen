@@ -1,6 +1,14 @@
 import { initializeApp } from "firebase/app";
 import { browserLocalPersistence, getAuth, GoogleAuthProvider, setPersistence } from "firebase/auth";
-import { doc, getDocFromServer, getFirestore } from "firebase/firestore";
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore,
+} from "firebase/firestore";
 type FirebaseClientConfig = {
   apiKey: string;
   authDomain: string;
@@ -36,7 +44,27 @@ const firebaseConfig: FirebaseClientConfig = {
 const app = initializeApp(firebaseConfig);
 
 const dbId = firebaseConfig.firestoreDatabaseId;
-export const db = dbId ? getFirestore(app, dbId) : getFirestore(app);
+
+function createFirestoreInstance(): Firestore {
+  if (typeof window !== "undefined" && typeof indexedDB !== "undefined") {
+    try {
+      return initializeFirestore(
+        app,
+        {
+          localCache: persistentLocalCache({
+            tabManager: persistentMultipleTabManager(),
+          }),
+        },
+        dbId || undefined
+      );
+    } catch {
+      // Fallback if another tab or restricted browsing mode prevents persistent cache init
+    }
+  }
+  return dbId ? getFirestore(app, dbId) : getFirestore(app);
+}
+
+export const db: Firestore = createFirestoreInstance();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: "select_account" });

@@ -248,7 +248,7 @@ export async function pickFolderWithBrowserPicker(): Promise<
 /**
  * Scans files returned by `<input type="file" webkitdirectory>` without uploading them.
  */
-export async function scanBrowserDirectoryInput(fileList: FileList): Promise<PendingFolderImport> {
+export async function scanBrowserDirectoryInput(fileList: FileList | File[]): Promise<PendingFolderImport> {
   const files: PendingFolderImport["files"] = [];
   const skipped = createEmptySkipped();
   const seen = new Set<string>();

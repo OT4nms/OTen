@@ -2381,22 +2381,6 @@ export function ChatPanel({
                     <Paperclip className="w-4 h-4" />
                   </button>
 
-                  {!isFastModel && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setInput("/");
-                        setSlashDismissed(false);
-                        setSlashSelectedIndex(0);
-                        inputRef.current?.focus();
-                      }}
-                      className="w-8 h-8 flex items-center justify-center rounded-lg text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] shrink-0 cursor-pointer"
-                      title="Open slash commands (/)"
-                    >
-                      <Slash className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-
                   <span className="h-4 w-px bg-[var(--j-border)] mx-0.5 shrink-0" />
 
                   {/* Organized Model & Thinking Speed Popover */}

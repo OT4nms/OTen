@@ -1811,46 +1811,6 @@ export const api = {
         tracks: Array<{ id: string; name: string; artist: string; album: string; played_at: string; url?: string }>;
       }>("/api/plugins/spotify/recent"),
   },
-
-  vault: {
-    getTwoFactorStatus: () =>
-      requestJson<{
-        two_factor_enabled: boolean;
-        totp_key_hash: string;
-        locked_at: string | null;
-      }>("/api/vault/2fa"),
-    lockTwoFactor: (totpKeyHash: string) =>
-      requestJson<{ ok: boolean }>("/api/vault/2fa/lock", {
-        method: "POST",
-        body: JSON.stringify({ totp_key_hash: totpKeyHash }),
-      }),
-    listProjects: () =>
-      requestJson<{
-        projects: Array<{
-          id: string;
-          ownerId: string;
-          name: string;
-          description: string;
-          fileCount: number;
-          totalPlainBytes: number;
-        }>;
-      }>("/api/vault/projects"),
-    upsertProject: (payload: {
-      id: string;
-      name: string;
-      description: string;
-      fileCount: number;
-      totalPlainBytes: number;
-    }) =>
-      requestJson<{ ok: boolean }>("/api/vault/projects", {
-        method: "POST",
-        body: JSON.stringify(payload),
-      }),
-    deleteProject: (id: string) =>
-      requestJson<{ ok: boolean }>(`/api/vault/projects/${encodeURIComponent(id)}`, {
-        method: "DELETE",
-      }),
-  },
 };
 
 

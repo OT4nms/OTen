@@ -41,7 +41,7 @@ export function PWAInstallButton() {
         className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 bg-[var(--j-surface)] border border-[var(--j-border-strong)] text-[var(--j-text)] text-xs font-medium hover:bg-[var(--j-surface-hover)] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
       >
         <Download className="w-3.5 h-3.5 text-[var(--j-accent-text)]" />
-        <span>{isIOS ? "Install on iOS" : "Install App"}</span>
+        <span>{isIOS ? "Install on iOS" : "Install OTen"}</span>
       </button>
 
       {showGuide && (

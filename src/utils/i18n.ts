@@ -87,7 +87,6 @@ const EN_COPY: UiCopy = {
   nav: {
     chat: "Chat",
     otex: "OTEX Code",
-    vault: "Private Vault",
     plans: "Pricing",
     plugins: "Plugins",
     profile: "Profile",
@@ -166,7 +165,6 @@ const ARABIC_COPY: UiCopy = {
   nav: {
     chat: "المحادثة",
     otex: "OTEX Code",
-    vault: "الخزنة الخاصة",
     plans: "الأسعار و Pro",
     plugins: "الإضافات",
     profile: "الملف الشخصي",
@@ -243,7 +241,6 @@ const SPANISH_COPY: UiCopy = {
   nav: {
     chat: "Chat",
     otex: "OTEX Code",
-    vault: "Bóveda Privada",
     plans: "Precios",
     plugins: "Plugins",
     profile: "Perfil",
@@ -321,7 +318,6 @@ const RUSSIAN_COPY: UiCopy = {
   nav: {
     chat: "Чат",
     otex: "OTEX Code",
-    vault: "Приватный сейф",
     plans: "Тарифы",
     plugins: "Плагины",
     profile: "Профиль",

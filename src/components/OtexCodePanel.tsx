@@ -49,7 +49,6 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
-  SlidersHorizontal,
   Sparkles,
   Square,
   TerminalSquare,
@@ -434,7 +433,6 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
   const [showIntelDrawer, setShowIntelDrawer] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [showModePopover, setShowModePopover] = useState(false);
-  const [showStudioPopover, setShowStudioPopover] = useState(false);
   const [queuedTerminalCmd, setQueuedTerminalCmd] = useState<string | null>(null);
 
   // Projects & files
@@ -482,7 +480,6 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
   const composerProjMenuRef = useRef<HTMLDivElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const modePopoverRef = useRef<HTMLDivElement | null>(null);
-  const studioPopoverRef = useRef<HTMLDivElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const filesInputRef = useRef<HTMLInputElement | null>(null);
   const zipInputRef = useRef<HTMLInputElement | null>(null);
@@ -673,13 +670,10 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
       if (showModePopover && modePopoverRef.current && !modePopoverRef.current.contains(target)) {
         setShowModePopover(false);
       }
-      if (showStudioPopover && studioPopoverRef.current && !studioPopoverRef.current.contains(target)) {
-        setShowStudioPopover(false);
-      }
     };
     window.addEventListener("mousedown", onDown);
     return () => window.removeEventListener("mousedown", onDown);
-  }, [showSidebarProjectMenu, showComposerProjectMenu, showMoreMenu, showModePopover, showStudioPopover]);
+  }, [showSidebarProjectMenu, showComposerProjectMenu, showMoreMenu, showModePopover]);
 
   useEffect(() => {
     try {
@@ -696,20 +690,6 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
       // ignore storage quota errors
     }
   }, [autoOpenPreview]);
-
-  const activeStudioOptionCount = useMemo(() => {
-    let n = 0;
-    if (designOptions.style !== "auto") n++;
-    if (designOptions.motion !== "kinetic") n++;
-    if (designOptions.accent !== "auto") n++;
-    if (designOptions.fonts !== "auto") n++;
-    if (designOptions.dark_mode_toggle) n++;
-    if (designOptions.multilingual) n++;
-    if (designOptions.filters_search) n++;
-    if (designOptions.charts_metrics) n++;
-    if (!designOptions.include_images) n++;
-    return n;
-  }, [designOptions]);
 
   const refreshProjectMeta = useCallback(async (projectId: number) => {
     try {
@@ -1218,14 +1198,14 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
   };
 
   const handleImportSelection = async (e: ChangeEvent<HTMLInputElement>, isFolder: boolean) => {
-    const fileList = e.target.files;
+    const selectedFiles = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = "";
-    if (!fileList || fileList.length === 0) return;
+    if (selectedFiles.length === 0) return;
     setError(null);
 
     if (isFolder) {
       try {
-        const scanned = await scanBrowserDirectoryInput(fileList);
+        const scanned = await scanBrowserDirectoryInput(selectedFiles);
         setFolderImportError(null);
         setFolderImportProgress(0);
         setFolderImportLabel("");
@@ -1242,7 +1222,7 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
       let skippedSensitive = 0;
       let totalBytes = 0;
 
-      for (const file of Array.from(fileList)) {
+      for (const file of selectedFiles) {
         if (entries.length >= OTEX_MAX_IMPORT_FILES) break;
         const cleanPath = sanitizeRelativeImportPath(file.name);
         if (!cleanPath) continue;
@@ -2236,7 +2216,7 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
           )}
         </div>
 
-        {/* Center 3-Mode Navigation: Chat | Code | Preview */}
+        {/* Center 2-Mode Navigation: Chat | Code */}
         <nav
           aria-label="Workspace view"
           className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[var(--j-bg-sub)] border border-[var(--j-border)] shrink-0"
@@ -2245,8 +2225,6 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
             [
               { id: "chat", label: "Chat", icon: MessageSquare },
               { id: "code", label: "Code", icon: Code2 },
-              { id: "preview", label: "Preview", icon: Eye },
-              { id: "media", label: "Photos", icon: ImageIcon },
             ] as const
           ).map(({ id, label, icon: Icon }) => {
             const active = mainView === id;
@@ -2305,34 +2283,6 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
               </button>
             </>
           )}
-          <button
-            type="button"
-            onClick={() => setMainView((v) => (v === "skills" ? "chat" : "skills"))}
-            title="Toggle AI Agent Skills Manager"
-            className={`h-7 px-2 rounded-md text-xs inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-              mainView === "skills"
-                ? "bg-[var(--j-surface-active)] text-[var(--j-text)]"
-                : "text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)]"
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Skills</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTerminalOpen((v) => !v)}
-            title="Toggle terminal"
-            className={`h-7 px-2 rounded-md text-xs inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-              terminalOpen
-                ? "bg-[var(--j-surface-active)] text-[var(--j-text)]"
-                : "text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)]"
-            }`}
-          >
-            <TerminalSquare className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Terminal</span>
-          </button>
-
           <div className="relative" ref={moreMenuRef}>
             <button
               type="button"
@@ -2552,326 +2502,147 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
 
       {/* Main Layout */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        {/* LEFT SIDEBAR: New Chat, Project Controls, File Explorer, Chat History */}
+        {/* LEFT SIDEBAR: Minimal History */}
         {sidebarOpen && (
           <aside className="w-64 shrink-0 border-e border-[var(--j-border)] bg-[var(--j-bg-sub)] flex flex-col min-h-0">
-            {/* New Chat */}
-            <div className="shrink-0 p-2.5 space-y-2 border-b border-[var(--j-border)]">
-              <button
-                type="button"
-                onClick={() => void handleNewConversation()}
-                className="w-full h-8 px-3 rounded-lg bg-[var(--j-surface)] hover:bg-[var(--j-surface-hover)] border border-[var(--j-border)] text-xs font-medium text-[var(--j-text)] inline-flex items-center gap-2 cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>New Chat</span>
-              </button>
-
-              {/* Select Project */}
-              <div className="relative" ref={sidebarProjMenuRef}>
-                <button
-                  type="button"
-                  onClick={() => setShowSidebarProjectMenu((v) => !v)}
-                  className="w-full h-8 px-2.5 rounded-lg border border-[var(--j-border)] hover:bg-[var(--j-surface-hover)] flex items-center justify-between gap-2 text-xs text-[var(--j-text)] cursor-pointer"
-                >
-                  <span className="inline-flex items-center gap-2 min-w-0">
-                    <FolderKanban className="w-3.5 h-3.5 shrink-0 text-[var(--j-text-dim)]" />
-                    <span className="truncate">{activeProject ? activeProject.name : "Select Project"}</span>
-                  </span>
-                  <ChevronDown className="w-3.5 h-3.5 shrink-0 text-[var(--j-text-faint)]" />
-                </button>
-                {showSidebarProjectMenu && (
-                  <div className="absolute left-0 top-9 z-50">
-                    {renderProjectDropdownContent(() => setShowSidebarProjectMenu(false))}
-                  </div>
-                )}
+            <div className="shrink-0 h-11 px-3 border-b border-[var(--j-border)] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--j-text)]">
+                <History className="w-3.5 h-3.5 text-[var(--j-text-dim)]" />
+                <span>History</span>
               </div>
-
-              {/* Open Folder & Create Folder */}
-              <div className="grid grid-cols-2 gap-1.5">
+              <div className="flex items-center gap-1">
+                {conversations.length > 0 && !confirmClearHistory && (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearHistory(true)}
+                    className="h-6 px-1.5 rounded text-[10px] text-[var(--j-text-faint)] hover:text-red-500 hover:bg-red-500/10 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => void handleOpenFolder()}
-                  className="h-7 px-2 rounded-md border border-[var(--j-border)] hover:bg-[var(--j-surface-hover)] text-[11px] text-[var(--j-text-dim)] hover:text-[var(--j-text)] inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                  onClick={() => void handleNewConversation()}
+                  title="New chat"
+                  aria-label="New chat"
+                  className="w-6 h-6 rounded-md flex items-center justify-center text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] cursor-pointer"
                 >
-                  <FolderOpen className="w-3 h-3 shrink-0" />
-                  <span>Open Folder</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFilesSectionOpen(true);
-                    setShowNewFolder((v) => !v);
-                    setShowNewFile(false);
-                  }}
-                  className="h-7 px-2 rounded-md border border-[var(--j-border)] hover:bg-[var(--j-surface-hover)] text-[11px] text-[var(--j-text-dim)] hover:text-[var(--j-text)] inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
-                >
-                  <FolderPlus className="w-3 h-3 shrink-0" />
-                  <span>Create Folder</span>
+                  <Plus className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
 
-            {/* Scrollable Explorer + Chat History */}
-            <div className="flex-1 min-h-0 overflow-y-auto px-2 py-2 space-y-3">
-              {/* Project File Explorer */}
-              <div className="space-y-1">
-                <div className="flex items-center justify-between px-1">
-                  <button
-                    type="button"
-                    onClick={() => setFilesSectionOpen((v) => !v)}
-                    className="flex items-center gap-1 text-[11px] font-medium text-[var(--j-text-faint)] hover:text-[var(--j-text)] cursor-pointer"
-                  >
-                    {filesSectionOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-                    <span>Files</span>
-                    {activeProject && (
-                      <span className="tabular-nums opacity-70">({files.filter((f) => !f.path.endsWith("/.gitkeep")).length})</span>
-                    )}
-                  </button>
-                  <div className="flex items-center gap-0.5">
+            <div className="flex-1 min-h-0 overflow-y-auto px-2 py-2 space-y-1.5">
+              {conversations.length > 5 && (
+                <div className="mx-1 flex items-center gap-1.5 h-7 px-2 rounded-md border border-[var(--j-border)] bg-[var(--j-bg)]">
+                  <Search className="w-3 h-3 text-[var(--j-text-faint)]" />
+                  <input
+                    type="text"
+                    value={historySearch}
+                    onChange={(e) => setHistorySearch(e.target.value)}
+                    placeholder="Search history..."
+                    className="flex-1 min-w-0 bg-transparent text-[11px] focus:outline-none"
+                  />
+                </div>
+              )}
+
+              {confirmClearHistory && (
+                <div className="mx-1 p-1.5 rounded-md border border-[var(--j-border)] bg-[var(--j-surface)] flex items-center justify-between gap-1 text-[11px]">
+                  <span className="text-[var(--j-text-dim)]">Clear all?</span>
+                  <div className="flex items-center gap-1">
                     <button
                       type="button"
-                      disabled={!activeProjectId}
-                      onClick={() => {
-                        setFilesSectionOpen(true);
-                        setShowNewFile((v) => !v);
-                        setShowNewFolder(false);
-                      }}
-                      title="New file"
-                      className="p-1 rounded hover:bg-[var(--j-surface-hover)] text-[var(--j-text-faint)] hover:text-[var(--j-text)] disabled:opacity-35 cursor-pointer"
+                      onClick={() => setConfirmClearHistory(false)}
+                      className="px-1.5 py-0.5 rounded hover:bg-[var(--j-surface-hover)] cursor-pointer"
                     >
-                      <FilePlus2 className="w-3 h-3" />
+                      No
                     </button>
                     <button
                       type="button"
-                      onClick={() => filesInputRef.current?.click()}
-                      title="Upload files"
-                      className="p-1 rounded hover:bg-[var(--j-surface-hover)] text-[var(--j-text-faint)] hover:text-[var(--j-text)] cursor-pointer"
+                      disabled={clearingHistory}
+                      onClick={() => void handleClearAllConversations()}
+                      className="px-2 py-0.5 rounded bg-red-600 text-white font-medium cursor-pointer"
                     >
-                      <Upload className="w-3 h-3" />
+                      Yes
                     </button>
                   </div>
                 </div>
+              )}
 
-                {filesSectionOpen && (
-                  <div className="space-y-1 pt-0.5">
-                    {activeProject && files.length > 6 && (
-                      <div className="mx-1 flex items-center gap-1.5 h-7 px-2 rounded-md border border-[var(--j-border)] bg-[var(--j-bg)]">
-                        <Search className="w-3 h-3 text-[var(--j-text-faint)]" />
-                        <input
-                          type="text"
-                          value={fileSearch}
-                          onChange={(e) => setFileSearch(e.target.value)}
-                          placeholder="Filter files..."
-                          className="flex-1 min-w-0 bg-transparent text-[11px] focus:outline-none"
-                        />
-                      </div>
-                    )}
-
-                    {showNewFolder && (
-                      <div className="mx-1 flex items-center gap-1">
-                        <input
-                          type="text"
-                          value={newFolderPath}
-                          onChange={(e) => setNewFolderPath(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") void handleCreateFolder();
-                            if (e.key === "Escape") setShowNewFolder(false);
-                          }}
-                          placeholder={activeProject ? "src/components" : "new-project-name"}
-                          autoFocus
-                          className="flex-1 min-w-0 h-7 px-2 rounded-md border border-[var(--j-border-strong)] bg-[var(--j-bg)] text-[11px] font-mono"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => void handleCreateFolder()}
-                          className="h-7 px-2 rounded-md bg-[var(--j-accent)] text-[var(--j-accent-fg)] text-[11px] font-medium cursor-pointer"
-                        >
-                          Add
-                        </button>
-                      </div>
-                    )}
-
-                    {showNewFile && (
-                      <div className="mx-1 flex items-center gap-1">
-                        <input
-                          type="text"
-                          value={newFilePath}
-                          onChange={(e) => setNewFilePath(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") void handleCreateFile();
-                            if (e.key === "Escape") setShowNewFile(false);
-                          }}
-                          placeholder="src/index.ts"
-                          autoFocus
-                          className="flex-1 min-w-0 h-7 px-2 rounded-md border border-[var(--j-border-strong)] bg-[var(--j-bg)] text-[11px] font-mono"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => void handleCreateFile()}
-                          className="h-7 px-2 rounded-md bg-[var(--j-accent)] text-[var(--j-accent-fg)] text-[11px] font-medium cursor-pointer"
-                        >
-                          Add
-                        </button>
-                      </div>
-                    )}
-
-                    {!activeProject ? (
-                      <div className="px-2 py-2 text-[11px] text-[var(--j-text-faint)]">
-                        No project selected. Open a folder or create one above.
-                      </div>
-                    ) : fileTree.length === 0 ? (
-                      <div className="px-2 py-2 text-[11px] text-[var(--j-text-faint)]">No matching files.</div>
-                    ) : (
-                      <div>{renderTree(fileTree)}</div>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* Chat History */}
-              <div className="space-y-1 pt-2 border-t border-[var(--j-border)]">
-                <div className="flex items-center justify-between px-1">
-                  <button
-                    type="button"
-                    onClick={() => setHistorySectionOpen((v) => !v)}
-                    className="flex items-center gap-1 text-[11px] font-medium text-[var(--j-text-faint)] hover:text-[var(--j-text)] cursor-pointer"
-                  >
-                    {historySectionOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-                    <span>Chats</span>
-                  </button>
-                  {conversations.length > 0 && historySectionOpen && !confirmClearHistory && (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmClearHistory(true)}
-                      className="text-[10px] text-[var(--j-text-faint)] hover:text-red-500 cursor-pointer"
-                    >
-                      Clear
-                    </button>
-                  )}
-                </div>
-
-                {historySectionOpen && (
-                  <div className="space-y-1 pt-0.5">
-                    {conversations.length > 5 && (
-                      <div className="mx-1 flex items-center gap-1.5 h-7 px-2 rounded-md border border-[var(--j-border)] bg-[var(--j-bg)]">
-                        <Search className="w-3 h-3 text-[var(--j-text-faint)]" />
-                        <input
-                          type="text"
-                          value={historySearch}
-                          onChange={(e) => setHistorySearch(e.target.value)}
-                          placeholder="Search chats..."
-                          className="flex-1 min-w-0 bg-transparent text-[11px] focus:outline-none"
-                        />
-                      </div>
-                    )}
-
-                    {confirmClearHistory && (
-                      <div className="mx-1 p-1.5 rounded-md border border-[var(--j-border)] bg-[var(--j-surface)] flex items-center justify-between gap-1 text-[11px]">
-                        <span className="text-[var(--j-text-dim)]">Clear all?</span>
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => setConfirmClearHistory(false)}
-                            className="px-1.5 py-0.5 rounded hover:bg-[var(--j-surface-hover)] cursor-pointer"
-                          >
-                            No
-                          </button>
-                          <button
-                            type="button"
-                            disabled={clearingHistory}
-                            onClick={() => void handleClearAllConversations()}
-                            className="px-2 py-0.5 rounded bg-red-600 text-white font-medium cursor-pointer"
-                          >
-                            Yes
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {filteredConversations.length === 0 ? (
-                      <div className="px-2 py-2 text-[11px] text-[var(--j-text-faint)]">No conversations yet.</div>
-                    ) : (
-                      <div className="space-y-0.5">
-                        {filteredConversations.map((c) => {
-                          const isCurr = c.id === activeConvId;
-                          return (
-                            <div
-                              key={c.id}
-                              className={`group px-2 py-1.5 rounded-md text-xs ${
-                                isCurr
-                                  ? "bg-[var(--j-surface-active)] text-[var(--j-text)]"
-                                  : "text-[var(--j-text-dim)] hover:bg-[var(--j-surface-hover)] hover:text-[var(--j-text)]"
-                              }`}
+              {filteredConversations.length === 0 ? (
+                <div className="px-2 py-3 text-[11px] text-[var(--j-text-faint)]">No history yet.</div>
+              ) : (
+                <div className="space-y-0.5">
+                  {filteredConversations.map((c) => {
+                    const isCurr = c.id === activeConvId;
+                    return (
+                      <div
+                        key={c.id}
+                        className={`group px-2 py-1.5 rounded-md text-xs ${
+                          isCurr
+                            ? "bg-[var(--j-surface-active)] text-[var(--j-text)]"
+                            : "text-[var(--j-text-dim)] hover:bg-[var(--j-surface-hover)] hover:text-[var(--j-text)]"
+                        }`}
+                      >
+                        {editingConvId === c.id ? (
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="text"
+                              value={editingTitle}
+                              onChange={(e) => setEditingTitle(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") void handleRenameConversation(c.id);
+                                if (e.key === "Escape") setEditingConvId(null);
+                              }}
+                              autoFocus
+                              className="flex-1 min-w-0 h-6 px-1.5 rounded border border-[var(--j-border-strong)] bg-[var(--j-bg)] text-[11px]"
+                            />
+                            <button type="button" onClick={() => void handleRenameConversation(c.id)} className="text-emerald-500 cursor-pointer">
+                              <Check className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex items-center justify-between gap-1">
+                            <button
+                              type="button"
+                              onClick={() => void handleSelectConversation(c)}
+                              className="flex-1 min-w-0 text-left cursor-pointer"
                             >
-                              {editingConvId === c.id ? (
-                                <div className="flex items-center gap-1">
-                                  <input
-                                    type="text"
-                                    value={editingTitle}
-                                    onChange={(e) => setEditingTitle(e.target.value)}
-                                    onKeyDown={(e) => {
-                                      if (e.key === "Enter") void handleRenameConversation(c.id);
-                                      if (e.key === "Escape") setEditingConvId(null);
-                                    }}
-                                    autoFocus
-                                    className="flex-1 min-w-0 h-6 px-1.5 rounded border border-[var(--j-border-strong)] bg-[var(--j-bg)] text-[11px]"
-                                  />
-                                  <button type="button" onClick={() => void handleRenameConversation(c.id)} className="text-emerald-500 cursor-pointer">
-                                    <Check className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              ) : (
-                                <div className="flex items-center justify-between gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleSelectConversation(c)}
-                                    className="flex-1 min-w-0 text-left cursor-pointer"
-                                  >
-                                    <div className="truncate text-[12px] font-medium">{c.title}</div>
-                                    <div className="truncate text-[10px] text-[var(--j-text-faint)] tabular-nums">
-                                      {formatOtexTimestamp(c.updated_at)}
-                                      {c.project_name ? ` · ${c.project_name}` : ""}
-                                    </div>
-                                  </button>
-                                  <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setEditingConvId(c.id);
-                                        setEditingTitle(c.title);
-                                      }}
-                                      title="Rename"
-                                      className="p-0.5 rounded hover:bg-[var(--j-bg)] cursor-pointer"
-                                    >
-                                      <Pencil className="w-2.5 h-2.5" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => void handleDeleteConversation(c.id)}
-                                      title="Delete"
-                                      className="p-0.5 rounded hover:bg-red-500/15 hover:text-red-500 cursor-pointer"
-                                    >
-                                      <Trash2 className="w-2.5 h-2.5" />
-                                    </button>
-                                  </div>
-                                </div>
-                              )}
+                              <div className="truncate text-[12px] font-medium">{c.title}</div>
+                              <div className="truncate text-[10px] text-[var(--j-text-faint)] tabular-nums">
+                                {formatOtexTimestamp(c.updated_at)}
+                                {c.project_name ? ` · ${c.project_name}` : ""}
+                              </div>
+                            </button>
+                            <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingConvId(c.id);
+                                  setEditingTitle(c.title);
+                                }}
+                                title="Rename"
+                                className="p-0.5 rounded hover:bg-[var(--j-bg)] cursor-pointer"
+                              >
+                                <Pencil className="w-2.5 h-2.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteConversation(c.id)}
+                                title="Delete"
+                                className="p-0.5 rounded hover:bg-red-500/15 hover:text-red-500 cursor-pointer"
+                              >
+                                <Trash2 className="w-2.5 h-2.5" />
+                              </button>
                             </div>
-                          );
-                        })}
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
-                )}
-              </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-
-            {activeProject && (
-              <div className="shrink-0 px-3 py-2 border-t border-[var(--j-border)] text-[10px] text-[var(--j-text-faint)] tabular-nums flex items-center justify-between">
-                <span>{selectedFileIds.length} in context</span>
-                <span>{formatBytes(files.reduce((acc, f) => acc + f.size_bytes, 0))}</span>
-              </div>
-            )}
           </aside>
         )}
 
@@ -3344,7 +3115,7 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
                       />
 
                       <div className="px-2.5 pb-2.5 pt-1 flex flex-wrap items-center justify-between gap-2">
-                        {/* Left composer controls: Attach files & Select Project */}
+                        {/* Left composer controls: Attach files & Select your Folder */}
                         <div className="flex items-center gap-1 min-w-0">
                           <button
                             type="button"
@@ -3356,222 +3127,19 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
                             <span className="hidden sm:inline">Attach</span>
                           </button>
 
-                          <div className="relative" ref={composerProjMenuRef}>
-                            <button
-                              type="button"
-                              onClick={() => setShowComposerProjectMenu((v) => !v)}
-                              className="h-7 px-2 rounded-lg text-xs text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] inline-flex items-center gap-1.5 max-w-[180px] cursor-pointer"
-                            >
-                              <FolderKanban className="w-3.5 h-3.5 shrink-0" />
-                              <span className="truncate">{activeProject ? activeProject.name : "Select project"}</span>
-                              <ChevronDown className="w-3 h-3 shrink-0 opacity-70" />
-                            </button>
-                            {showComposerProjectMenu && (
-                              <div className="absolute left-0 bottom-9 z-50">
-                                {renderProjectDropdownContent(() => setShowComposerProjectMenu(false))}
-                              </div>
-                            )}
-                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleOpenFolder()}
+                            title="Select a folder from File Explorer"
+                            className="h-7 px-2 rounded-lg text-xs text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] inline-flex items-center gap-1.5 max-w-[200px] cursor-pointer whitespace-nowrap"
+                          >
+                            <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">{activeProject ? activeProject.name : "Select your Folder"}</span>
+                          </button>
                         </div>
 
-                        {/* Right composer controls: Studio Options + LOW/MEDIUM/HIGH/ULTRA + Send/Stop */}
+                        {/* Right composer controls: LOW/MEDIUM/HIGH/ULTRA + Send/Stop */}
                         <div className="flex items-center gap-1.5 shrink-0">
-                          <div className="relative" ref={studioPopoverRef}>
-                            <button
-                              type="button"
-                              onClick={() => setShowStudioPopover((v) => !v)}
-                              title="Pro Studio Design, Motion & Feature Options"
-                              className={`h-7 px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
-                                showStudioPopover || activeStudioOptionCount > 0
-                                  ? "border-[var(--j-border-strong)] bg-[var(--j-surface-active)] text-[var(--j-text)]"
-                                  : "border-[var(--j-border)] bg-[var(--j-bg-sub)] hover:bg-[var(--j-surface-hover)] text-[var(--j-text-dim)] hover:text-[var(--j-text)]"
-                              }`}
-                            >
-                              <SlidersHorizontal className="w-3 h-3" />
-                              <span className="hidden sm:inline">Studio</span>
-                              {activeStudioOptionCount > 0 && (
-                                <span className="tabular-nums text-[10px] font-mono opacity-80">
-                                  {activeStudioOptionCount}
-                                </span>
-                              )}
-                            </button>
-
-                            {showStudioPopover && (
-                              <div className="absolute right-0 bottom-9 z-50 w-[320px] sm:w-[360px] max-h-[70vh] overflow-y-auto rounded-xl border border-[var(--j-border-strong)] bg-[var(--j-surface)] shadow-2xl p-3 space-y-3.5 text-xs">
-                                <div className="flex items-center justify-between border-b border-[var(--j-border)] pb-2">
-                                  <div>
-                                    <div className="font-semibold text-[var(--j-text)]">Studio Options</div>
-                                    <div className="text-[10px] text-[var(--j-text-faint)]">
-                                      Style, motion, real photos & interactive features
-                                    </div>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => setDesignOptions(DEFAULT_DESIGN_OPTIONS)}
-                                    className="text-[10px] text-[var(--j-text-dim)] hover:text-[var(--j-text)] cursor-pointer"
-                                  >
-                                    Reset
-                                  </button>
-                                </div>
-
-                                {/* Visual Style */}
-                                <div className="space-y-1.5">
-                                  <div className="text-[11px] font-medium text-[var(--j-text-dim)]">Visual Style</div>
-                                  <div className="flex flex-wrap gap-1">
-                                    {VISUAL_STYLE_CHOICES.map((c) => {
-                                      const active = designOptions.style === c.id;
-                                      return (
-                                        <button
-                                          key={c.id}
-                                          type="button"
-                                          onClick={() => setDesignOptions((prev) => ({ ...prev, style: c.id }))}
-                                          className={`px-2 py-1 rounded-md text-[11px] border cursor-pointer transition-colors ${
-                                            active
-                                              ? "border-[var(--j-border-strong)] bg-[var(--j-accent)] text-[var(--j-accent-fg)] font-medium"
-                                              : "border-[var(--j-border)] bg-[var(--j-bg-sub)] text-[var(--j-text-dim)] hover:text-[var(--j-text)]"
-                                          }`}
-                                        >
-                                          {c.label}
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-
-                                {/* Motion & Effects */}
-                                <div className="space-y-1.5">
-                                  <div className="text-[11px] font-medium text-[var(--j-text-dim)]">Motion &amp; Effects</div>
-                                  <div className="grid grid-cols-4 gap-1 p-0.5 rounded-lg bg-[var(--j-bg-sub)] border border-[var(--j-border)]">
-                                    {MOTION_CHOICES.map((m) => {
-                                      const active = designOptions.motion === m.id;
-                                      return (
-                                        <button
-                                          key={m.id}
-                                          type="button"
-                                          onClick={() => setDesignOptions((prev) => ({ ...prev, motion: m.id }))}
-                                          className={`py-1 rounded-md text-[11px] cursor-pointer transition-colors ${
-                                            active
-                                              ? "bg-[var(--j-surface-active)] text-[var(--j-text)] font-medium"
-                                              : "text-[var(--j-text-dim)] hover:text-[var(--j-text)]"
-                                          }`}
-                                        >
-                                          {m.label}
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-
-                                {/* Accent Color */}
-                                <div className="space-y-1.5">
-                                  <div className="text-[11px] font-medium text-[var(--j-text-dim)]">Accent Color</div>
-                                  <div className="flex flex-wrap gap-1.5">
-                                    {ACCENT_CHOICES.map((a) => {
-                                      const active = designOptions.accent === a.id;
-                                      return (
-                                        <button
-                                          key={a.id}
-                                          type="button"
-                                          onClick={() => setDesignOptions((prev) => ({ ...prev, accent: a.id }))}
-                                          className={`h-7 px-2 rounded-md border text-[11px] inline-flex items-center gap-1.5 cursor-pointer ${
-                                            active
-                                              ? "border-[var(--j-border-strong)] bg-[var(--j-surface-active)] text-[var(--j-text)] font-medium"
-                                              : "border-[var(--j-border)] bg-[var(--j-bg-sub)] text-[var(--j-text-dim)] hover:text-[var(--j-text)]"
-                                          }`}
-                                        >
-                                          <span
-                                            aria-hidden="true"
-                                            className="w-2.5 h-2.5 rounded-full shrink-0"
-                                            style={{ background: a.swatch }}
-                                          />
-                                          <span>{a.label}</span>
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-
-                                {/* Typography */}
-                                <div className="space-y-1.5">
-                                  <div className="text-[11px] font-medium text-[var(--j-text-dim)]">Typography</div>
-                                  <div className="flex flex-wrap gap-1">
-                                    {FONT_CHOICES.map((f) => {
-                                      const active = designOptions.fonts === f.id;
-                                      return (
-                                        <button
-                                          key={f.id}
-                                          type="button"
-                                          onClick={() => setDesignOptions((prev) => ({ ...prev, fonts: f.id }))}
-                                          className={`px-2 py-1 rounded-md text-[11px] border cursor-pointer ${
-                                            active
-                                              ? "border-[var(--j-border-strong)] bg-[var(--j-surface-active)] text-[var(--j-text)] font-medium"
-                                              : "border-[var(--j-border)] bg-[var(--j-bg-sub)] text-[var(--j-text-dim)] hover:text-[var(--j-text)]"
-                                          }`}
-                                        >
-                                          {f.label}
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-
-                                {/* Interactive Feature Toggles */}
-                                <div className="space-y-1.5 border-t border-[var(--j-border)] pt-2.5">
-                                  <div className="text-[11px] font-medium text-[var(--j-text-dim)]">Features</div>
-                                  <div className="grid grid-cols-2 gap-1.5">
-                                    {(
-                                      [
-                                        { key: "include_images", label: "Real Photos" },
-                                        { key: "interactive_forms", label: "Forms & Booking" },
-                                        { key: "dark_mode_toggle", label: "Dark / Light Switch" },
-                                        { key: "multilingual", label: "EN / FR / AR + RTL" },
-                                        { key: "filters_search", label: "Filters & Search" },
-                                        { key: "charts_metrics", label: "Charts & Counters" },
-                                      ] as const
-                                    ).map((feat) => {
-                                      const on = Boolean(designOptions[feat.key]);
-                                      return (
-                                        <button
-                                          key={feat.key}
-                                          type="button"
-                                          onClick={() =>
-                                            setDesignOptions((prev) => ({ ...prev, [feat.key]: !prev[feat.key] }))
-                                          }
-                                          className={`h-8 px-2 rounded-lg border text-[11px] flex items-center justify-between gap-1.5 cursor-pointer ${
-                                            on
-                                              ? "border-[var(--j-border-strong)] bg-[var(--j-surface-active)] text-[var(--j-text)] font-medium"
-                                              : "border-[var(--j-border)] bg-[var(--j-bg-sub)] text-[var(--j-text-dim)]"
-                                          }`}
-                                        >
-                                          <span className="truncate">{feat.label}</span>
-                                          <span className={`w-3.5 h-3.5 rounded flex items-center justify-center shrink-0 ${on ? "bg-[var(--j-accent)] text-[var(--j-accent-fg)]" : "border border-[var(--j-border-strong)]"}`}>
-                                            {on && <Check className="w-2.5 h-2.5" />}
-                                          </span>
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-
-                                {/* Auto-open preview */}
-                                <div className="flex items-center justify-between border-t border-[var(--j-border)] pt-2">
-                                  <span className="text-[11px] text-[var(--j-text-dim)]">Auto-open Preview after build</span>
-                                  <button
-                                    type="button"
-                                    onClick={() => setAutoOpenPreview((v) => !v)}
-                                    className={`h-6 px-2 rounded-md border text-[10px] font-medium cursor-pointer ${
-                                      autoOpenPreview
-                                        ? "border-[var(--j-border-strong)] bg-[var(--j-accent)] text-[var(--j-accent-fg)]"
-                                        : "border-[var(--j-border)] bg-[var(--j-bg-sub)] text-[var(--j-text-dim)]"
-                                    }`}
-                                  >
-                                    {autoOpenPreview ? "ON" : "OFF"}
-                                  </button>
-                                </div>
-                              </div>
-                            )}
-                          </div>
-
                           <div className="relative" ref={modePopoverRef}>
                             <button
                               type="button"
