@@ -21,6 +21,12 @@ import {
   type OtexMediaImage,
   type searchOtexStockImages,
 } from "./otexMedia.ts";
+import {
+  OTEX_PRO_ASSET_SVG_DIRECTIVE,
+  OTEX_PRO_CSS_DIRECTIVE,
+  OTEX_PRO_JS_DIRECTIVE,
+  OTEX_PRO_WEB_CRAFT_CORE,
+} from "./otexWebCraftCore.ts";
 
 export interface PlannedBuildFileSpec {
   path: string;
@@ -142,6 +148,20 @@ function nowUtc(): string {
   return new Date().toISOString().replace("T", " ").slice(0, 19) + " UTC";
 }
 
+function buildCurrentDateLine(): string {
+  const now = new Date();
+  const isoDate = now.toISOString().slice(0, 10);
+  const year = now.getUTCFullYear();
+  const readable = now.toLocaleDateString("en-US", {
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+  return `CURRENT LIVE DATE: ${readable} (${isoDate}, UTC). Current year: ${year}. Use © ${year} and this exact date for schedules, footers, and timestamps.`;
+}
+
 export function initOtexBuildRunsTable(sqlite: DatabaseSync): void {
   sqlite.exec(`
     CREATE TABLE IF NOT EXISTS otex_build_runs (
@@ -167,6 +187,23 @@ export function initOtexBuildRunsTable(sqlite: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_otex_build_runs_user ON otex_build_runs(user_id, id DESC);
   `);
+  try {
+    // Mark any runs stranded mid-flight by a server restart as resumable failures.
+    sqlite
+      .prepare(
+        `UPDATE otex_build_runs
+         SET status = 'failed',
+             error_message = CASE
+               WHEN error_message = '' THEN 'Build was interrupted by a server restart. Click Resume Build or Retry to continue.'
+               ELSE error_message
+             END,
+             updated_at = ?
+         WHERE status IN ('planning', 'building')`
+      )
+      .run(nowUtc());
+  } catch {
+    // Ignore non-fatal recovery error
+  }
 }
 
 export const OTEX_DARIJA_GLOSSARY = [
@@ -245,7 +282,7 @@ export function detectDestructiveWorkspaceIntent(message: string): DestructiveWo
 }
 
 const IDEA_OR_QUESTION_RE =
-  /(?:^|\s)(?:3tini|a3tini|give\s+me\s+(?:some\s+)?(?:project|app|website|site|coding)?\s*ideas?|ideas?\s+(?:for|of|to\s+(?:build|make|create|code))|suggest|recommend|propose|brainstorm|id[eé]es?\s+de\s+projet|des\s+projets?|propose[- ]moi|what\s+(?:should|can|is|are|does|do)|why\s+|when\s+|where\s+|who\s+|which\s+|how\s+(?:to|do|does|can|is|are)|can\s+you\s+(?:explain|tell|check|answer|help)|do\s+you\s+|are\s+you\s+|explain|compare|difference\s+between|tell\s+me|help\s+me\s+understand|i\s+have\s+a\s+question|kifach|kifash|chno|shno|achno|xno|3lach|3lax|wach|wash|wax|golia|goli|goulia|moxkil|mochkil|moshkil|mab9ax|makyjawbx|mkyjawbx|kykharb9|kkharb9|fhamti\w*|mafhemt\w*|mafhamt\w*|bghit\s+(?:nsawl\w*|nfhem\w*|nchof\w*|n3raf\w*|nhder\w*)|baghi\s+(?:nsawl\w*|nfhem\w*|nchof\w*|n3raf\w*|nhder\w*)|khasni\s+nfhem\w*|khasek\s+tfhem\w*|khaso\s+ifham\w*|afkar|افكار|أفكار|اقترح|اعطيني|أعطيني|عطيني|مشاريع\s+نديرو|شنو|علاش|كيفاش|واش|قوليا|مشكل|ما\s*كيفهمش|ما\s*فهمتش|ما\s*كيجاوبش|كايخربق|بغيت\s+نسول\w*|بغيت\s+نفهم\w*|خاصو\s+يفهم|شرح|اشرح|قارن)(?=\s|$|[?.!,])/i;
+  /(?:^|\s)(?:3tini|a3tini|give\s+me\s+(?:some\s+)?(?:project|app|website|site|coding)?\s*ideas?|ideas?\s+(?:for|of|to\s+(?:build|make|create|code))|suggest|recommend|propose|brainstorm|id[eé]es?\s+de\s+projet|des\s+projets?|propose[- ]moi|what\s+(?:should|can|is|are|does|do|time|date|day|year)|why\s+|when\s+|where\s+|who\s+|which\s+|how\s+(?:to|do|does|can|is|are)|can\s+you\s+(?:explain|tell|check|answer|help)|do\s+you\s+|are\s+you\s+|explain|compare|difference\s+between|tell\s+me|help\s+me\s+understand|i\s+have\s+a\s+question|quelle|quel|combien|pourquoi|comment|est[- ]ce|c'?est\s+quoi|today|lyoma|lyom|ch7al|sh7al|imta|wa9t|wqt|tarikh|3am|chnou|xnou|ach|ax|kifach|kifash|chno|shno|achno|xno|3lach|3lax|wach|wash|wax|golia|goli|goulia|moxkil|mochkil|moshkil|mab9ax|makyjawbx|mkyjawbx|kykharb9|kkharb9|fhamti\w*|mafhemt\w*|mafhamt\w*|bghit\s+(?:nsawl\w*|nfhem\w*|nchof\w*|n3raf\w*|nhder\w*)|baghi\s+(?:nsawl\w*|nfhem\w*|nchof\w*|n3raf\w*|nhder\w*)|khasni\s+nfhem\w*|khasek\s+tfhem\w*|khaso\s+ifham\w*|afkar|افكار|أفكار|اقترح|اعطيني|أعطيني|عطيني|مشاريع\s+نديرو|شنو|علاش|كيفاش|واش|قوليا|مشكل|ما\s*كيفهمش|ما\s*فهمتش|ما\s*كيجاوبش|كايخربق|بغيت\s+نسول\w*|بغيت\s+نفهم\w*|خاصو\s+يفهم|شرح|اشرح|قارن|تاريخ|اليوم|الوقت|الساعة|شحال|متى|كم|ما\s*هو|ما\s*هي)(?=\s|$|[?.!,])/i;
 
 const NEGATED_BUILD_RE =
   /\b(?:don'?t|do\s+not|stop|never|maxi\s+ghir|machi\s+ghir|bla\s+ma|matdirx|matdirch|madirx|madirch|ma\s+t?dirx|ma\s+t?dirch)\b|(?:ما\s*ديرش|بلا\s+ما|ماشي\s+غير|وقف)/i;
@@ -332,6 +369,7 @@ export function groupFilePlanIntoBatches(
       const lower = p.toLowerCase();
       if (lower.endsWith("package.json") || lower.endsWith("requirements.txt") || lower.endsWith(".env.example")) return 1;
       if (lower.endsWith("tsconfig.json") || lower.includes("config") || lower.includes("schema") || lower.includes("types")) return 2;
+      if (lower.endsWith(".svg") || lower.includes("assets/")) return 3;
       if (lower.includes("server") || lower.includes("api") || lower.includes("utils") || lower.includes("lib/")) return 3;
       if (lower.endsWith("index.html") || lower.includes("styles") || lower.endsWith(".css")) return 4;
       if (lower.includes("components/") || lower.includes("src/")) return 5;
@@ -521,7 +559,7 @@ export async function runIncrementalProjectBuild(
 
       const planBudgets = adaptiveBudgetsForMode(params.intelligenceMode, "plan");
       const maxFilesTarget =
-        params.intelligenceMode === "ultra" ? 10 : params.intelligenceMode === "high" ? 8 : 5;
+        params.intelligenceMode === "ultra" ? 12 : params.intelligenceMode === "high" ? 9 : 6;
 
       const planResult = await invoke<IncrementalBuildPlan>({
         ai: params.ai,
@@ -529,10 +567,12 @@ export async function runIncrementalProjectBuild(
         explicitModel,
         preferGenerateContent: true,
         systemInstruction: [
-          "You are OTEX Code — a principal software architect.",
-          `Plan a complete, production-ready project with 3 to ${maxFilesTarget} cohesive files.`,
-          "For static websites/landing pages, prefer index.html, styles.css, app.js, and README.md so the site previews instantly and works standalone without a build step.",
-          "Include 3 to 4 crisp English photography search phrases in `image_queries` tailored to the website domain (e.g., ['modern doctor clinic consultation', 'bright medical clinic interior']).",
+          "You are OTEX Code — a principal software architect, art director, and creative developer.",
+          buildCurrentDateLine(),
+          `Plan a complete, award-winning, production-ready project with 4 to ${maxFilesTarget} cohesive files.`,
+          "IMPORTANT: Read the ENTIRE user prompt carefully and make sure EVERY requested feature, page, section, API route, database table, and interaction is explicitly covered in your file plan and implemented with zero omitted requirements.",
+          "For static websites/landing pages, plan: index.html, styles.css, app.js, 1-2 bespoke visual art files (e.g., assets/hero-visual.svg and/or assets/showcase-visual.svg for rich art-directed SVG hero/dashboard/editorial visuals), and README.md so the site previews instantly and looks studio-crafted with zero build step.",
+          "Include 4 crisp English photography search phrases in `image_queries` tailored strictly to the website domain (e.g., ['modern doctor clinic consultation', 'bright medical clinic interior', 'doctor stethoscope patient care', 'modern healthcare equipment']).",
           "Do NOT output file contents in this step — only output project_name, description, stack, reply, step-by-step plan, the exact ordered files list (with path + purpose), image_queries, and verification commands.",
           "Include package.json / requirements.txt, README.md, and .env.example if env vars are used so the exported project runs standalone.",
           OTEX_DARIJA_GLOSSARY,
@@ -555,7 +595,7 @@ export async function runIncrementalProjectBuild(
         totalBudgetMs: planBudgets.totalBudgetMs,
         firstEventTimeoutMs: planBudgets.firstEventTimeoutMs,
         stallTimeoutMs: planBudgets.stallTimeoutMs,
-        maxRetriesPerModel: 2,
+        maxRetriesPerModel: 0,
         callerSignal: params.callerSignal,
         parseResult: (rawText) => JSON.parse(extractJsonFromText(rawText)) as IncrementalBuildPlan,
       });
@@ -599,16 +639,25 @@ export async function runIncrementalProjectBuild(
       };
     }
 
-    const earlyIsWebLike =
-      plan.stack === "web" ||
-      plan.stack === "fullstack" ||
-      plan.files.some((f) => /\.(html|css|tsx|jsx)$/i.test(f.path));
-    // For real web builds, generate 1 raw file per call so rich HTML/CSS/JS with motion, Arabic/FR/EN,
-    // and verified photo URLs NEVER hits JSON string escaping or 16k output truncation limits.
+    const isPureStaticWeb =
+      plan.stack === "web" &&
+      !plan.files.some((f) => {
+        const lower = f.path.toLowerCase();
+        return (
+          lower.endsWith("package.json") ||
+          lower.endsWith(".tsx") ||
+          lower.endsWith(".ts") ||
+          lower.endsWith(".py") ||
+          lower.startsWith("server/") ||
+          lower.startsWith("backend/")
+        );
+      });
+    // Use 1 raw file per call for pure static HTML/CSS/JS/SVG sites (zero JSON escaping overhead).
+    // For multi-file React/TypeScript/fullstack/API apps, batch 3 files per call so 12-16 file apps finish 3x faster without hitting timeouts.
     const useRawSingleFile =
       typeof params.rawSingleFileMode === "boolean"
         ? params.rawSingleFileMode
-        : earlyIsWebLike && !params.invokeFn;
+        : isPureStaticWeb && !params.invokeFn;
 
     const batchSize = useRawSingleFile ? 1 : 3;
     const batches = groupFilePlanIntoBatches(plan.files, batchSize);
@@ -644,7 +693,7 @@ export async function runIncrementalProjectBuild(
       params.onEvent?.({
         type: "status",
         phase: "media",
-        label: "Fetching real high-resolution images",
+        label: "Fetching high-resolution visuals",
         detail: (plan.image_queries && plan.image_queries.length > 0
           ? plan.image_queries.slice(0, 2).join(" · ")
           : "Matching domain photography"),
@@ -653,7 +702,7 @@ export async function runIncrementalProjectBuild(
       mediaImages = await gatherProjectMediaImages({
         prompt: params.prompt,
         queries: plan.image_queries,
-        maxTotal: 6,
+        maxTotal: 8,
         searchFn: params.mediaSearchFn,
       }).catch(() => []);
     }
@@ -691,22 +740,44 @@ export async function runIncrementalProjectBuild(
 
       if (useRawSingleFile && batch.length === 1) {
         const targetSpec = batch[0];
+        const lowerTarget = targetSpec.path.toLowerCase();
+        const isSvgAsset = lowerTarget.endsWith(".svg");
+        const isCssFile = lowerTarget.endsWith(".css");
+        const isJsFile = /\.(js|mjs|cjs)$/i.test(lowerTarget);
+        const generatedAssets = accumulatedFiles
+          .filter((f) => f.path.toLowerCase().endsWith(".svg"))
+          .map((f) => f.path);
+
+        const specializedDirective = isSvgAsset
+          ? OTEX_PRO_ASSET_SVG_DIRECTIVE
+          : isCssFile
+            ? OTEX_PRO_CSS_DIRECTIVE
+            : isJsFile
+              ? OTEX_PRO_JS_DIRECTIVE
+              : isWebLikeStack
+                ? OTEX_PRO_WEB_CRAFT_CORE
+                : "";
+
         const rawPrompt = [
           `Project: ${plan.project_name} (${plan.stack})`,
           `Description: ${plan.description}`,
           designBlueprint,
+          specializedDirective,
           `Full Architecture File Plan:\n${plan.files.map((f) => `- ${f.path}: ${f.purpose}`).join("\n")}`,
-          `Already Completed Files (keep exact IDs, class names, links, and JS hooks consistent with these):\n${alreadyBuiltSummary}`,
-          accumulatedFiles.length > 0 && targetSpec.path.toLowerCase().endsWith(".css")
-            ? `Reference HTML snippet (style these exact classes & elements):\n${(accumulatedFiles.find((f) => f.path.toLowerCase().endsWith(".html"))?.content || "").slice(0, 12000)}`
+          generatedAssets.length > 0 && (lowerTarget.endsWith(".html") || lowerTarget.endsWith(".tsx") || lowerTarget.endsWith(".jsx"))
+            ? `Bespoke SVG visual assets already created in this project (mount them with <img src="..." alt="..." /> in key hero/showcase sections):\n${generatedAssets.map((p) => `- ${p}`).join("\n")}`
             : "",
-          accumulatedFiles.length > 0 && targetSpec.path.toLowerCase().endsWith(".js")
-            ? `Reference HTML snippet (wire up these exact IDs, buttons, modals, filters, and data attributes):\n${(accumulatedFiles.find((f) => f.path.toLowerCase().endsWith(".html"))?.content || "").slice(0, 12000)}`
+          `Already Completed Files (keep exact IDs, class names, asset paths, links, and JS hooks consistent with these):\n${alreadyBuiltSummary}`,
+          accumulatedFiles.length > 0 && isCssFile
+            ? `Reference HTML (style EVERY class, section, card, modal, navbar, footer, and [data-reveal] hook):\n${(accumulatedFiles.find((f) => f.path.toLowerCase().endsWith(".html"))?.content || "").slice(0, 20000)}`
+            : "",
+          accumulatedFiles.length > 0 && isJsFile
+            ? `Reference HTML (wire up EVERY ID, button, modal, tab, filter, accordion, counter, and data attribute):\n${(accumulatedFiles.find((f) => f.path.toLowerCase().endsWith(".html"))?.content || "").slice(0, 20000)}`
             : "",
           `Original User Request:\n${params.prompt}`,
           `TARGET FILE TO GENERATE NOW: ${targetSpec.path}`,
           `Purpose: ${targetSpec.purpose}`,
-          `OUTPUT RULES:\n- Output ONLY the complete, raw, production-ready source code for ${targetSpec.path}.\n- Do NOT wrap in JSON. Do NOT add explanations before or after the file.\n- Zero TODO stubs. Every interaction, animation, modal, filter, and fallback must be complete and runnable.`,
+          `OUTPUT RULES:\n- Output ONLY the complete, raw, production-ready source code for ${targetSpec.path}.\n- Do NOT wrap in JSON. Do NOT add explanations before or after the file.\n- Zero TODO stubs. Every visual detail, animation, effect, modal, filter, and fallback must be complete and runnable.`,
         ]
           .filter(Boolean)
           .join("\n\n");
@@ -717,9 +788,10 @@ export async function runIncrementalProjectBuild(
           explicitModel,
           preferGenerateContent: true,
           systemInstruction: [
-            "You are OTEX Code — an award-winning creative developer and principal software engineer.",
+            "You are OTEX Code — an award-winning creative developer, art director, CSS/motion architect, and principal software engineer.",
+            buildCurrentDateLine(),
             `Generate ONLY the raw complete contents of the file \`${targetSpec.path}\` with NO JSON wrapper and NO surrounding prose.`,
-            "Make websites visually extraordinary: refined typography, intentional layout rhythm, real verified high-res photography (with graceful onerror fallbacks), smooth GPU-composited motion & effects, and rich working interactivity.",
+            "All pro web design, CSS effects, motion choreography, and bespoke visual craftsmanship are built directly into your core — NEVER produce beginner, flat, or generic output.",
             "Security rules: never hardcode secrets, sanitize user inputs, avoid eval/innerHTML XSS, use textContent or safe DOM helpers.",
             params.systemContext,
           ].join(" "),
@@ -729,7 +801,7 @@ export async function runIncrementalProjectBuild(
           totalBudgetMs: batchBudgets.totalBudgetMs,
           firstEventTimeoutMs: batchBudgets.firstEventTimeoutMs,
           stallTimeoutMs: batchBudgets.stallTimeoutMs,
-          maxRetriesPerModel: 2,
+          maxRetriesPerModel: 0,
           callerSignal: params.callerSignal,
           parseResult: (rawText) => stripSingleFileCodeFence(rawText),
         });
@@ -765,49 +837,239 @@ export async function runIncrementalProjectBuild(
           .filter(Boolean)
           .join("\n\n");
 
-        const batchRes = await invoke<{ files: Array<{ path: string; reason: string; content: string }> }>({
-          ai: params.ai,
-          modelCandidates: candidates,
-          explicitModel,
-          preferGenerateContent: true,
-          systemInstruction: [
-            "You are OTEX Code — an award-winning creative developer and principal software engineer generating one cohesive batch of a planned project.",
-            "Return ONLY valid JSON matching the schema with full, working, production-ready contents for the requested batch files.",
-            "Make websites visually extraordinary: refined typography, intentional layout rhythm, real verified high-res photography (with graceful fallbacks), smooth GPU-composited motion & effects, and rich working interactivity.",
-            "Security rules: never hardcode secrets (use env vars + .env.example), parameterize SQL, sanitize paths, avoid eval/innerHTML/XSS.",
-            params.systemContext,
-          ].join(" "),
-          userPrompt: batchPrompt,
-          thinkingLevel: params.thinkingLevel,
-          schema: BATCH_FILES_SCHEMA,
-          mode: params.intelligenceMode,
-          totalBudgetMs: batchBudgets.totalBudgetMs,
-          firstEventTimeoutMs: batchBudgets.firstEventTimeoutMs,
-          stallTimeoutMs: batchBudgets.stallTimeoutMs,
-          maxRetriesPerModel: 2,
-          callerSignal: params.callerSignal,
-          parseResult: (rawText) =>
-            JSON.parse(extractJsonFromText(rawText)) as {
-              files: Array<{ path: string; reason: string; content: string }>;
-            },
-        });
+        const parseDelimitedBatchFiles = (rawText: string): Array<{ path: string; reason: string; content: string }> => {
+          const out: Array<{ path: string; reason: string; content: string }> = [];
+          const blockRe = /<<<OTEX_FILE:([^>\r\n]+)>>>[ \t]*\r?\n([\s\S]*?)<<<END_OTEX_FILE>>>/g;
+          let match: RegExpExecArray | null;
+          while ((match = blockRe.exec(rawText)) !== null) {
+            const p = match[1].trim();
+            const body = stripSingleFileCodeFence(match[2]);
+            if (p && body.trim()) {
+              out.push({ path: p, reason: "", content: body });
+            }
+          }
+          if (out.length > 0) return out;
+          // Fallback if the model replied with JSON despite delimited instructions
+          try {
+            const parsedJson = JSON.parse(extractJsonFromText(rawText)) as {
+              files?: Array<{ path: string; reason?: string; content: string }>;
+            };
+            if (Array.isArray(parsedJson?.files)) {
+              return parsedJson.files.map((f) => ({
+                path: String(f?.path || ""),
+                reason: String(f?.reason || ""),
+                content: String(f?.content ?? ""),
+              }));
+            }
+          } catch {
+            // Leave empty so caller triggers single-file raw rescue cleanly
+          }
+          return [];
+        };
 
-        modelUsed = batchRes.modelUsed;
-        if (batchRes.fallbackFrom && !fallbackFrom) fallbackFrom = batchRes.fallbackFrom;
-        thinkingUsed = batchRes.thinkingUsed;
+        const activePlan = plan;
+        const generateBatchDelimited = async () => {
+          const delimitedPrompt = [
+            `Project: ${activePlan.project_name} (${activePlan.stack})`,
+            `Description: ${activePlan.description}`,
+            designBlueprint,
+            `Full Architecture File Plan:\n${activePlan.files.map((f) => `- ${f.path}: ${f.purpose}`).join("\n")}`,
+            `Already Completed Files (stay API/import compatible with these):\n${alreadyBuiltSummary}`,
+            `Original User Request:\n${params.prompt}`,
+            `GENERATE FULL PRODUCTION CONTENTS FOR ONLY THIS BATCH (${batch.length} files):`,
+            batch.map((f, i) => `${i + 1}. ${f.path} — ${f.purpose}`).join("\n"),
+            `STRICT OUTPUT FORMAT (NO JSON, NO prose outside blocks):`,
+            `Output each file EXACTLY wrapped like this:`,
+            `<<<OTEX_FILE:path/to/file.ext>>>`,
+            `<complete raw source code>`,
+            `<<<END_OTEX_FILE>>>`,
+            `Zero TODO stubs. Implement every requested feature, button, filter, modal, menu, API route, DB query, and animation completely.`,
+          ]
+            .filter(Boolean)
+            .join("\n\n");
 
-        const seenBatchPaths = new Set<string>();
-        for (const rawFile of Array.isArray(batchRes.data.files) ? batchRes.data.files : []) {
-          const cleanPath = params.sanitizePath(rawFile?.path);
-          if (!cleanPath || seenBatchPaths.has(cleanPath)) continue;
-          const content = String(rawFile?.content ?? "");
-          if (!content || Buffer.byteLength(content, "utf-8") > maxFileBytes) continue;
-          seenBatchPaths.add(cleanPath);
-          batchSafeFiles.push({
-            path: cleanPath,
-            reason: String(rawFile?.reason || `Step ${bIdx + 1}/${totalBatches}`).slice(0, 260),
-            content,
+          const batchRes = await invoke<Array<{ path: string; reason: string; content: string }>>({
+            ai: params.ai,
+            modelCandidates: candidates,
+            explicitModel,
+            preferGenerateContent: true,
+            systemInstruction: [
+              "You are OTEX Code — an award-winning creative developer and principal software engineer generating one cohesive batch of a planned project.",
+              buildCurrentDateLine(),
+              "Output ONLY the requested files wrapped strictly between <<<OTEX_FILE:path>>> and <<<END_OTEX_FILE>>> markers. NEVER wrap in JSON.",
+              "Every single requirement from the user prompt assigned to these files must be fully implemented — zero placeholders, zero TODOs.",
+              "Make websites visually extraordinary: refined typography, intentional layout rhythm, real verified high-res photography (with graceful fallbacks), smooth GPU-composited motion & effects, and rich working interactivity.",
+              "Security rules: never hardcode secrets (use env vars + .env.example), parameterize SQL, sanitize paths, avoid eval/innerHTML/XSS.",
+              params.systemContext,
+            ].join(" "),
+            userPrompt: delimitedPrompt,
+            thinkingLevel: params.thinkingLevel,
+            mode: params.intelligenceMode,
+            totalBudgetMs: batchBudgets.totalBudgetMs,
+            firstEventTimeoutMs: batchBudgets.firstEventTimeoutMs,
+            stallTimeoutMs: batchBudgets.stallTimeoutMs,
+            // Fail over immediately on 503 overload instead of double-hitting an overloaded tier
+            maxRetriesPerModel: 0,
+            callerSignal: params.callerSignal,
+            parseResult: (rawText) => parseDelimitedBatchFiles(rawText),
           });
+
+          modelUsed = batchRes.modelUsed;
+          if (batchRes.fallbackFrom && !fallbackFrom) fallbackFrom = batchRes.fallbackFrom;
+          thinkingUsed = batchRes.thinkingUsed;
+
+          const seenBatchPaths = new Set<string>();
+          for (const rawFile of Array.isArray(batchRes.data) ? batchRes.data : []) {
+            const cleanPath = params.sanitizePath(rawFile?.path);
+            if (!cleanPath || seenBatchPaths.has(cleanPath)) continue;
+            const content = String(rawFile?.content ?? "");
+            if (!content || Buffer.byteLength(content, "utf-8") > maxFileBytes) continue;
+            seenBatchPaths.add(cleanPath);
+            const plannedSpec = batch.find((s) => params.sanitizePath(s.path) === cleanPath);
+            batchSafeFiles.push({
+              path: cleanPath,
+              reason: String(rawFile?.reason || plannedSpec?.purpose || `Step ${bIdx + 1}/${totalBatches}`).slice(0, 260),
+              content,
+            });
+          }
+        };
+
+        const generateBatchJson = async () => {
+          const batchRes = await invoke<{ files: Array<{ path: string; reason: string; content: string }> }>({
+            ai: params.ai,
+            modelCandidates: candidates,
+            explicitModel,
+            preferGenerateContent: true,
+            systemInstruction: [
+              "You are OTEX Code — an award-winning creative developer and principal software engineer generating one cohesive batch of a planned project.",
+              buildCurrentDateLine(),
+              "Return ONLY valid JSON matching the schema with full, working, production-ready contents for the requested batch files.",
+              "Every single requirement from the user prompt assigned to these files must be fully implemented — zero placeholders, zero TODOs.",
+              "Make websites visually extraordinary: refined typography, intentional layout rhythm, real verified high-res photography (with graceful fallbacks), smooth GPU-composited motion & effects, and rich working interactivity.",
+              "Security rules: never hardcode secrets (use env vars + .env.example), parameterize SQL, sanitize paths, avoid eval/innerHTML/XSS.",
+              params.systemContext,
+            ].join(" "),
+            userPrompt: batchPrompt,
+            thinkingLevel: params.thinkingLevel,
+            schema: BATCH_FILES_SCHEMA,
+            mode: params.intelligenceMode,
+            totalBudgetMs: batchBudgets.totalBudgetMs,
+            firstEventTimeoutMs: batchBudgets.firstEventTimeoutMs,
+            stallTimeoutMs: batchBudgets.stallTimeoutMs,
+            maxRetriesPerModel: 2,
+            callerSignal: params.callerSignal,
+            parseResult: (rawText) =>
+              JSON.parse(extractJsonFromText(rawText)) as {
+                files: Array<{ path: string; reason: string; content: string }>;
+              },
+          });
+
+          modelUsed = batchRes.modelUsed;
+          if (batchRes.fallbackFrom && !fallbackFrom) fallbackFrom = batchRes.fallbackFrom;
+          thinkingUsed = batchRes.thinkingUsed;
+
+          const seenBatchPaths = new Set<string>();
+          for (const rawFile of Array.isArray(batchRes.data.files) ? batchRes.data.files : []) {
+            const cleanPath = params.sanitizePath(rawFile?.path);
+            if (!cleanPath || seenBatchPaths.has(cleanPath)) continue;
+            const content = String(rawFile?.content ?? "");
+            if (!content || Buffer.byteLength(content, "utf-8") > maxFileBytes) continue;
+            seenBatchPaths.add(cleanPath);
+            batchSafeFiles.push({
+              path: cleanPath,
+              reason: String(rawFile?.reason || `Step ${bIdx + 1}/${totalBatches}`).slice(0, 260),
+              content,
+            });
+          }
+        };
+
+        try {
+          if (!params.invokeFn) {
+            await generateBatchDelimited();
+          } else {
+            await generateBatchJson();
+          }
+          // If delimited output parsed 0 files against real AI, trigger single-file raw rescue below
+          if (!params.invokeFn && batchSafeFiles.length === 0) {
+            throw new Error("Empty response from OTEX Code engine.");
+          }
+        } catch (batchErr) {
+          const classifiedBatch =
+            batchErr instanceof OtexAiError
+              ? batchErr.classified
+              : classifyOtexAiError(batchErr, { clientAborted: Boolean(params.callerSignal?.aborted) });
+          // Automatic raw single-file rescue if a multi-file batch stalls, truncates, or returns empty/malformed output
+          const canRescueRaw =
+            !params.invokeFn &&
+            !classifiedBatch.isClientAbort &&
+            batch.length > 1 &&
+            (classifiedBatch.kind === "invalid_json" ||
+              classifiedBatch.kind === "empty_response" ||
+              classifiedBatch.kind === "timeout" ||
+              classifiedBatch.kind === "stall");
+          if (!canRescueRaw) {
+            throw batchErr;
+          }
+          batchSafeFiles = [];
+          for (const rescueSpec of batch) {
+            if (params.callerSignal?.aborted) {
+              throw new Error("CLIENT_ABORTED: Request cancelled by user.");
+            }
+            params.onEvent?.({
+              type: "status",
+              phase: "building",
+              label: `Generating ${rescueSpec.path} (${bIdx + 1}/${totalBatches})`,
+              detail: "Direct file mode recovery",
+              build_run_id: buildRunId,
+            });
+            const rescuePrompt = [
+              `Project: ${plan.project_name} (${plan.stack})`,
+              `Description: ${plan.description}`,
+              designBlueprint,
+              `Full Architecture File Plan:\n${plan.files.map((f) => `- ${f.path}: ${f.purpose}`).join("\n")}`,
+              `Already Completed Files:\n${alreadyBuiltSummary}`,
+              `Original User Request:\n${params.prompt}`,
+              `TARGET FILE TO GENERATE NOW: ${rescueSpec.path}`,
+              `Purpose: ${rescueSpec.purpose}`,
+              `Output ONLY the complete raw source code for ${rescueSpec.path} (no JSON wrapper, no surrounding prose). Zero TODO stubs.`,
+            ]
+              .filter(Boolean)
+              .join("\n\n");
+            const rescueRes = await invoke<string>({
+              ai: params.ai,
+              modelCandidates: candidates,
+              explicitModel,
+              preferGenerateContent: true,
+              systemInstruction: [
+                "You are OTEX Code — a principal software engineer and creative developer.",
+                buildCurrentDateLine(),
+                `Generate ONLY the raw complete contents of \`${rescueSpec.path}\` with NO JSON wrapper and NO surrounding prose.`,
+                "Security rules: never hardcode secrets, parameterize SQL, sanitize paths, avoid eval/innerHTML XSS.",
+                params.systemContext,
+              ].join(" "),
+              userPrompt: rescuePrompt,
+              thinkingLevel: params.thinkingLevel,
+              mode: params.intelligenceMode,
+              totalBudgetMs: batchBudgets.totalBudgetMs,
+              firstEventTimeoutMs: batchBudgets.firstEventTimeoutMs,
+              stallTimeoutMs: batchBudgets.stallTimeoutMs,
+              maxRetriesPerModel: 0,
+              callerSignal: params.callerSignal,
+              parseResult: (rawText) => stripSingleFileCodeFence(rawText),
+            });
+            modelUsed = rescueRes.modelUsed;
+            if (rescueRes.fallbackFrom && !fallbackFrom) fallbackFrom = rescueRes.fallbackFrom;
+            thinkingUsed = rescueRes.thinkingUsed;
+            const cleanRescuePath = params.sanitizePath(rescueSpec.path);
+            const rescueContent = String(rescueRes.data ?? "").trim();
+            if (cleanRescuePath && rescueContent && Buffer.byteLength(rescueContent, "utf-8") <= maxFileBytes) {
+              batchSafeFiles.push({
+                path: cleanRescuePath,
+                reason: rescueSpec.purpose.slice(0, 260) || `Step ${bIdx + 1}/${totalBatches}`,
+                content: rescueContent,
+              });
+            }
+          }
         }
       }
 

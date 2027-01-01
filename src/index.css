@@ -1,55 +1,93 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* ==========================================================================
+   OTen — #848884 Titanium Grey & Light Liquid Glass Design System
+   Signature #848884 Ambient Field · Frosted Grey Glass · Brushed Silver
+   ========================================================================== */
+
 :root,
 [data-theme="charcoal"] {
-  --j-bg: #0a0a0a;
-  --j-bg-sub: #111111;
-  --j-surface: #171717;
-  --j-surface-hover: #222222;
-  --j-surface-active: #2a2a2a;
-  --j-border: rgba(255, 255, 255, 0.1);
-  --j-border-strong: rgba(255, 255, 255, 0.2);
-  --j-text: #fafafa;
-  --j-text-dim: #a3a3a3;
-  --j-text-faint: #737373;
-  --j-accent: #ffffff;
-  --j-accent-hover: #e5e5e5;
-  --j-accent-soft: rgba(255, 255, 255, 0.1);
-  --j-accent-text: #fafafa;
-  --j-accent-fg: #0a0a0a;
-  --oten-chrome-sheen: linear-gradient(135deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0.01) 100%);
+  --j-canvas: #848884;
+  --j-bg: #464946;
+  --j-bg-sub: rgba(68, 71, 68, 0.84);
+  --j-surface: rgba(74, 78, 74, 0.74);
+  --j-surface-solid: #535653;
+  --j-surface-hover: rgba(255, 255, 255, 0.085);
+  --j-surface-active: rgba(255, 255, 255, 0.14);
+  --j-border: rgba(236, 240, 236, 0.2);
+  --j-border-strong: rgba(246, 248, 246, 0.34);
+  --j-text: #f7f8f7;
+  --j-text-dim: #e2e5e2;
+  --j-text-faint: #c6cac6;
+  --j-accent: #f3f5f3;
+  --j-accent-hover: #ffffff;
+  --j-accent-soft: rgba(132, 136, 132, 0.32);
+  --j-accent-text: #f7f8f7;
+  --j-accent-fg: #1d1f1d;
+  --oten-chrome-sheen: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.2) 0%,
+    rgba(232, 236, 232, 0.06) 45%,
+    rgba(255, 255, 255, 0.02) 100%
+  );
+  --oten-glass-bg: linear-gradient(
+    165deg,
+    rgba(78, 82, 78, 0.8) 0%,
+    rgba(58, 61, 58, 0.76) 100%
+  );
+  --oten-glass-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05),
+    0 24px 64px -24px rgba(18, 20, 18, 0.55);
+  --oten-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --oten-ease-slow: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 [data-theme="light"] {
-  --j-bg: #ffffff;
-  --j-bg-sub: #f5f5f5;
-  --j-surface: #ffffff;
-  --j-surface-hover: #ececec;
-  --j-surface-active: #e5e5e5;
-  --j-border: rgba(0, 0, 0, 0.1);
-  --j-border-strong: rgba(0, 0, 0, 0.2);
-  --j-text: #111111;
-  --j-text-dim: #525252;
-  --j-text-faint: #737373;
-  --j-accent: #111111;
-  --j-accent-hover: #262626;
-  --j-accent-soft: rgba(0, 0, 0, 0.07);
-  --j-accent-text: #111111;
-  --j-accent-fg: #ffffff;
-  --oten-chrome-sheen: linear-gradient(135deg, rgba(0, 0, 0, 0.04) 0%, rgba(0, 0, 0, 0.01) 100%);
+  --j-canvas: #f6f7f9;
+  --j-bg: #f6f7f9;
+  --j-bg-sub: rgba(255, 255, 255, 0.84);
+  --j-surface: rgba(255, 255, 255, 0.8);
+  --j-surface-solid: #ffffff;
+  --j-surface-hover: rgba(15, 23, 42, 0.05);
+  --j-surface-active: rgba(15, 23, 42, 0.09);
+  --j-border: rgba(15, 23, 42, 0.1);
+  --j-border-strong: rgba(15, 23, 42, 0.2);
+  --j-text: #0d1016;
+  --j-text-dim: #4c5563;
+  --j-text-faint: #6f7785;
+  --j-accent: #11151d;
+  --j-accent-hover: #232a36;
+  --j-accent-soft: rgba(132, 136, 132, 0.14);
+  --j-accent-text: #0d1016;
+  --j-accent-fg: #f8fafc;
+  --oten-chrome-sheen: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.7) 0%,
+    rgba(15, 23, 42, 0.03) 100%
+  );
+  --oten-glass-bg: linear-gradient(
+    165deg,
+    rgba(255, 255, 255, 0.9) 0%,
+    rgba(244, 246, 250, 0.78) 100%
+  );
+  --oten-glass-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 18px 42px -24px rgba(15, 23, 42, 0.22);
   color-scheme: light;
 }
 
 @layer base {
   html,
   body {
-    background-color: var(--j-bg);
+    background-color: var(--j-canvas);
     color: var(--j-text);
     font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     color-scheme: dark;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    letter-spacing: 0.005em;
   }
 
   h1,
@@ -57,11 +95,16 @@
   h3,
   .font-display {
     font-family: "Outfit", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
-    letter-spacing: -0.02em;
+    letter-spacing: -0.025em;
   }
 
   ::selection {
-    background-color: var(--j-accent-soft);
+    background-color: rgba(243, 245, 243, 0.26);
+    color: var(--j-text);
+  }
+
+  [data-theme="light"] ::selection {
+    background-color: rgba(15, 23, 42, 0.14);
     color: var(--j-text);
   }
 
@@ -73,22 +116,24 @@
   }
 
   select option {
-    background-color: #171717;
-    color: #fafafa;
+    background-color: #464946;
+    color: #f7f8f7;
   }
 
-  button {
+  button,
+  a {
     transition:
-      background-color 150ms ease,
-      border-color 150ms ease,
-      color 150ms ease,
-      opacity 150ms ease,
-      box-shadow 180ms ease;
+      background-color 260ms var(--oten-ease),
+      border-color 260ms var(--oten-ease),
+      color 220ms var(--oten-ease),
+      opacity 220ms var(--oten-ease),
+      transform 320ms var(--oten-ease),
+      box-shadow 360ms var(--oten-ease);
   }
 
   button:not(:disabled):active {
-    transform: scale(0.98);
-    transition-duration: 80ms;
+    transform: scale(0.985);
+    transition-duration: 120ms;
   }
 
   button:focus-visible,
@@ -97,7 +142,15 @@
   textarea:focus-visible:not(.oten-composer-input),
   select:focus-visible {
     outline: none;
-    box-shadow: 0 0 0 2px var(--j-bg), 0 0 0 3.5px var(--j-accent);
+    box-shadow: 0 0 0 2px var(--j-bg), 0 0 0 3.5px rgba(226, 232, 240, 0.72);
+  }
+
+  [data-theme="light"] button:focus-visible,
+  [data-theme="light"] a:focus-visible,
+  [data-theme="light"] input:focus-visible,
+  [data-theme="light"] textarea:focus-visible:not(.oten-composer-input),
+  [data-theme="light"] select:focus-visible {
+    box-shadow: 0 0 0 2px var(--j-bg), 0 0 0 3.5px rgba(15, 23, 42, 0.65);
   }
 
   .oten-composer-input:focus,
@@ -108,7 +161,7 @@
 
   * {
     scrollbar-width: thin;
-    scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+    scrollbar-color: rgba(226, 232, 240, 0.18) transparent;
   }
 
   *::-webkit-scrollbar {
@@ -121,54 +174,173 @@
   }
 
   *::-webkit-scrollbar-thumb {
-    background-color: rgba(255, 255, 255, 0.22);
+    background-color: rgba(226, 232, 240, 0.18);
     border-radius: 9999px;
   }
 
   *::-webkit-scrollbar-thumb:hover {
-    background-color: rgba(255, 255, 255, 0.42);
+    background-color: rgba(226, 232, 240, 0.36);
   }
 }
 
-.oten-ambient {
-  background-image:
-    radial-gradient(64% 48% at 50% 0%, rgba(255, 255, 255, 0.055) 0%, transparent 72%),
-    radial-gradient(42% 36% at 88% 12%, rgba(255, 255, 255, 0.03) 0%, transparent 70%);
-}
+/* ==========================================================================
+   Ambient Dark Liquid Glass Canvas & Surfaces
+   ========================================================================== */
 
-.oten-panel {
-  background: linear-gradient(180deg, rgba(22, 22, 22, 0.86) 0%, rgba(10, 10, 10, 0.98) 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    0 20px 50px -24px rgba(0, 0, 0, 0.95);
+.oten-ambient {
+  position: relative;
+  background-color: var(--j-canvas);
+  background-image:
+    radial-gradient(64% 48% at 50% -6%, rgba(255, 255, 255, 0.22) 0%, rgba(190, 194, 190, 0.08) 44%, transparent 74%),
+    radial-gradient(42% 38% at 88% 14%, rgba(242, 244, 242, 0.12) 0%, transparent 70%),
+    radial-gradient(50% 45% at 14% 94%, rgba(44, 47, 44, 0.34) 0%, transparent 76%);
 }
 
 [data-theme="light"] .oten-ambient {
+  background-color: var(--j-canvas);
   background-image:
-    radial-gradient(64% 48% at 50% 0%, rgba(17, 24, 39, 0.035) 0%, transparent 72%),
-    radial-gradient(42% 36% at 88% 12%, rgba(17, 24, 39, 0.02) 0%, transparent 70%);
+    radial-gradient(62% 46% at 50% -8%, rgba(15, 23, 42, 0.045) 0%, transparent 72%),
+    radial-gradient(42% 36% at 88% 14%, rgba(100, 116, 139, 0.035) 0%, transparent 70%);
 }
 
-[data-theme="light"] .oten-panel {
-  background: #ffffff;
-  box-shadow: 0 10px 30px -22px rgba(17, 24, 39, 0.25);
+/* Translucent frosted titanium-grey panel */
+.oten-panel {
+  background: var(--oten-glass-bg);
+  backdrop-filter: blur(22px) saturate(135%);
+  -webkit-backdrop-filter: blur(22px) saturate(135%);
+  box-shadow: var(--oten-glass-shadow);
+}
+
+.oten-glass {
+  background: rgba(62, 65, 62, 0.78);
+  backdrop-filter: blur(20px) saturate(135%);
+  -webkit-backdrop-filter: blur(20px) saturate(135%);
+  border: 1px solid var(--j-border);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 18px 48px -22px rgba(18, 20, 18, 0.52);
+}
+
+.oten-glass-elevated {
+  background: linear-gradient(
+    165deg,
+    rgba(76, 80, 76, 0.88) 0%,
+    rgba(56, 59, 56, 0.86) 100%
+  );
+  backdrop-filter: blur(28px) saturate(145%);
+  -webkit-backdrop-filter: blur(28px) saturate(145%);
+  border: 1px solid var(--j-border-strong);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05),
+    0 28px 80px -24px rgba(16, 18, 16, 0.62);
+}
+
+[data-theme="light"] .oten-glass {
+  background: rgba(255, 255, 255, 0.8);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 12px 32px -20px rgba(15, 23, 42, 0.16);
+}
+
+[data-theme="light"] .oten-glass-elevated {
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.98),
+    0 20px 56px -22px rgba(15, 23, 42, 0.22);
 }
 
 [data-theme="light"] select option {
   background-color: #ffffff;
-  color: #111827;
+  color: #0d1016;
 }
 
 [data-theme="light"] * {
-  scrollbar-color: rgba(17, 24, 39, 0.22) transparent;
+  scrollbar-color: rgba(15, 23, 42, 0.2) transparent;
 }
 
 [data-theme="light"] *::-webkit-scrollbar-thumb {
-  background-color: rgba(17, 24, 39, 0.22);
+  background-color: rgba(15, 23, 42, 0.2);
 }
 
 [data-theme="light"] *::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(17, 24, 39, 0.38);
+  background-color: rgba(15, 23, 42, 0.36);
+}
+
+.oten-silver-text {
+  background: linear-gradient(
+    180deg,
+    #ffffff 0%,
+    #e2e8f0 48%,
+    #94a3b8 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+[data-theme="light"] .oten-silver-text {
+  background: linear-gradient(180deg, #0d1016 0%, #334155 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* OTen 2.0 Floating Spatial Dock & Command Bar */
+.oten-dock {
+  background: linear-gradient(
+    180deg,
+    rgba(72, 76, 72, 0.84) 0%,
+    rgba(56, 59, 56, 0.82) 100%
+  );
+  backdrop-filter: blur(28px) saturate(145%);
+  -webkit-backdrop-filter: blur(28px) saturate(145%);
+  border: 1px solid rgba(244, 246, 244, 0.24);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05),
+    0 24px 60px -22px rgba(18, 20, 18, 0.56);
+}
+
+.oten-command-bar {
+  background: linear-gradient(
+    180deg,
+    rgba(74, 78, 74, 0.82) 0%,
+    rgba(60, 63, 60, 0.78) 100%
+  );
+  backdrop-filter: blur(26px) saturate(145%);
+  -webkit-backdrop-filter: blur(26px) saturate(145%);
+  border: 1px solid rgba(244, 246, 244, 0.22);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 16px 40px -20px rgba(18, 20, 18, 0.52);
+}
+
+.oten-stage-frame {
+  background: rgba(66, 70, 66, 0.78);
+  backdrop-filter: blur(20px) saturate(135%);
+  -webkit-backdrop-filter: blur(20px) saturate(135%);
+  border: 1px solid rgba(244, 246, 244, 0.2);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 22px 60px -28px rgba(18, 20, 18, 0.54);
+}
+
+[data-theme="light"] .oten-dock,
+[data-theme="light"] .oten-command-bar {
+  background: rgba(255, 255, 255, 0.84);
+  border-color: rgba(15, 23, 42, 0.1);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    0 14px 36px -22px rgba(15, 23, 42, 0.2);
+}
+
+[data-theme="light"] .oten-stage-frame {
+  background: rgba(255, 255, 255, 0.72);
+  border-color: rgba(15, 23, 42, 0.09);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 16px 40px -26px rgba(15, 23, 42, 0.14);
 }
 
 .oten-drag {
@@ -179,36 +351,121 @@
   -webkit-app-region: no-drag;
 }
 
+/* ==========================================================================
+   Metallic Platinum Primary CTA with Liquid Reflection Sweep
+   ========================================================================== */
+
 .j-cta {
   position: relative;
   overflow: hidden;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.45),
-    0 4px 16px rgba(0, 0, 0, 0.55);
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    0 6px 22px -6px rgba(0, 0, 0, 0.7);
 }
 
 .j-cta::after {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(110deg, transparent 22%, rgba(255, 255, 255, 0.45) 50%, transparent 78%);
-  transform: translateX(-125%);
-  transition: transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
+  background: linear-gradient(
+    112deg,
+    transparent 20%,
+    rgba(255, 255, 255, 0.42) 50%,
+    transparent 80%
+  );
+  transform: translateX(-130%);
+  transition: transform 900ms var(--oten-ease-slow);
   pointer-events: none;
 }
 
 .j-cta:not(:disabled):hover {
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.65),
-    0 8px 24px rgba(255, 255, 255, 0.16);
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    0 12px 30px -8px rgba(226, 232, 240, 0.2);
+  transform: translateY(-0.5px);
 }
 
 .j-cta:not(:disabled):hover::after {
-  transform: translateX(125%);
+  transform: translateX(130%);
 }
 
 .j-cta:not(:disabled):active {
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.65);
+  transform: translateY(0) scale(0.985);
+}
+
+/* Subtle metallic sheen border effect for hovered cards */
+.oten-sheen {
+  position: relative;
+  overflow: hidden;
+}
+
+.oten-sheen::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    120deg,
+    transparent 30%,
+    rgba(255, 255, 255, 0.055) 50%,
+    transparent 70%
+  );
+  transform: translateX(-110%);
+  transition: transform 1100ms var(--oten-ease-slow);
+  pointer-events: none;
+}
+
+.oten-sheen:hover::before {
+  transform: translateX(110%);
+}
+
+/* ==========================================================================
+   Cinematic Slow-Motion Keyframes
+   ========================================================================== */
+
+@keyframes otenSlowFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes otenSlowRise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+    filter: blur(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+    filter: blur(0);
+  }
+}
+
+@keyframes otenSlowModal {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.978);
+    filter: blur(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+
+@keyframes otenFloatSubtle {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
 }
 
 @keyframes otenOrbitSpin {
@@ -223,15 +480,48 @@
 @keyframes otenLogoGlow {
   0%,
   100% {
-    opacity: 0.45;
-    transform: scale(0.96);
+    opacity: 0.35;
+    transform: scale(0.95);
   }
   50% {
-    opacity: 0.9;
+    opacity: 0.78;
     transform: scale(1.06);
   }
 }
 
+@keyframes otenAmbientDrift {
+  0%,
+  100% {
+    transform: translate3d(-1.5%, 0%, 0) scale(1);
+    opacity: 0.55;
+  }
+  50% {
+    transform: translate3d(1.5%, -1.5%, 0) scale(1.05);
+    opacity: 0.85;
+  }
+}
+
+.oten-slow-fade {
+  animation: otenSlowFade 680ms var(--oten-ease-slow) both;
+}
+
+.oten-slow-rise {
+  animation: otenSlowRise 780ms var(--oten-ease-slow) both;
+}
+
+.oten-slow-modal {
+  animation: otenSlowModal 520ms var(--oten-ease-slow) both;
+}
+
+.oten-float-subtle {
+  animation: otenFloatSubtle 6.8s ease-in-out infinite;
+}
+
+.oten-ambient-drift {
+  animation: otenAmbientDrift 16s ease-in-out infinite;
+}
+
+/* Official Liquid-Silver Logo Mark Wrapper */
 .oten-logo-wrap {
   position: relative;
   display: inline-flex;
@@ -248,15 +538,15 @@
   background: conic-gradient(
     from 0deg,
     transparent 0deg,
-    rgba(255, 255, 255, 0.55) 55deg,
+    rgba(241, 245, 249, 0.55) 55deg,
     transparent 130deg,
-    rgba(255, 255, 255, 0.25) 220deg,
+    rgba(203, 213, 225, 0.24) 220deg,
     transparent 310deg
   );
   -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 1.5px), #000 calc(100% - 1px));
   mask: radial-gradient(farthest-side, transparent calc(100% - 1.5px), #000 calc(100% - 1px));
-  animation: otenOrbitSpin 6s linear infinite;
-  opacity: 0.8;
+  animation: otenOrbitSpin 10s linear infinite;
+  opacity: 0.72;
   pointer-events: none;
 }
 
@@ -265,36 +555,36 @@
   position: absolute;
   inset: -4px;
   border-radius: 9999px;
-  background: radial-gradient(circle, rgba(255, 255, 255, 0.22) 0%, transparent 72%);
-  animation: otenLogoGlow 3.6s ease-in-out infinite;
+  background: radial-gradient(circle, rgba(226, 232, 240, 0.2) 0%, transparent 72%);
+  animation: otenLogoGlow 5.2s ease-in-out infinite;
   pointer-events: none;
 }
 
 .oten-logo-img {
   position: relative;
   z-index: 1;
-  filter: drop-shadow(0 0 8px rgba(255, 255, 255, 0.3));
-  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), filter 280ms ease;
+  filter: drop-shadow(0 0 10px rgba(226, 232, 240, 0.28));
+  transition: transform 650ms var(--oten-ease-slow), filter 650ms var(--oten-ease-slow);
 }
 
 .oten-logo-wrap:hover .oten-logo-img {
-  transform: scale(1.1) rotate(12deg);
-  filter: drop-shadow(0 0 12px rgba(255, 255, 255, 0.55));
+  transform: scale(1.07);
+  filter: drop-shadow(0 0 16px rgba(241, 245, 249, 0.48));
 }
 
 @keyframes otenHeroShimmer {
   0% {
-    background-position: 120% 50%;
+    background-position: 140% 50%;
   }
   100% {
-    background-position: -120% 50%;
+    background-position: -140% 50%;
   }
 }
 
 @keyframes otenHeroEnter {
   0% {
     opacity: 0;
-    transform: translateY(20px) scale(0.95);
+    transform: translateY(22px) scale(0.96);
     filter: blur(10px);
   }
   100% {
@@ -304,83 +594,67 @@
   }
 }
 
-@keyframes otenHeroFloat {
-  0%,
-  100% {
-    transform: translateY(0);
-  }
-  50% {
-    transform: translateY(-4px);
-  }
-}
-
 @keyframes otenHeroHalo {
   0%,
   100% {
-    opacity: 0.22;
+    opacity: 0.2;
     transform: scale(0.94);
   }
   50% {
-    opacity: 0.45;
+    opacity: 0.42;
     transform: scale(1.06);
   }
 }
 
 .oten-hero-enter {
-  animation: otenHeroEnter 750ms cubic-bezier(0.22, 1, 0.36, 1) both;
-  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.oten-hero-enter:hover {
-  transform: scale(1.025);
+  animation: otenHeroEnter 1000ms var(--oten-ease-slow) both;
+  transition: transform 600ms var(--oten-ease-slow);
 }
 
 .oten-hero-halo {
-  animation: otenHeroHalo 5.5s ease-in-out infinite;
+  animation: otenHeroHalo 7.5s ease-in-out infinite;
 }
 
 .oten-hero-shimmer {
   background-image: linear-gradient(
-    110deg,
-    rgba(250, 250, 250, 0.42) 0%,
-    rgba(250, 250, 250, 0.98) 38%,
+    112deg,
+    rgba(226, 232, 240, 0.42) 0%,
+    rgba(248, 250, 252, 0.96) 38%,
     #ffffff 50%,
-    rgba(250, 250, 250, 0.98) 62%,
-    rgba(250, 250, 250, 0.42) 100%
+    rgba(248, 250, 252, 0.96) 62%,
+    rgba(226, 232, 240, 0.42) 100%
   );
-  background-size: 240% 100%;
+  background-size: 260% 100%;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
   animation:
-    otenHeroShimmer 5.5s ease-in-out infinite,
-    otenHeroFloat 4.8s ease-in-out infinite;
+    otenHeroShimmer 9s ease-in-out infinite,
+    otenFloatSubtle 6.4s ease-in-out infinite;
 }
 
 [data-theme="light"] .oten-hero-shimmer {
   background-image: linear-gradient(
-    110deg,
-    rgba(17, 17, 17, 0.38) 0%,
-    rgba(17, 17, 17, 0.95) 38%,
+    112deg,
+    rgba(15, 23, 42, 0.42) 0%,
+    rgba(15, 23, 42, 0.94) 40%,
     #000000 50%,
-    rgba(17, 17, 17, 0.95) 62%,
-    rgba(17, 17, 17, 0.38) 100%
+    rgba(15, 23, 42, 0.94) 60%,
+    rgba(15, 23, 42, 0.42) 100%
   );
 }
 
-/* Distinct OTen Chat empty-state motion (orbital icon + word curtain reveal + hairline beam) */
+/* OTen Chat empty-state cinematic orbital stage */
 @keyframes otenIconPopIn {
   0% {
     opacity: 0;
-    transform: scale(0.62) rotate(-20deg);
-  }
-  70% {
-    opacity: 1;
-    transform: scale(1.06) rotate(4deg);
+    transform: scale(0.76);
+    filter: blur(8px);
   }
   100% {
     opacity: 1;
-    transform: scale(1) rotate(0deg);
+    transform: scale(1);
+    filter: blur(0);
   }
 }
 
@@ -405,23 +679,13 @@
 @keyframes otenWordCurtain {
   0% {
     opacity: 0;
-    transform: translateY(105%) rotateX(-25deg);
+    transform: translateY(85%);
+    filter: blur(6px);
   }
   100% {
     opacity: 1;
-    transform: translateY(0) rotateX(0deg);
-  }
-}
-
-@keyframes otenWordWave {
-  0%,
-  100% {
-    opacity: 0.88;
     transform: translateY(0);
-  }
-  50% {
-    opacity: 1;
-    transform: translateY(-2.5px);
+    filter: blur(0);
   }
 }
 
@@ -430,23 +694,23 @@
     transform: scaleX(0);
     opacity: 0;
   }
-  30% {
-    opacity: 0.85;
+  35% {
+    opacity: 0.78;
   }
   100% {
     transform: scaleX(1);
-    opacity: 0.55;
+    opacity: 0.46;
   }
 }
 
 @keyframes otenBeamPulse {
   0%,
   100% {
-    opacity: 0.35;
+    opacity: 0.28;
     transform: scaleX(0.72);
   }
   50% {
-    opacity: 0.9;
+    opacity: 0.78;
     transform: scaleX(1);
   }
 }
@@ -456,30 +720,43 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 96px;
-  height: 96px;
-  animation: otenIconPopIn 720ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  width: 112px;
+  height: 112px;
+  animation:
+    otenIconPopIn 1050ms var(--oten-ease-slow) both,
+    otenFloatSubtle 7s ease-in-out 1050ms infinite;
 }
 
 .oten-ready-ring-outer {
   position: absolute;
   inset: 0;
   border-radius: 9999px;
-  border: 1px solid var(--j-border-strong);
-  border-top-color: var(--j-text);
-  opacity: 0.55;
-  animation: otenRingRotate 10s linear infinite;
+  border: 1px solid rgba(226, 232, 240, 0.16);
+  border-top-color: rgba(248, 250, 252, 0.65);
+  opacity: 0.7;
+  animation: otenRingRotate 18s linear infinite;
   pointer-events: none;
 }
 
 .oten-ready-ring-inner {
   position: absolute;
-  inset: 10px;
+  inset: 12px;
   border-radius: 9999px;
-  border: 1px dashed var(--j-border-strong);
-  opacity: 0.45;
-  animation: otenRingRotateRev 14s linear infinite;
+  border: 1px solid rgba(226, 232, 240, 0.08);
+  border-bottom-color: rgba(203, 213, 225, 0.42);
+  opacity: 0.55;
+  animation: otenRingRotateRev 26s linear infinite;
   pointer-events: none;
+}
+
+[data-theme="light"] .oten-ready-ring-outer {
+  border-color: rgba(15, 23, 42, 0.12);
+  border-top-color: rgba(15, 23, 42, 0.55);
+}
+
+[data-theme="light"] .oten-ready-ring-inner {
+  border-color: rgba(15, 23, 42, 0.08);
+  border-bottom-color: rgba(15, 23, 42, 0.35);
 }
 
 .oten-ready-word-mask {
@@ -492,31 +769,35 @@
 .oten-ready-word {
   display: inline-block;
   transform-origin: center bottom;
-  animation:
-    otenWordCurtain 650ms cubic-bezier(0.22, 1, 0.36, 1) both,
-    otenWordWave 3.8s ease-in-out infinite;
+  animation: otenWordCurtain 950ms var(--oten-ease-slow) both;
 }
 
-.oten-ready-word-mask:nth-child(1) .oten-ready-word { animation-delay: 160ms, 950ms; }
-.oten-ready-word-mask:nth-child(2) .oten-ready-word { animation-delay: 255ms, 1130ms; }
-.oten-ready-word-mask:nth-child(3) .oten-ready-word { animation-delay: 350ms, 1310ms; }
-.oten-ready-word-mask:nth-child(4) .oten-ready-word { animation-delay: 445ms, 1490ms; }
-.oten-ready-word-mask:nth-child(5) .oten-ready-word { animation-delay: 540ms, 1670ms; }
+.oten-ready-word-mask:nth-child(1) .oten-ready-word { animation-delay: 140ms; }
+.oten-ready-word-mask:nth-child(2) .oten-ready-word { animation-delay: 250ms; }
+.oten-ready-word-mask:nth-child(3) .oten-ready-word { animation-delay: 360ms; }
+.oten-ready-word-mask:nth-child(4) .oten-ready-word { animation-delay: 470ms; }
+.oten-ready-word-mask:nth-child(5) .oten-ready-word { animation-delay: 580ms; }
 
 .oten-ready-beam {
-  width: 140px;
-  height: 1.5px;
+  width: 168px;
+  height: 1px;
   border-radius: 9999px;
-  background: linear-gradient(90deg, transparent 0%, var(--j-text) 50%, transparent 100%);
+  background: linear-gradient(90deg, transparent 0%, rgba(241, 245, 249, 0.78) 50%, transparent 100%);
   transform-origin: center;
   animation:
-    otenBeamSweep 900ms cubic-bezier(0.22, 1, 0.36, 1) 420ms both,
-    otenBeamPulse 3.6s ease-in-out 1350ms infinite;
+    otenBeamSweep 1200ms var(--oten-ease-slow) 520ms both,
+    otenBeamPulse 5.8s ease-in-out 1720ms infinite;
+}
+
+[data-theme="light"] .oten-ready-beam {
+  background: linear-gradient(90deg, transparent 0%, rgba(15, 23, 42, 0.55) 50%, transparent 100%);
 }
 
 @media (prefers-reduced-motion: reduce) {
   button,
+  a,
   .j-cta::after,
+  .oten-sheen::before,
   .oten-logo-img,
   .oten-hero-enter {
     transition: none !important;
@@ -530,7 +811,12 @@
   .oten-ready-ring-outer,
   .oten-ready-ring-inner,
   .oten-ready-word,
-  .oten-ready-beam {
+  .oten-ready-beam,
+  .oten-slow-fade,
+  .oten-slow-rise,
+  .oten-slow-modal,
+  .oten-float-subtle,
+  .oten-ambient-drift {
     animation: none !important;
   }
   .oten-hero-shimmer {

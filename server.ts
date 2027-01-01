@@ -21,6 +21,22 @@ import {
   analyzeOtexProject,
   retrieveRelevantProjectFiles,
 } from "./server/otexIntelligence.ts";
+import {
+  buildSemanticProjectIndex,
+  searchProjectSymbols,
+  semanticRetrieveFiles,
+  type OtexSemanticProjectIndex,
+} from "./server/otexSemanticIndex.ts";
+import {
+  analyzeArchitectureAndQuality,
+} from "./server/otexArchitecture.ts";
+import {
+  analyzeDebugArtifacts,
+  buildEngineeredContext,
+  buildReasoningPlan,
+  verifyOtexChanges,
+  type OtexVerificationResult,
+} from "./server/otexReasoningDebug.ts";
 import { OTEX_TEMPLATES } from "./server/otexTemplates.ts";
 import {
   buildDesignMotionBlueprint,
@@ -59,6 +75,7 @@ import {
   buildOtexProjectZipBuffer,
   prepareOtexProjectExport,
 } from "./server/otexExport.ts";
+import { OTEX_PRO_WEB_CRAFT_CORE } from "./server/otexWebCraftCore.ts";
 import {
   CANVA_FULL_SCOPES,
   appendBuiltWithOtenDescription,
@@ -80,6 +97,7 @@ import {
   type PluginProvider,
 } from "./server/pluginActions.ts";
 import {
+  GEMINI_MODEL_CAPABILITIES,
   OtexAiError,
   OtexRequestDeduper,
   buildOtexCandidateList,
@@ -91,8 +109,10 @@ import {
   invokeOtexInteractionWithResilience,
   sanitizeOtenModelText,
   sanitizeRequestId,
+  selectOptimalModelRoute,
   toPublicOtenModelId,
   type OtexThinkingLevel,
+  type OtexTokenUsage,
 } from "./server/otexAgentClient.ts";
 import {
   clearErrorEvents,
@@ -708,6 +728,21 @@ function utcNow(): string {
 
 function utcDay(): string {
   return new Date().toISOString().slice(0, 10);
+}
+
+function buildCurrentDateContext(): string {
+  const now = new Date();
+  const isoDate = now.toISOString().slice(0, 10);
+  const year = now.getUTCFullYear();
+  const readable = now.toLocaleDateString("en-US", {
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+  const timeUtc = now.toISOString().slice(11, 16);
+  return `CURRENT LIVE DATE & TIME (authoritative): Today is ${readable} (${isoDate}, ${timeUtc} UTC). Current year: ${year}. Use this exact date whenever answering date/time/year/news questions or writing dates, schedules, timestamps, and copyright footers (e.g. © ${year}).`;
 }
 
 interface AuthUser {
@@ -4851,25 +4886,33 @@ function normalizeThinkingMode(raw: unknown): "auto" | "minimal" | "low" | "medi
   return "auto";
 }
 
-function resolveThinkingLevelForModel(upstreamModel: string, mode: string): ThinkingLevel {
+function resolveThinkingLevelForModel(
+  upstreamModel: string,
+  mode: string,
+  preferMinimal = false
+): ThinkingLevel {
   const m = normalizeThinkingMode(mode);
-  // Keep every mode fast (0.3s-2.5s) and avoid stalls.
+  // Keep every mode fast and eliminate unnecessary thinking lag on normal everyday questions.
   if (upstreamModel === "gemini-3.5-flash-lite") {
-    if (m === "medium" || m === "high") return ThinkingLevel.LOW;
+    if ((m === "medium" || m === "high") && !preferMinimal) return ThinkingLevel.LOW;
     return ThinkingLevel.MINIMAL;
   }
-  if (m === "minimal") return ThinkingLevel.MINIMAL;
+  if (m === "minimal" || (preferMinimal && m !== "high")) return ThinkingLevel.MINIMAL;
+  if (m === "auto" && preferMinimal) return ThinkingLevel.MINIMAL;
   return ThinkingLevel.LOW;
 }
 
 function withFastThinkingConfig(upstreamModel: string, config: Record<string, unknown>): Record<string, unknown> {
   if (config.thinkingConfig) return config;
   const preferredMode = String(config.__thinkingMode || "auto");
+  const hasTools = Array.isArray(config.tools) && config.tools.length > 0;
+  const maxOut = Number(config.maxOutputTokens || 0);
+  const preferMinimal = !hasTools && maxOut > 0 && maxOut < 3500;
   const cleanConfig: Record<string, unknown> = { ...config };
   delete cleanConfig.__thinkingMode;
   return {
     ...cleanConfig,
-    thinkingConfig: { thinkingLevel: resolveThinkingLevelForModel(upstreamModel, preferredMode) },
+    thinkingConfig: { thinkingLevel: resolveThinkingLevelForModel(upstreamModel, preferredMode, preferMinimal) },
   };
 }
 
@@ -4916,14 +4959,12 @@ async function generateWithRetry(
   const defaultPrimaryMs = isHeavyBuild
     ? 90000
     : isLongReport
-    ? 25000
-    : primaryUpstream === "gemini-helium"
-    ? 8000
-    : 14000;
-  const defaultFallbackMs = isHeavyBuild ? 90000 : isLongReport ? 25000 : 14000;
+    ? 22000
+    : 7500;
+  const defaultFallbackMs = isHeavyBuild ? 90000 : isLongReport ? 22000 : 8500;
   const attempts: Array<{ model: string; delayMs: number; timeoutMs: number }> = [
     { model: primaryUpstream, delayMs: 0, timeoutMs: timeoutOverride?.primaryMs ?? defaultPrimaryMs },
-    { model: fallbackUpstream, delayMs: 50, timeoutMs: timeoutOverride?.fallbackMs ?? defaultFallbackMs },
+    { model: fallbackUpstream, delayMs: 40, timeoutMs: timeoutOverride?.fallbackMs ?? defaultFallbackMs },
   ];
 
   let lastErr: unknown;
@@ -4967,9 +5008,9 @@ async function generateStreamWithRetry(
     {
       model: primaryUpstream,
       delayMs: 0,
-      timeoutMs: isHeavyBuild ? 45000 : isLongReport ? 25000 : primaryUpstream === "gemini-helium" ? 8000 : 14000,
+      timeoutMs: isHeavyBuild ? 45000 : isLongReport ? 22000 : 6500,
     },
-    { model: fallbackUpstream, delayMs: 50, timeoutMs: isHeavyBuild ? 45000 : isLongReport ? 25000 : 14000 },
+    { model: fallbackUpstream, delayMs: 40, timeoutMs: isHeavyBuild ? 45000 : isLongReport ? 22000 : 8000 },
   ];
 
   let lastErr: unknown;
@@ -4983,9 +5024,14 @@ async function generateStreamWithRetry(
         throw new Error("CLIENT_ABORTED: Request cancelled by user.");
       }
     }
+    const attemptAbort = new AbortController();
+    const onCallerAbort = () => attemptAbort.abort(abortSignal?.reason || new Error("CLIENT_ABORTED"));
+    if (abortSignal) {
+      abortSignal.addEventListener("abort", onCallerAbort, { once: true });
+    }
     const streamConfig = withFastThinkingConfig(attempt.model, {
       ...config,
-      ...(abortSignal ? { abortSignal } : {}),
+      abortSignal: attemptAbort.signal,
     });
     try {
       return await withAttemptTimeout(
@@ -4995,7 +5041,8 @@ async function generateStreamWithRetry(
           config: streamConfig,
         }),
         attempt.timeoutMs,
-        attempt.model
+        attempt.model,
+        () => attemptAbort.abort(new Error(`Timeout after ${attempt.timeoutMs}ms waiting for ${attempt.model}`))
       );
     } catch (err) {
       lastErr = err;
@@ -5004,6 +5051,10 @@ async function generateStreamWithRetry(
       }
       if (!isTransientAiError(err)) {
         throw err;
+      }
+    } finally {
+      if (abortSignal) {
+        abortSignal.removeEventListener("abort", onCallerAbort);
       }
     }
   }
@@ -6008,7 +6059,8 @@ async function prepareChatContext(
 
   const shortcutSection = shortcutPlan?.directive ? `\n\n${shortcutPlan.directive}` : "";
   const memorySection = !isFastMode && userId ? recallUserMemoriesForPrompt(userId, finalUserPrompt) : "";
-  const fullSystemInstruction = `${SYSTEM_INSTRUCTION}\n\n${modeDirective}${shortcutSection}${memorySection}\n\nPreferred language (${languageHint}): ${langInstruction}`;
+  const currentDateSection = buildCurrentDateContext();
+  const fullSystemInstruction = `${SYSTEM_INSTRUCTION}\n\n${currentDateSection}\n\n${modeDirective}${shortcutSection}${memorySection}\n\nPreferred language (${languageHint}): ${langInstruction}`;
   const trimmedMsg = finalUserPrompt.trim();
   const hasDomainOrIpOrUrl =
     /https?:\/\/|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b(?:[a-z0-9-]+\.)+(?:com|net|org|io|ma|fr|co|app|dev|ai|info|biz|me|xyz|tech|cloud|gov|edu|uk|de|es|ru|jp|cn|tv|gg|ly|sh)\b/i.test(
@@ -6019,11 +6071,23 @@ async function prepareChatContext(
     /\b(github|repo|repos|repository|repositories|branch|branches|commit|commits|issue|issues|pull\s*request|pull\s*requests|pr|prs|canva|kanva|gmail|drive|spotify|brand\s*template|autofill)\b/i.test(
       trimmedMsg
     );
-  const needsToolsIntent =
-    hasPluginIntent ||
-    /\b(document|documents|file|files|uploaded|pdf|scan|audit|inspect|analyze|analyse|refactor|architecture|bundle|source|code|zip|archive|folder|project|export|download|generate|convert|translate|rewrite|fix|clean|extract|imports|exports|dependencies|package\.json|endpoint|endpoints|plan|steps|draw|svg|diagram|diagrams|mermaid|flowchart|sequence|er|erd|schema|mindmap|timeline|gantt|uml|mokhatat|khotata|logo|poster|illustration|image|images|pic|picture|wallpaper|photo|art|9ad|sayeb|sawb|tswira|tsawer|soura|sowra|remember|memory|memories|forget|recall|prefer|preference|39el|t39el|tfakar|nsa|osint|dns|whois|rdap|ip|asn|mx|spf|dmarc|nameserver|nameservers|header|headers|ssl|tls|domain|domains|website|site|url|urls|link|links|lien|liens|leins|source|sources|search|google|lookup|check|find|news|latest|today|current|now|recent|2025|2026|2027|price|weather|stock|company|breach|recon|9aleb|chouf|xof|ma3lomat|akhbar|lyom|chkon|xkon|maw9i3|chercher|recherche|domaine|actualite|actualité|qui est|7alel|7alal|koud|3tini|bdel|tarjem|dossier|fichier|iwald|twald)\b|(موقع|دومين|رابط|روابط|مصدر|مصادر|ابحث|بحث|قلب|أخبار|اخبار|اليوم|شكون|معلومات|سيرفر|فحص|تحليل|كود|بنية|حول|ترجم|اعطيني|رجع|اكتب|نسخة|مجلد|ملف|مضغوط|تحميل|خطة|ارسم|شعار|مستند|صورة|صور|صمم|قاد|صاوب|مخطط|خطاطة|رسم بياني|هندسة|تذكر|عقل|ذاكرة|انسى)/i.test(
+  const isSimpleDateOrTimeQuestion =
+    trimmedMsg.length <= 120 &&
+    !hasDomainOrIpOrUrl &&
+    !hasPluginIntent &&
+    docIds.length === 0 &&
+    /\b(date|time|day|year|month|today|now|heure|jour|ann[eé]e|lyom|lyoma|tarikh|wa9t|wqt|3am|ch7al\s+(?:f\s+)?(?:sa3a|date|chhar|nahar|lyom|lyoma)|what\s+(?:date|time|day|year|month))\b|(?:تاريخ|اليوم|الوقت|الساعة|شحال\s+ف)/i.test(
+      trimmedMsg
+    ) &&
+    !/\b(news|latest|price|weather|stock|score|match|release|search|google|find|check|lookup|osint|dns|whois|ssl|akhbar|news|actualit[eé]|prix|m[eé]t[eé]o|أخبار|اخبار|سعر|طقس|ابحث|فحص)\b/i.test(
       trimmedMsg
     );
+  const needsToolsIntent =
+    !isSimpleDateOrTimeQuestion &&
+    (hasPluginIntent ||
+      /\b(document|documents|file|files|uploaded|pdf|scan|audit|inspect|analyze|analyse|refactor|architecture|bundle|source|code|zip|archive|folder|project|export|download|generate|convert|translate|rewrite|fix|clean|extract|imports|exports|dependencies|package\.json|endpoint|endpoints|plan|steps|draw|svg|diagram|diagrams|mermaid|flowchart|sequence|er|erd|schema|mindmap|timeline|gantt|uml|mokhatat|khotata|logo|poster|illustration|image|images|pic|picture|wallpaper|photo|art|9ad|sayeb|sawb|tswira|tsawer|soura|sowra|remember|memory|memories|forget|recall|prefer|preference|39el|t39el|tfakar|nsa|osint|dns|whois|rdap|ip|asn|mx|spf|dmarc|nameserver|nameservers|header|headers|ssl|tls|domain|domains|website|site|url|urls|link|links|lien|liens|leins|source|sources|search|google|lookup|check|find|news|latest|today|current|now|recent|2025|2026|2027|price|weather|stock|company|breach|recon|9aleb|chouf|xof|ma3lomat|akhbar|lyom|chkon|xkon|maw9i3|chercher|recherche|domaine|actualite|actualité|qui est|7alel|7alal|koud|3tini|bdel|tarjem|dossier|fichier|iwald|twald)\b|(موقع|دومين|رابط|روابط|مصدر|مصادر|ابحث|بحث|قلب|أخبار|اخبار|اليوم|شكون|معلومات|سيرفر|فحص|تحليل|كود|بنية|حول|ترجم|اعطيني|رجع|اكتب|نسخة|مجلد|ملف|مضغوط|تحميل|خطة|ارسم|شعار|مستند|صورة|صور|صمم|قاد|صاوب|مخطط|خطاطة|رسم بياني|هندسة|تذكر|عقل|ذاكرة|انسى)/i.test(
+        trimmedMsg
+      ));
   // Explicit OSINT shortcuts pre-run real tools and allow follow-up tool calls.
   // Fast mode skips heavy OSINT/web chains while keeping uploaded-document and connected plugin tools.
   const useTools = shortcutPlan?.forceTools
@@ -9849,9 +9913,10 @@ async function startServer() {
             userPrompt: "Ping",
             thinkingLevel: "minimal",
             mode: "low",
-            totalBudgetMs: 15_000,
-            firstEventTimeoutMs: 10_000,
-            stallTimeoutMs: 8_000,
+            maxOutputTokens: 32,
+            totalBudgetMs: 12_000,
+            firstEventTimeoutMs: 7_000,
+            stallTimeoutMs: 5_000,
             maxRetriesPerModel: 0,
           });
           return {
@@ -11257,8 +11322,17 @@ ${langInstruction}`;
     schema: Record<string, unknown>;
     mode: OtexIntelligenceMode;
     requestedModel?: string;
+    preferredModelOverride?: string;
+    fallbackModelOverride?: string;
+    thinkingOverride?: OtexThinkingLevel;
     callerSignal?: AbortSignal;
-  }): Promise<{ data: T; modelUsed: string; fallbackFrom: string | null; thinkingUsed: OtexThinkingLevel }> {
+  }): Promise<{
+    data: T;
+    modelUsed: string;
+    fallbackFrom: string | null;
+    thinkingUsed: OtexThinkingLevel;
+    tokenUsage?: OtexTokenUsage;
+  }> {
     const apiKey = getOtenApiKey();
     if (!apiKey) {
       throw new Error("Server AI engine is not configured.");
@@ -11267,8 +11341,8 @@ ${langInstruction}`;
     const reqModelNorm = toPublicOtenModelId(String(params.requestedModel || "auto"));
     const { candidates, explicitModel } = buildOtexCandidateList({
       requestedModel: reqModelNorm,
-      preferredModel: cfg.preferredModel,
-      fallbackModel: "oten-fast",
+      preferredModel: params.preferredModelOverride || cfg.preferredModel,
+      fallbackModel: params.fallbackModelOverride || "oten-fast",
     });
 
     const firstEventTimeoutMs =
@@ -11297,7 +11371,7 @@ ${langInstruction}`;
       preferGenerateContent: true,
       systemInstruction: params.systemInstruction,
       userPrompt: params.userPrompt,
-      thinkingLevel: cfg.thinking,
+      thinkingLevel: params.thinkingOverride || cfg.thinking,
       schema: params.schema,
       mode: params.mode,
       totalBudgetMs,
@@ -11316,6 +11390,7 @@ ${langInstruction}`;
       modelUsed: toPublicOtenModelId(result.modelUsed),
       fallbackFrom: result.fallbackFrom ? toPublicOtenModelId(result.fallbackFrom) : null,
       thinkingUsed: result.thinkingUsed,
+      ...(result.tokenUsage ? { tokenUsage: result.tokenUsage } : {}),
     };
   }
 
@@ -11387,15 +11462,15 @@ ${langInstruction}`;
     return [
       {
         path: "index.html",
-        content: `<!doctype html>\n<html lang="en">\n  <head>\n    <meta charset="UTF-8" />\n    <meta name="viewport" content="width=device-width, initial-scale=1.0" />\n    <title>${name.replace(/[<>&"]/g, "")}</title>\n    <link rel="stylesheet" href="src/styles.css" />\n  </head>\n  <body>\n    <main class="app">\n      <h1>${name.replace(/[<>&"]/g, "")}</h1>\n      <p>${safeDesc.replace(/[<>&"]/g, "")}</p>\n    </main>\n    <script type="module" src="src/app.js"></script>\n  </body>\n</html>\n`,
+        content: `<!doctype html>\n<html lang="en">\n  <head>\n    <meta charset="UTF-8" />\n    <meta name="viewport" content="width=device-width, initial-scale=1.0" />\n    <title>${name.replace(/[<>&"]/g, "")}</title>\n    <link rel="preconnect" href="https://fonts.googleapis.com" />\n    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />\n    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700&display=swap" rel="stylesheet" />\n    <link rel="stylesheet" href="src/styles.css" />\n  </head>\n  <body>\n    <div class="ambient-mesh" aria-hidden="true"></div>\n    <main class="shell">\n      <section class="hero" data-reveal>\n        <p class="eyebrow">OTEX Studio Starter</p>\n        <h1>${name.replace(/[<>&"]/g, "")}</h1>\n        <p class="lead">${safeDesc.replace(/[<>&"]/g, "")}</p>\n      </section>\n    </main>\n    <script type="module" src="src/app.js"></script>\n  </body>\n</html>\n`,
       },
       {
         path: "src/styles.css",
-        content: `:root { color-scheme: dark; font-family: system-ui, sans-serif; }\nbody { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0b0d10; color: #f5f5f5; }\n.app { max-width: 640px; padding: 2rem; border: 1px solid #262930; border-radius: 16px; }\n`,
+        content: `:root {\n  --bg: #090a0d;\n  --surface: rgba(255, 255, 255, 0.035);\n  --border: rgba(255, 255, 255, 0.09);\n  --ink: #f4f5f7;\n  --ink-dim: #a1a7b3;\n  --accent: #38bdf8;\n  --ease: cubic-bezier(0.16, 1, 0.3, 1);\n}\n*, *::before, *::after { box-sizing: border-box; }\nhtml { scroll-behavior: smooth; color-scheme: dark; }\nbody { margin: 0; min-height: 100vh; overflow-x: clip; font-family: 'DM Sans', sans-serif; background: var(--bg); color: var(--ink); display: grid; place-items: center; padding: 24px; }\n.ambient-mesh { position: fixed; inset: -20%; z-index: -1; background: radial-gradient(circle at 25% 20%, rgba(56, 189, 248, 0.14), transparent 42%), radial-gradient(circle at 75% 80%, rgba(16, 185, 129, 0.09), transparent 45%); filter: blur(40px); pointer-events: none; }\n.shell { width: min(760px, 100%); }\n.hero { padding: clamp(2rem, 5vw, 3.5rem); border-radius: 20px; background: var(--surface); border: 1px solid var(--border); backdrop-filter: blur(18px) saturate(140%); box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), 0 24px 60px rgba(0,0,0,0.45); transform: translateY(14px); opacity: 0; transition: transform 0.8s var(--ease), opacity 0.8s var(--ease); }\n.hero.is-visible { transform: translateY(0); opacity: 1; }\n.eyebrow { margin: 0 0 0.75rem; font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-dim); }\nh1 { margin: 0 0 1rem; font-family: 'Plus Jakarta Sans', sans-serif; font-size: clamp(2.1rem, 5vw, 3.4rem); line-height: 1.06; letter-spacing: -0.03em; text-wrap: balance; }\n.lead { margin: 0; font-size: 1rem; line-height: 1.65; color: var(--ink-dim); max-width: 60ch; }\n@media (prefers-reduced-motion: reduce) { .hero { transform: none; opacity: 1; transition: none; } }\n`,
       },
       {
         path: "src/app.js",
-        content: `console.log("Loaded ${name.replace(/["\\\n]/g, "")}");\n`,
+        content: `const reveal = () => {\n  document.querySelectorAll("[data-reveal]").forEach((el) => el.classList.add("is-visible"));\n};\nrequestAnimationFrame(reveal);\nconsole.log("Loaded ${name.replace(/["\\\n]/g, "")}");\n`,
       },
     ];
   }
@@ -12311,6 +12386,44 @@ ${langInstruction}`;
     res.json({ conversation: updated });
   });
 
+  function collectOtexProjectIdsForConversation(userId: number, conversationId: number): number[] {
+    const ids = new Set<number>();
+    const convRow = sqlite
+      .prepare("SELECT project_id FROM otex_conversations WHERE id = ? AND user_id = ?")
+      .get(conversationId, userId) as { project_id: number | null } | undefined;
+    if (convRow?.project_id && Number(convRow.project_id) > 0) {
+      ids.add(Number(convRow.project_id));
+    }
+    const msgRows = sqlite
+      .prepare("SELECT project_id, meta_json FROM otex_chat_messages WHERE conversation_id = ? AND user_id = ?")
+      .all(conversationId, userId) as Array<{ project_id: number | null; meta_json: string }>;
+    for (const row of msgRows) {
+      if (row.project_id && Number(row.project_id) > 0) {
+        ids.add(Number(row.project_id));
+      }
+      if (row.meta_json) {
+        try {
+          const parsed = JSON.parse(row.meta_json) as { created_project?: { id?: unknown } };
+          const createdPid = Number(parsed?.created_project?.id);
+          if (Number.isInteger(createdPid) && createdPid > 0) {
+            ids.add(createdPid);
+          }
+        } catch {
+          // ignore invalid meta_json
+        }
+      }
+    }
+    const buildRows = sqlite
+      .prepare("SELECT project_id FROM otex_build_runs WHERE conversation_id = ? AND user_id = ? AND project_id IS NOT NULL")
+      .all(conversationId, userId) as Array<{ project_id: number | null }>;
+    for (const row of buildRows) {
+      if (row.project_id && Number(row.project_id) > 0) {
+        ids.add(Number(row.project_id));
+      }
+    }
+    return Array.from(ids);
+  }
+
   app.delete("/api/otex/conversations/:id", (req, res) => {
     const user = requireOtexAccess(req, res);
     if (!user) return;
@@ -12319,36 +12432,122 @@ ${langInstruction}`;
       res.status(400).json({ error: "Invalid OTEX conversation ID." });
       return;
     }
-    const deleted = runInTransaction(() => {
+    const outcome = runInTransaction(() => {
       const existing = sqlite
-        .prepare("SELECT id FROM otex_conversations WHERE id = ? AND user_id = ?")
-        .get(id, user.id) as { id: number } | undefined;
-      if (!existing) return false;
+        .prepare("SELECT id, project_id FROM otex_conversations WHERE id = ? AND user_id = ?")
+        .get(id, user.id) as { id: number; project_id: number | null } | undefined;
+      if (!existing) return null;
+
+      const candidateProjectIds = collectOtexProjectIdsForConversation(user.id, id);
+
+      sqlite.prepare("DELETE FROM otex_build_runs WHERE conversation_id = ? AND user_id = ?").run(id, user.id);
       sqlite.prepare("DELETE FROM otex_chat_messages WHERE conversation_id = ? AND user_id = ?").run(id, user.id);
       sqlite.prepare("DELETE FROM otex_conversations WHERE id = ? AND user_id = ?").run(id, user.id);
-      return true;
+
+      const deletedProjectIds: number[] = [];
+      for (const pid of candidateProjectIds) {
+        const stillUsedByMessage = sqlite
+          .prepare("SELECT 1 FROM otex_chat_messages WHERE user_id = ? AND project_id = ? LIMIT 1")
+          .get(user.id, pid);
+        const stillUsedByActiveConv = sqlite
+          .prepare(
+            `SELECT 1 FROM otex_conversations c
+             WHERE c.user_id = ? AND c.project_id = ?
+               AND EXISTS (SELECT 1 FROM otex_chat_messages m WHERE m.conversation_id = c.id AND m.user_id = c.user_id)
+             LIMIT 1`
+          )
+          .get(user.id, pid);
+
+        if (!stillUsedByMessage && !stillUsedByActiveConv) {
+          sqlite.prepare("UPDATE otex_conversations SET project_id = NULL WHERE user_id = ? AND project_id = ?").run(user.id, pid);
+          sqlite.prepare("DELETE FROM otex_build_runs WHERE user_id = ? AND project_id = ?").run(user.id, pid);
+          const delProj = sqlite.prepare("DELETE FROM otex_projects WHERE id = ? AND user_id = ?").run(pid, user.id);
+          if (delProj.changes > 0) {
+            deletedProjectIds.push(pid);
+          }
+        }
+      }
+
+      return { deletedProjectIds };
     });
-    if (!deleted) {
+    if (!outcome) {
       res.status(404).json({ error: "OTEX conversation not found." });
       return;
     }
-    logAudit("user", "otex_delete_conversation", `#${id}`, "OK", "", user.id);
-    res.json({ deleted: true, deleted_id: id });
+    logAudit(
+      "user",
+      "otex_delete_conversation",
+      `#${id}`,
+      "OK",
+      outcome.deletedProjectIds.length ? `deleted_projects=${outcome.deletedProjectIds.join(",")}` : "",
+      user.id
+    );
+    res.json({ deleted: true, deleted_id: id, deleted_project_ids: outcome.deletedProjectIds });
   });
 
   app.delete("/api/otex/conversations", (req, res) => {
     const user = requireOtexAccess(req, res);
     if (!user) return;
-    const deletedCount = runInTransaction(() => {
+    const outcome = runInTransaction(() => {
       const cnt = (
         sqlite.prepare("SELECT COUNT(*) AS cnt FROM otex_conversations WHERE user_id = ?").get(user.id) as { cnt: number }
       ).cnt;
+
+      const projectIds = new Set<number>();
+      const convProjs = sqlite
+        .prepare("SELECT DISTINCT project_id FROM otex_conversations WHERE user_id = ? AND project_id IS NOT NULL")
+        .all(user.id) as Array<{ project_id: number }>;
+      for (const r of convProjs) {
+        if (Number(r.project_id) > 0) projectIds.add(Number(r.project_id));
+      }
+      const msgRows = sqlite
+        .prepare("SELECT project_id, meta_json FROM otex_chat_messages WHERE user_id = ?")
+        .all(user.id) as Array<{ project_id: number | null; meta_json: string }>;
+      for (const r of msgRows) {
+        if (r.project_id && Number(r.project_id) > 0) projectIds.add(Number(r.project_id));
+        if (r.meta_json) {
+          try {
+            const parsed = JSON.parse(r.meta_json) as { created_project?: { id?: unknown } };
+            const createdPid = Number(parsed?.created_project?.id);
+            if (Number.isInteger(createdPid) && createdPid > 0) projectIds.add(createdPid);
+          } catch {
+            // ignore
+          }
+        }
+      }
+      const buildProjs = sqlite
+        .prepare("SELECT DISTINCT project_id FROM otex_build_runs WHERE user_id = ? AND project_id IS NOT NULL")
+        .all(user.id) as Array<{ project_id: number }>;
+      for (const r of buildProjs) {
+        if (Number(r.project_id) > 0) projectIds.add(Number(r.project_id));
+      }
+
+      sqlite.prepare("DELETE FROM otex_build_runs WHERE user_id = ?").run(user.id);
       sqlite.prepare("DELETE FROM otex_chat_messages WHERE user_id = ?").run(user.id);
       sqlite.prepare("DELETE FROM otex_conversations WHERE user_id = ?").run(user.id);
-      return Number(cnt || 0);
+
+      const deletedProjectIds: number[] = [];
+      for (const pid of projectIds) {
+        const delProj = sqlite.prepare("DELETE FROM otex_projects WHERE id = ? AND user_id = ?").run(pid, user.id);
+        if (delProj.changes > 0) deletedProjectIds.push(pid);
+      }
+
+      return { deletedCount: Number(cnt || 0), deletedProjectIds };
     });
-    logAudit("user", "otex_clear_all_conversations", "otex", "OK", `deleted=${deletedCount}`, user.id);
-    res.json({ ok: true, cleared: true, deleted_conversations: deletedCount });
+    logAudit(
+      "user",
+      "otex_clear_all_conversations",
+      "otex",
+      "OK",
+      `deleted=${outcome.deletedCount},projects=${outcome.deletedProjectIds.length}`,
+      user.id
+    );
+    res.json({
+      ok: true,
+      cleared: true,
+      deleted_conversations: outcome.deletedCount,
+      deleted_project_ids: outcome.deletedProjectIds,
+    });
   });
 
   app.get("/api/otex/conversations/:id/messages", (req, res) => {
@@ -12672,7 +12871,7 @@ ${langInstruction}`;
 
     // Greetings / normal casual chat
     const greetingOrCasualRe =
-      /^(?:salam|slm|hi|hello|hey|yo|bonjour|salut|hola|labas|lbas|cv|smitk|who\s+are\s+you|what\s+are\s+you|thanks|thank\s+you|merci|chokran|shokran|ok|okay|safi|sf|mzyan|mzian|nice|cool|good|great|bye|test|ping|السلام|سلام|أهلا|اهلا|مرحبا|لاباس|سميتك|شكون|شكرا|صافي|مزيان)(?:[\s!?.،,]*)$/i;
+      /^(?:salam|slm|salamo|salam\s+3alikom|hi|hello|hey|yo|bonjour|bonsoir|salut|hola|labas|labas\s+3lik|lbas|kidayr|cv|sbah\s+lkhir|masa\s+lkhir|smitk|who\s+are\s+you|what\s+are\s+you|thanks|thank\s+you|merci|merci\s+bzf|chokran|chokran\s+bzf|shokran|ok|okay|safi|sf|mzyan|mzian|nice|cool|good|great|bye|test|ping|sara7a|السلام|سلام|أهلا|اهلا|مرحبا|لاباس|سميتك|شكون|شكرا|صافي|مزيان)(?:[\s!?.،,]*)$/i;
     if (greetingOrCasualRe.test(m)) return true;
 
     // Short affirmative replies right after OTEX Code offered to build/scaffold files should go to the classifier / builder
@@ -12680,21 +12879,36 @@ ${langInstruction}`;
       return false;
     }
 
-    // Complaints, feedback, meta-instructions, questions, and brainstorming always take fast chat immediately
-    const feedbackOrQuestionRe =
-      /(?:^|\s)(?:3tini|a3tini|give\s+me\s+(?:some\s+)?(?:project|app|website|site|coding)?\s*ideas?|ideas?\s+(?:for|of|to\s+(?:build|make|create|code))|idee|id[eé]es?|des\s+projets?|propose|suggest|recommend|brainstorm|what\s+(?:should|can|is|are|do|does)|how\s+(?:do|does|can|to|is|are)|why\s+|explain|compare|difference\s+between|best\s+(?:way|stack|framework|language)|can\s+you\s+(?:explain|tell|check|answer|help)|do\s+you\s+|chno|shno|achno|xno|kifach|kifash|wach|wash|wax|3lach|3lax|golia|goli|goulia|moxkil|mochkil|moshkil|mab9ax|makyjawbx|mkyjawbx|kykharb9|kkharb9|fhamti\w*|mafhemt\w*|mafhamt\w*|bghit\s+(?:nsawl\w*|nfhem\w*|nchof\w*|n3raf\w*|nhder\w*)|baghi\s+(?:nsawl\w*|nfhem\w*|nchof\w*|n3raf\w*|nhder\w*)|khasni\s+nfhem\w*|khasek\s+tfhem\w*|khaso\s+ifham\w*|maxi\s+ghir|machi\s+ghir|don'?t\s+build|stop\s+building|اقترح|أفكار|افكار|اعطيني|أعطيني|عطيني|شنو|كيفاش|واش|علاش|قوليا|مشكل|ما\s*كيفهمش|ما\s*فهمتش|ما\s*كيجاوبش|كايخربق|بغيت\s+نسول\w*|بغيت\s+نفهم\w*|خاصو\s+يفهم|شرح|اشرح|قارن)(?=\s|$|[?.!,])/i;
-    if (feedbackOrQuestionRe.test(m)) return true;
-
     // Specific file reference (e.g. app.ts, index.html, styles.css) -> let classifier / editing agent inspect it
     const fileRefRe = /\b[a-z0-9_-]+\.(?:tsx?|jsx?|html|css|scss|json|md|py|go|rs|java|php|sql|ya?ml|env|sh)\b/i;
     if (fileRefRe.test(m)) return false;
 
-    // Real action verbs that might mean editing, building, or auditing -> route to fast AI intent classifier
+    // Real action verbs that might mean editing, building, or auditing MUST be checked BEFORE date/time/'?' shortcuts
+    // so prompts like "Update the header with today's date" or "Can you add a contact form?" execute properly.
     const strictAgentActionRe =
       /\b(?:build|bild|buid|create|creat|crate|make|mkae|mak|scaffold|scaffol|rebuild|rewrite|refactor|edit|update|modify|upgrade|redesign|improve|change|fix|debug|delete|delet|remove|erase|wipe|clear|implement|audit|scan|generate|generat|write|put\s+in|add|sayeb|sayb|saybo|9ad|9ado|qad|qado|bni|bnih|sall7|sla7|sala7|bdel|bedel|ghayer|zid|zidi|rdo|redo|rj3o|7awlo|na9es|tarjem|trjem|khdem|ms7|mse7|msa7|7ayed|7yed|hayed|hyed|wadir|dir\s+(?:l\s*|fih\s+|delet|lia|liya)|ktb|kteb|7ot|hott|dakhlo|corrige|modifie|cree|creer|construis|supprime|supprimer)\b/i;
     const arabicStrictAgentRe =
       /(?:صاوب|قاد|بني|صلح|بدل|عدل|غير|زيد|ردو|ترجم|مسح|امسح|حيد|حذف|انشئ|أنشئ|دير|كتب|حط|فحص\s+الثغرات|فحص\s+أمني|فحص\s+امني)/;
-    if (strictAgentActionRe.test(m) || arabicStrictAgentRe.test(m)) return false;
+    const hasActionVerb = strictAgentActionRe.test(m) || arabicStrictAgentRe.test(m);
+
+    // Pure complaints, feedback, meta-instructions, explanations, and brainstorming always take fast chat immediately
+    const feedbackOrQuestionRe =
+      /(?:^|\s)(?:3tini|a3tini|give\s+me\s+(?:some\s+)?(?:project|app|website|site|coding)?\s*ideas?|ideas?\s+(?:for|of|to\s+(?:build|make|create|code))|idee|id[eé]es?|des\s+projets?|propose|suggest|recommend|brainstorm|what\s+(?:should|can|is|are|do|does|time|date|day|year)|how\s+(?:do|does|can|to|is|are)|why\s+|explain|compare|difference\s+between|best\s+(?:way|stack|framework|language)|can\s+you\s+(?:explain|tell|check|answer|help)|do\s+you\s+|quelle|quel|combien|pourquoi|comment|est[- ]ce|c'?est\s+quoi|chnou|xnou|ach|ax|sara7a|malk|chno|shno|achno|xno|kifach|kifash|wach|wash|wax|3lach|3lax|golia|goli|goulia|moxkil|mochkil|moshkil|mab9ax|makyjawbx|mkyjawbx|kykharb9|kkharb9|fhamti\w*|mafhemt\w*|mafhamt\w*|bghit\s+(?:nsawl\w*|nfhem\w*|nchof\w*|n3raf\w*|nhder\w*)|baghi\s+(?:nsawl\w*|nfhem\w*|nchof\w*|n3raf\w*|nhder\w*)|khasni\s+nfhem\w*|khasek\s+tfhem\w*|khaso\s+ifham\w*|maxi\s+ghir|machi\s+ghir|don'?t\s+build|stop\s+building|اقترح|أفكار|افكار|اعطيني|أعطيني|عطيني|شنو|كيفاش|واش|علاش|قوليا|مشكل|ما\s*كيفهمش|ما\s*فهمتش|ما\s*كيجاوبش|كايخربق|بغيت\s+نسول\w*|بغيت\s+نفهم\w*|خاصو\s+يفهم|شرح|اشرح|قارن|ما\s*هو|ما\s*هي)(?=\s|$|[?.!,])/i;
+    if (feedbackOrQuestionRe.test(m) && (!hasActionVerb || /^\s*(?:how|why|what|explain|compare|kifach|chno|shno|achno|xno|3lach|wach|comment|pourquoi|كيفاش|شنو|علاش|واش|اشرح|شرح)/i.test(m))) {
+      return true;
+    }
+
+    // Pure date/time/day questions with NO edit/build action verbs
+    const pureDateTimeQuestionRe =
+      /\b(?:date|time|today|year|heure|lyoma|lyom|ch7al|sh7al|imta|wa9t|wqt|tarikh|3am)\b|(?:تاريخ|اليوم|الوقت|الساعة|شحال|متى|إمتى|امتى|كم)/i;
+    if (!hasActionVerb && m.length <= 160 && pureDateTimeQuestionRe.test(m)) {
+      return true;
+    }
+
+    // Pure questions ending with '?' with NO edit/build action verbs take fast chat immediately
+    if (!hasActionVerb && m.endsWith("?") && m.length <= 280) return true;
+
+    if (hasActionVerb) return false;
 
     // Mentioning the active project name alongside non-question text -> verify via fast classifier
     const cleanProjName = String(opts?.projectName || "").trim().toLowerCase();
@@ -12702,8 +12916,7 @@ ${langInstruction}`;
       return false;
     }
 
-    // Pure conversational messages without edit/build verbs always stay on fast chat —
-    // even if they are longer than 160 chars or mention words like 'web', 'app', 'site', 'code', 'darija', 'arabic'.
+    // Pure conversational messages without edit/build verbs always stay on fast chat.
     return true;
   }
 
@@ -12717,7 +12930,7 @@ ${langInstruction}`;
   }): Promise<OtexTurnIntent> {
     const allowed = new Set<OtexTurnIntent>(["chat", "build_project", "edit_files", "audit"]);
     const timeoutController = new AbortController();
-    const timer = setTimeout(() => timeoutController.abort(new Error("intent_timeout")), 3_500);
+    const timer = setTimeout(() => timeoutController.abort(new Error("intent_timeout")), 2_000);
     const onCallerAbort = () => timeoutController.abort(params.callerSignal?.reason || new Error("CLIENT_ABORTED"));
     if (params.callerSignal) {
       if (params.callerSignal.aborted) {
@@ -12751,7 +12964,6 @@ ${langInstruction}`;
         config: {
           thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
           maxOutputTokens: 32,
-          temperature: 0,
           responseMimeType: "application/json",
           abortSignal: timeoutController.signal,
         },
@@ -12893,7 +13105,22 @@ ${langInstruction}`;
       updated_at: utcNow(),
     }));
     const checkIntel = analyzeOtexProject(synthetic);
-    const verificationIssues = checkIntel.static_issues;
+    const incVerifyIndex = buildSemanticProjectIndex(projectFiles);
+    const incVerification = verifyOtexChanges({
+      allFiles: projectFiles,
+      patches: safePatches.map((f) => ({ path: f.path, content: f.content })),
+      index: incVerifyIndex,
+    });
+    const verificationIssues = [
+      ...checkIntel.static_issues,
+      ...incVerification.issues.map((vi) => ({
+        severity: vi.severity,
+        file: vi.file,
+        line: vi.line,
+        code: vi.code,
+        message: vi.message,
+      })),
+    ].slice(0, 40);
 
     const agentSteps: Array<{ phase: string; label: string; detail: string; status: "done" | "info" | "warning" }> = [
       {
@@ -12959,6 +13186,7 @@ ${langInstruction}`;
       analyzed_files: params.analyzedFiles,
       ...(proposedCommands.length > 0 ? { proposed_commands: proposedCommands } : {}),
       ...(verificationIssues.length > 0 ? { verification_issues: verificationIssues } : {}),
+      verification_result: incVerification,
       ...(isNewProject && projectRow ? { created_project: projectRow } : {}),
       ...(safePatches.length > 0 ? { updated_files: safePatches } : {}),
     };
@@ -13014,7 +13242,7 @@ ${langInstruction}`;
   ) {
     const user = requireOtexAccess(req, res);
     if (!user) return;
-    const message = String(req.body?.message || "").trim().slice(0, 8000);
+    const message = String(req.body?.message || "").trim().slice(0, 60000);
     if (!message) {
       res.status(400).json({ error: "Please enter a message for OTEX Code." });
       return;
@@ -13939,20 +14167,31 @@ ${langInstruction}`;
           fallbackModel: "oten-pro",
         });
         const fastThinking: OtexThinkingLevel =
-          intelligenceMode === "low" || message.length <= 140 ? "minimal" : "low";
-        const fastSkillSelection = selectAndLoadSkillsForTask(userSkills, {
-          message,
-          projectType: project?.stack,
-          intelligenceMode: fastThinking === "minimal" ? "low" : "medium",
-        });
+          intelligenceMode === "high" || intelligenceMode === "ultra" || message.length > 350
+            ? "low"
+            : "minimal";
+        const isTinyCasualOrDateTurn =
+          message.length <= 120 &&
+          !/\b(code|css|html|js|ts|tsx|jsx|react|vue|svelte|api|sql|db|database|server|docker|git|bug|error|cors|auth|regex|python|node|java|php|rust|go|layout|animation|motion|design|architecture|project|build|app|site|website|component|function|class)\b/i.test(
+            message
+          );
+        const fastSkillSelection = isTinyCasualOrDateTurn
+          ? { loaded: [], contextText: "", totalCharsUsed: 0 }
+          : selectAndLoadSkillsForTask(userSkills, {
+              message,
+              projectType: project?.stack,
+              intelligenceMode: fastThinking === "minimal" ? "low" : "medium",
+            });
+        const historyLimit = fastThinking === "minimal" ? 4 : 8;
+        const historyChars = fastThinking === "minimal" ? 400 : 600;
         const shortHistory = recentRows
-          .slice(-8)
-          .map((r) => `${r.role === "assistant" ? "OTEX Code" : "User"}: ${r.content.slice(0, 600)}`)
+          .slice(-historyLimit)
+          .map((r) => `${r.role === "assistant" ? "OTEX Code" : "User"}: ${r.content.slice(0, historyChars)}`)
           .join("\n");
-        const activeFileNames = allFiles.slice(0, 12).map((f) => f.path).join(", ");
+        const activeFileNames = allFiles.slice(0, isTinyCasualOrDateTurn ? 6 : 12).map((f) => f.path).join(", ");
         const fastPrompt = [
           project
-            ? `Active project: ${project.name} (${project.stack}, ${allFiles.length} files: ${activeFileNames || "none"})`
+            ? `Active project: ${project.name} (${project.stack}, ${allFiles.length} files${isTinyCasualOrDateTurn ? "" : `: ${activeFileNames || "none"}`})`
             : "No project selected.",
           fastSkillSelection.contextText ? fastSkillSelection.contextText : "",
           shortHistory ? `Recent chat:\n${shortHistory}` : "",
@@ -13976,6 +14215,7 @@ ${langInstruction}`;
           preferGenerateContent: true,
           systemInstruction: [
             "You are OTEX Code — the fast, coding-specialized senior software engineer inside OTen.",
+            buildCurrentDateContext(),
             "You chat as naturally, warmly, and quickly as OTen Chat, while being noticeably stronger at software engineering, architecture, debugging, APIs, security, and practical code examples.",
             "THINK-FIRST RULE: Directly answer what the user actually wrote. Understand complaints, feedback, questions, and ideas as conversation — NEVER start building or claim you are scaffolding files unless they explicitly ask you to build/edit.",
             "HONESTY RULE: In this quick-chat turn you have NOT edited, deleted, or created any project files. NEVER pretend or claim you cleaned, fixed, updated, built, or deleted files. If the user says you misunderstood or gave nonsense before, acknowledge it honestly and directly, explain briefly what project/files are currently open (if any), and ask what exact action they want.",
@@ -13988,11 +14228,12 @@ ${langInstruction}`;
           ].join(" "),
           userPrompt: fastPrompt,
           thinkingLevel: fastThinking,
-          mode: fastThinking === "minimal" ? "low" : "medium",
-          totalBudgetMs: 25_000,
-          firstEventTimeoutMs: 12_000,
-          stallTimeoutMs: 10_000,
-          maxRetriesPerModel: 1,
+          mode: isTinyCasualOrDateTurn ? "low" : "medium",
+          maxOutputTokens: isTinyCasualOrDateTurn ? 1536 : 4096,
+          totalBudgetMs: isTinyCasualOrDateTurn ? 18_000 : 40_000,
+          firstEventTimeoutMs: isTinyCasualOrDateTurn ? 8_000 : 18_000,
+          stallTimeoutMs: isTinyCasualOrDateTurn ? 7_000 : 15_000,
+          maxRetriesPerModel: isTinyCasualOrDateTurn ? 0 : 1,
           callerSignal: reqAbortController.signal,
           onTextDelta: (delta) => {
             emitSse("delta", { text: delta });
@@ -14105,10 +14346,31 @@ ${langInstruction}`;
 
     const agentSteps: Array<{ phase: string; label: string; detail: string; status: "done" | "info" | "warning" }> = [];
     const intel = project ? analyzeOtexProject(allFiles) : null;
-    const retrieved = project && intel
+    const semanticIndex: OtexSemanticProjectIndex | null = project ? buildSemanticProjectIndex(allFiles) : null;
+    const archQuality = project && intel && semanticIndex
+      ? analyzeArchitectureAndQuality(allFiles, intel, semanticIndex)
+      : null;
+    const debugDossier = project && semanticIndex
+      ? analyzeDebugArtifacts(message, allFiles, semanticIndex)
+      : analyzeDebugArtifacts(message, [], buildSemanticProjectIndex([]));
+    const semanticRetrieved = project && intel && semanticIndex
+      ? semanticRetrieveFiles(allFiles, message, intel, semanticIndex, fileIds, modeCfg.maxFiles)
+      : [];
+    const retrieved = project && intel && semanticRetrieved.length === 0
       ? retrieveRelevantProjectFiles(allFiles, message, intel, fileIds, modeCfg.maxFiles)
       : [];
-    const focusedFiles = retrieved.map((r) => r.file);
+    const focusedFiles = semanticRetrieved.length > 0
+      ? semanticRetrieved.map((r) => r.file)
+      : retrieved.map((r) => r.file);
+    const reasoningPlan = project && semanticIndex
+      ? buildReasoningPlan(
+          message,
+          debugDossier,
+          focusedFiles.map((f) => f.path),
+          semanticIndex,
+          archQuality?.architecture || null
+        )
+      : buildReasoningPlan(message, debugDossier, [], buildSemanticProjectIndex([]), null);
 
     const skillSelection = selectAndLoadSkillsForTask(userSkills, {
       message,
@@ -14142,8 +14404,7 @@ ${langInstruction}`;
       isNewProjectBuildRequest(message) && !isStarterOrEmptyProject && !mentionsActiveProject && !targetsActiveWorkspace;
     const useIncrementalPath =
       turnIntent === "build_project" &&
-      (isMultiFileProjectRequest(message, Boolean(project)) || clearlyExplicitBuildOrWrite || assistantOfferedBuildFollowup) &&
-      (!project || isStarterOrEmptyProject || wantsNewStandaloneProject || mentionsActiveProject || targetsActiveWorkspace || autoApply);
+      (!project || isStarterOrEmptyProject || wantsNewStandaloneProject || mentionsActiveProject || targetsActiveWorkspace || autoApply || isMultiFileProjectRequest(message, Boolean(project)) || clearlyExplicitBuildOrWrite || assistantOfferedBuildFollowup);
 
     const requestedDesignOptions = normalizeOtexDesignOptions(req.body?.design_options);
 
@@ -14170,6 +14431,7 @@ ${langInstruction}`;
           thinkingLevel: modeCfg.thinking,
           designOptions: requestedDesignOptions,
           systemContext: [
+            buildCurrentDateContext(),
             modeCfg.mode === "ultra"
               ? "Execution depth: ULTRA. Think like a principal architect: complete production-grade implementations with full error handling and security hardening."
               : `Execution depth: ${modeCfg.label}.`,
@@ -14177,7 +14439,16 @@ ${langInstruction}`;
             DARIJA_ARABIC_RULE,
           ].join(" "),
           existingTreeSummary: project ? fileTree : "",
-          skillContext: skillSelection.contextText || "",
+          skillContext: [
+            skillSelection.contextText || "",
+            archQuality
+              ? `Architecture Health: ${archQuality.architecture.healthScore}/100 (cycles: ${archQuality.architecture.circularDependencies.length}, violations: ${archQuality.architecture.layerViolations.length}) | Quality: ${archQuality.quality.summary}`
+              : "",
+            debugDossier.hasDebugArtifact ? `Detected Debug Trace: ${debugDossier.summaryText}` : "",
+            reasoningPlan.blastRadius.riskLevel !== "low"
+              ? `Blast Radius (${reasoningPlan.blastRadius.riskLevel}): ${[...reasoningPlan.blastRadius.directDependents, ...reasoningPlan.blastRadius.transitiveDependents].slice(0, 8).join(", ")}`
+              : "",
+          ].filter(Boolean).join("\n\n"),
           historyContext: historyText,
           darijaReminder: userLooksDarija
             ? "LANGUAGE REMINDER: Write `reply` in Moroccan Darija using ONLY Arabic script (بالحروف العربية)."
@@ -14352,15 +14623,30 @@ ${langInstruction}`;
     }
 
     if (focusedFiles.length > 0) {
+      const totalSymbols = semanticIndex
+        ? Array.from(semanticIndex.symbolsByName.values()).reduce((sum, list) => sum + list.length, 0)
+        : 0;
       agentSteps.push({
         phase: "reading",
-        label: "Retrieved project context",
-        detail: focusedFiles.slice(0, 6).map((f) => f.path).join(", ") + (focusedFiles.length > 6 ? ` +${focusedFiles.length - 6}` : ""),
+        label: semanticIndex
+          ? `Indexed ${totalSymbols} symbols & retrieved ${focusedFiles.length} file(s)`
+          : "Retrieved project context",
+        detail:
+          focusedFiles.slice(0, 6).map((f) => f.path).join(", ") +
+          (focusedFiles.length > 6 ? ` +${focusedFiles.length - 6}` : "") +
+          (semanticIndex && semanticIndex.cacheHits > 0 ? ` (${semanticIndex.cacheHits} cached)` : ""),
         status: "done",
       });
     }
+    if (debugDossier.hasDebugArtifact) {
+      agentSteps.push({
+        phase: "debugging",
+        label: `Parsed ${debugDossier.frames.length} error frame(s)`,
+        detail: debugDossier.summaryText.slice(0, 180),
+        status: "info",
+      });
+    }
 
-    let contextBudget = modeCfg.contextChars;
     const intelSummary = intel
       ? [
           `Detected Type: ${intel.project_type}`,
@@ -14369,26 +14655,48 @@ ${langInstruction}`;
           intel.entry_points.length > 0 ? `Entry points: ${intel.entry_points.join(", ")}` : "",
           intel.api_routes.length > 0 ? `API routes: ${intel.api_routes.slice(0, 12).map((r) => `${r.method} ${r.path}`).join(", ")}` : "",
           intel.env_vars.length > 0 ? `Env var names (no values): ${intel.env_vars.slice(0, 15).join(", ")}` : "",
+          archQuality
+            ? `Architecture Health: ${archQuality.architecture.healthScore}/100 (cycles: ${archQuality.architecture.circularDependencies.length}, violations: ${archQuality.architecture.layerViolations.length}, godFiles: ${archQuality.architecture.godFiles.length})`
+            : "",
+          archQuality ? `Quality: ${archQuality.quality.summary}` : "",
           intel.static_issues.length > 0 ? `Static hints: ${intel.static_issues.slice(0, 8).map((s) => `${s.file}:${s.line} ${s.code}`).join(", ")}` : "",
         ]
           .filter(Boolean)
           .join("\n")
       : "";
 
-    const fileBlocks: string[] = [];
-    for (const f of focusedFiles) {
-      const numbered = f.content
-        .split("\n")
-        .map((line, idx) => `${idx + 1}: ${line}`)
-        .join("\n");
-      const header = `\n=== FILE: ${f.path} (${f.language}) ===\n`;
-      if (header.length + numbered.length > contextBudget) {
-        fileBlocks.push(`${header}${numbered.slice(0, Math.max(0, contextBudget - header.length))}\n...[truncated]`);
-        break;
-      }
-      contextBudget -= header.length + numbered.length;
-      fileBlocks.push(`${header}${numbered}`);
-    }
+    const engineeredContext =
+      project && intel && semanticIndex && archQuality
+        ? buildEngineeredContext({
+            allFiles,
+            retrieved: semanticRetrieved.length > 0
+              ? semanticRetrieved
+              : focusedFiles.map((f, idx) => ({
+                  file: f,
+                  score: Math.max(1, 20 - idx),
+                  reasons: ["fallback_retrieval"],
+                  role: (idx < 3 ? "primary" : "context") as "primary" | "linked" | "context",
+                })),
+            index: semanticIndex,
+            intel,
+            architecture: archQuality.architecture,
+            quality: archQuality.quality,
+            reasoning: reasoningPlan,
+            debugDossier,
+            budgetChars: modeCfg.contextChars,
+          })
+        : null;
+
+    const modelRoute = selectOptimalModelRoute({
+      taskKind: reasoningPlan.taskKind,
+      mode: intelligenceMode,
+      requestedModel,
+      contextTokens: engineeredContext?.estimatedTokens || 0,
+    });
+
+    const contextBlockText = engineeredContext
+      ? engineeredContext.contextText
+      : "";
 
     const chatSchema = {
       type: "object",
@@ -14479,21 +14787,22 @@ ${langInstruction}`;
         (project?.stack === "web" ||
           project?.stack === "fullstack" ||
           allFiles.some((f) => /\.(html|css|tsx|jsx)$/i.test(f.path))) &&
-        /\b(photo|photos|image|images|img|gallery|hero|banner|picture|pictures|motion|animation|animate|effect|effects|redesign|upgrade|modern|luxury|swap|replace|dark\s*mode|tswira|tsawer|soura|صور|صورة)\b/i.test(
+        /\b(photo|photos|image|images|img|gallery|hero|banner|picture|pictures|motion|animation|animate|effect|effects|css|style|design|layout|section|card|cards|navbar|header|footer|color|theme|hover|scroll|redesign|upgrade|modern|luxury|swap|replace|dark\s*mode|tswira|tsawer|soura|9ad|rdo|zwin|wa3er|nadi|bdel|zid|صور|صورة|تصميم|حركة)\b/i.test(
           message
         );
       const singleShotMedia = singleShotNeedsMedia
         ? await gatherProjectMediaImages({
             prompt: `${project?.name || ""} ${project?.description || ""} ${message}`,
-            maxTotal: 5,
+            maxTotal: 6,
           }).catch(() => [])
         : [];
-      const singleShotBlueprint =
+      const isWebSingleShot =
         project?.stack === "web" ||
         project?.stack === "fullstack" ||
-        allFiles.some((f) => /\.(html|css|tsx|jsx)$/i.test(f.path))
-          ? buildDesignMotionBlueprint(requestedDesignOptions, singleShotMedia)
-          : "";
+        allFiles.some((f) => /\.(html|css|tsx|jsx)$/i.test(f.path));
+      const singleShotBlueprint = isWebSingleShot
+        ? buildDesignMotionBlueprint(requestedDesignOptions, singleShotMedia)
+        : "";
 
       const routed = await runOtexGeminiJsonWithRouting<{
         reply: string;
@@ -14521,7 +14830,10 @@ ${langInstruction}`;
         };
       }>({
         systemInstruction: [
-          "You are OTen Code — an autonomous senior software engineer, architect, creative motion designer, and defensive security engineer inside OTen.",
+          "You are OTen Code — an autonomous senior software engineer, art director, creative CSS/motion developer, and defensive security engineer inside OTen.",
+          buildCurrentDateContext(),
+          "All pro web design, CSS effects, fluid typography, motion choreography, responsive architecture, and bespoke SVG/visual craftsmanship are BUILT-IN to your core (NEVER wait for or depend on optional skills).",
+          isWebSingleShot ? OTEX_PRO_WEB_CRAFT_CORE : "",
           modeDirective,
           OTEX_DARIJA_GLOSSARY,
           "Respond clearly and professionally in the exact language the user writes in (Moroccan Darija, Arabic, English, French, Spanish, or Russian). Keep code, filenames, and identifiers standard.",
@@ -14530,11 +14842,11 @@ ${langInstruction}`;
           "Never claim a build, test, or EXE packaging succeeded unless verified. If something requires external tools not present, explain honestly and complete every feasible part.",
           "Choose action_type smartly:",
           "- 'create_project': When asked to build/create a brand-new app, website, API, game, tool, or template (especially when no project is selected). Populate new_project AND generate complete working files in updated_files (no TODO stubs, no line numbers).",
-          "- 'update_files': When a project is selected and changes/fixes/features are requested. Return FULL updated file contents in updated_files (never diffs or '// ...rest').",
+          "- 'update_files': When a project is selected and changes/fixes/features are requested. Return FULL updated file contents in updated_files (never diffs or '// ...rest'). You may also create bespoke `assets/*.svg` visual artwork files when adding/upgrading imagery.",
           "- 'audit': When asked for a security review/vulnerability scan. Ground findings strictly in real code.",
           "- 'chat': For explanations, architecture questions, or discussions (NEVER lie that you modified files when using 'chat').",
           "Security rules: never hardcode secrets (use env vars + .env.example), validate inputs, parameterize SQL, avoid eval/innerHTML/command injection/XSS/path traversal/SSRF.",
-        ].join(" "),
+        ].filter(Boolean).join(" "),
         userPrompt: [
           project ? `Active project: ${project.name} (stack: ${project.stack})\nDescription: ${project.description || "N/A"}` : "No project selected.",
           singleShotBlueprint,
@@ -14542,7 +14854,7 @@ ${langInstruction}`;
           skillSelection.contextText ? skillSelection.contextText : "",
           `Project file tree:\n${fileTree}`,
           historyText ? `Recent conversation:\n${historyText}` : "",
-          fileBlocks.length > 0 ? `Relevant file contents:\n${fileBlocks.join("\n")}` : "",
+          contextBlockText ? `Engineered Project Context (task: ${reasoningPlan.taskKind}, blast radius: ${reasoningPlan.blastRadius.riskLevel}):\n${contextBlockText}` : "",
           userLooksDarija
             ? "LANGUAGE REMINDER: The user wrote in Moroccan Darija. Write your `reply` in Moroccan Darija using ONLY Arabic script (بالحروف العربية), NOT Latin/Arabizi."
             : "",
@@ -14553,6 +14865,9 @@ ${langInstruction}`;
         schema: chatSchema,
         mode: intelligenceMode,
         requestedModel,
+        preferredModelOverride: modelRoute.preferredModel,
+        fallbackModelOverride: modelRoute.fallbackModel,
+        thinkingOverride: modelRoute.recommendedThinking,
         callerSignal: reqAbortController.signal,
       });
 
@@ -14684,9 +14999,10 @@ ${langInstruction}`;
         });
       }
 
-      // Static verification pass for HIGH / ULTRA modes
+      // Verification pass: balanced syntax, JSON validity, imports, deps, removed exports, security hints
       let verificationIssues: Array<{ severity: string; file: string; line: number; code: string; message: string }> = [];
-      if (modeCfg.verifyPass && safePatches.length > 0) {
+      let verificationResult: OtexVerificationResult | undefined;
+      if (safePatches.length > 0) {
         const synthetic = safePatches.map((f, idx) => ({
           id: -idx - 1,
           project_id: projectId || 0,
@@ -14696,13 +15012,43 @@ ${langInstruction}`;
           size_bytes: Buffer.byteLength(f.content, "utf-8"),
           updated_at: utcNow(),
         }));
-        const checkIntel = analyzeOtexProject(synthetic);
-        verificationIssues = checkIntel.static_issues;
+        const mergedForVerify = [
+          ...allFiles.filter((f) => !safePatches.some((p) => p.path === f.path)),
+          ...synthetic,
+        ];
+        const nextIndex = buildSemanticProjectIndex(mergedForVerify);
+        verificationResult = verifyOtexChanges({
+          allFiles,
+          patches: safePatches.map((f) => ({
+            path: f.path,
+            content: f.content,
+            previous_content: f.previous_content,
+          })),
+          index: nextIndex,
+          previousIndex: semanticIndex || undefined,
+        });
+        const staticHints = modeCfg.verifyPass ? analyzeOtexProject(synthetic).static_issues : [];
+        verificationIssues = [
+          ...verificationResult.issues.map((vi) => ({
+            severity: vi.severity,
+            file: vi.file,
+            line: vi.line ?? 0,
+            code: vi.code,
+            message: vi.message,
+          })),
+          ...staticHints,
+        ].slice(0, 40);
         agentSteps.push({
           phase: "checking",
-          label: verificationIssues.length === 0 ? "Static security & hygiene check passed" : `Static check flagged ${verificationIssues.length} hint(s)`,
-          detail: verificationIssues.length === 0 ? "No obvious hardcoded secrets, eval(), or shell=true found in generated files." : verificationIssues.slice(0, 3).map((s) => `${s.file}:${s.line} ${s.code}`).join("; "),
-          status: verificationIssues.length === 0 ? "done" : "warning",
+          label:
+            verificationIssues.length === 0
+              ? `Verification passed (score ${verificationResult.score}/100)`
+              : `Verification flagged ${verificationIssues.length} issue(s) (score ${verificationResult.score}/100)`,
+          detail:
+            verificationIssues.length === 0
+              ? verificationResult.summary
+              : verificationIssues.slice(0, 3).map((s) => `${s.file}:${s.line} ${s.code}`).join("; "),
+          status: verificationResult.passed && verificationIssues.length === 0 ? "done" : "warning",
         });
       }
 
@@ -14771,6 +15117,29 @@ ${langInstruction}`;
         analyzed_files: focusedFiles.map((f) => f.path),
         ...(proposedCommands.length > 0 ? { proposed_commands: proposedCommands } : {}),
         ...(verificationIssues.length > 0 ? { verification_issues: verificationIssues } : {}),
+        ...(verificationResult ? { verification_result: verificationResult } : {}),
+        reasoning_profile: {
+          task_kind: reasoningPlan.taskKind,
+          complexity: reasoningPlan.complexity,
+          blast_radius_risk: reasoningPlan.blastRadius.riskLevel,
+          affected_files_count:
+            reasoningPlan.blastRadius.directDependents.length +
+            reasoningPlan.blastRadius.transitiveDependents.length,
+          has_debug_trace: debugDossier.hasDebugArtifact,
+        },
+        ...(engineeredContext
+          ? {
+              context_stats: {
+                estimated_tokens: engineeredContext.estimatedTokens,
+                raw_tokens: engineeredContext.rawTokensWithoutCompression,
+                saved_tokens: engineeredContext.savedTokensByCompression,
+                included_full_files: engineeredContext.includedFullFiles.length,
+                included_outline_files: engineeredContext.includedOutlineFiles.length,
+              },
+            }
+          : {}),
+        model_route: modelRoute,
+        ...(routed.tokenUsage ? { token_usage: routed.tokenUsage } : {}),
         ...(createdProject ? { created_project: createdProject } : {}),
         ...(safePatches.length > 0 ? { updated_files: safePatches } : {}),
         ...(auditReport ? { audit: auditReport } : {}),
@@ -15715,7 +16084,89 @@ ${langInstruction}`;
     }
     const files = listOtexProjectFiles(projectId, user.id);
     const intelligence = analyzeOtexProject(files);
-    res.json({ intelligence });
+    const semIndex = buildSemanticProjectIndex(files);
+    const { architecture, quality } = analyzeArchitectureAndQuality(files, intelligence, semIndex);
+    const totalSymbols = Array.from(semIndex.symbolsByName.values()).reduce((sum, list) => sum + list.length, 0);
+    res.json({
+      intelligence,
+      semantic_stats: {
+        symbols_count: totalSymbols,
+        references_count: semIndex.references.length,
+        cache_hits: semIndex.cacheHits,
+        indexed_files: semIndex.files.size,
+      },
+      architecture_report: architecture,
+      quality_report: quality,
+      model_capabilities: GEMINI_MODEL_CAPABILITIES,
+    });
+  });
+
+  // ---- OTEX Semantic Symbol Search & Cross-File References ----
+  app.get("/api/otex/projects/:id/symbols", (req, res) => {
+    const user = requireOtexAccess(req, res);
+    if (!user) return;
+    const projectId = Number(req.params.id);
+    if (!Number.isInteger(projectId) || projectId <= 0) {
+      res.status(400).json({ error: "Invalid project ID." });
+      return;
+    }
+    const owned = sqlite.prepare("SELECT id FROM otex_projects WHERE id = ? AND user_id = ?").get(projectId, user.id);
+    if (!owned) {
+      res.status(404).json({ error: "Project not found." });
+      return;
+    }
+    const q = String(req.query?.q || "").trim();
+    const limit = Math.max(1, Math.min(200, Number(req.query?.limit) || 40));
+    const files = listOtexProjectFiles(projectId, user.id);
+    const semIndex = buildSemanticProjectIndex(files);
+    const allSymbols = Array.from(semIndex.symbolsByName.values()).flat();
+    const symbols = q
+      ? searchProjectSymbols(semIndex, q, limit)
+      : allSymbols.slice(0, limit);
+    const symNames = new Set(symbols.map((s) => s.name));
+    const references = semIndex.references
+      .filter((r) => symNames.has(r.symbol))
+      .slice(0, 200);
+    res.json({
+      query: q,
+      total_symbols: allSymbols.length,
+      cache_hits: semIndex.cacheHits,
+      symbols,
+      references,
+    });
+  });
+
+  // ---- OTEX On-Demand Verification, Quality & Stack-Trace Analysis ----
+  app.post("/api/otex/projects/:id/verify", (req, res) => {
+    const user = requireOtexAccess(req, res);
+    if (!user) return;
+    const projectId = Number(req.params.id);
+    if (!Number.isInteger(projectId) || projectId <= 0) {
+      res.status(400).json({ error: "Invalid project ID." });
+      return;
+    }
+    const owned = sqlite.prepare("SELECT id FROM otex_projects WHERE id = ? AND user_id = ?").get(projectId, user.id);
+    if (!owned) {
+      res.status(404).json({ error: "Project not found." });
+      return;
+    }
+    const files = listOtexProjectFiles(projectId, user.id);
+    const intel = analyzeOtexProject(files);
+    const semIndex = buildSemanticProjectIndex(files);
+    const { architecture, quality } = analyzeArchitectureAndQuality(files, intel, semIndex);
+    const verification = verifyOtexChanges({
+      allFiles: files,
+      patches: files.map((f) => ({ path: f.path, content: f.content })),
+      index: semIndex,
+    });
+    const errorTrace = typeof req.body?.error_trace === "string" ? req.body.error_trace.slice(0, 12000) : "";
+    const debugDossier = errorTrace ? analyzeDebugArtifacts(errorTrace, files, semIndex) : null;
+    res.json({
+      verification,
+      architecture_report: architecture,
+      quality_report: quality,
+      ...(debugDossier ? { debug_dossier: debugDossier } : {}),
+    });
   });
 
   // ---- OTEX File Rename / Move + Restore Snapshots ----

@@ -112,7 +112,7 @@ export function TerminalPane({
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-[var(--j-bg)] text-[var(--j-text)]">
       {/* Header / Detected Tools */}
-      <div className="shrink-0 px-3 py-1.5 border-b border-[var(--j-border)] bg-[var(--j-bg-sub)] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+      <div className="shrink-0 px-3.5 py-2 border-b border-[var(--j-border)] bg-[var(--j-bg-sub)] backdrop-blur-xl flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <div className="flex items-center gap-2 text-[var(--j-text-dim)]">
           <TerminalSquare className="w-3.5 h-3.5 text-[var(--j-text)]" />
           <span className="font-semibold text-[var(--j-text)]">Workspace Terminal</span>
@@ -163,8 +163,8 @@ export function TerminalPane({
       )}
 
       {/* Command input + presets */}
-      <form onSubmit={handleSubmit} className="shrink-0 px-3 py-2 border-b border-[var(--j-border)] flex flex-wrap items-center gap-2">
-        <div className="flex-1 min-w-[200px] flex items-center gap-2 rounded-md border border-[var(--j-border)] bg-[var(--j-surface)] px-2.5 h-8">
+      <form onSubmit={handleSubmit} className="shrink-0 px-3 py-2 border-b border-[var(--j-border)] bg-[var(--j-bg-sub)]/40 flex flex-wrap items-center gap-2">
+        <div className="flex-1 min-w-[200px] flex items-center gap-2 rounded-lg border border-[var(--j-border)] bg-[var(--j-bg)]/80 px-2.5 h-8 focus-within:border-[var(--j-border-strong)] transition-colors">
           <span className="font-mono text-xs text-[var(--j-text-faint)]">$</span>
           <input
             type="text"

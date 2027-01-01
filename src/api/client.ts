@@ -1155,13 +1155,16 @@ export const api = {
         body: JSON.stringify(payload),
       }),
     deleteConversation: (id: number) =>
-      requestJson<{ deleted: boolean; deleted_id: number }>(`/api/otex/conversations/${id}`, {
+      requestJson<{ deleted: boolean; deleted_id: number; deleted_project_ids?: number[] }>(`/api/otex/conversations/${id}`, {
         method: "DELETE",
       }),
     clearAllConversations: () =>
-      requestJson<{ ok: boolean; cleared: boolean; deleted_conversations: number }>("/api/otex/conversations", {
-        method: "DELETE",
-      }),
+      requestJson<{ ok: boolean; cleared: boolean; deleted_conversations: number; deleted_project_ids?: number[] }>(
+        "/api/otex/conversations",
+        {
+          method: "DELETE",
+        }
+      ),
     listConversationMessages: (conversationId: number) =>
       requestJson<{ messages: OtexChatMessage[] }>(`/api/otex/conversations/${conversationId}/messages`),
     clearConversationMessages: (conversationId: number) =>

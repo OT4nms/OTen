@@ -16,10 +16,8 @@ import {
   LogOut,
   Mail,
   Menu,
-  Moon,
   ShieldCheck,
   Snowflake,
-  Sun,
   Terminal,
   User,
   X,
@@ -29,6 +27,7 @@ import { auth } from "../firebase";
 import type { PricingConfig, PricingCurrency, UserPlan } from "../types";
 import { LEGAL_PAGES, LegalModal, SUPPORT_EMAIL, type LegalPageId } from "./LegalModal";
 import { SessionsHeatmap } from "./SessionsHeatmap";
+import liquidSilverHeroImg from "../assets/images/liquid_silver_obsidian_hero_1798807939057.jpg";
 
 interface PublicWebsiteProps {
   aiOnline: boolean;
@@ -36,9 +35,8 @@ interface PublicWebsiteProps {
   userName?: string;
   userEmail?: string;
   userPlan?: UserPlan;
-  theme: "charcoal" | "light";
+  theme?: "charcoal" | "light";
   snowEnabled: boolean;
-  onToggleTheme: () => void;
   onToggleSnow: () => void;
   onOpenAuth: (mode: "login" | "register") => void;
   onOpenWorkspace?: () => void;
@@ -244,7 +242,7 @@ const COPY: Record<SiteLang, SiteCopy> = {
           detail: "Conversations, uploaded files, and OTEX Code projects are strictly scoped to your authenticated user profile.",
         },
         {
-          title: "Consistent Light & Noir themes",
+          title: "Consistent Grey (#848884) & Light themes",
           detail: "Your preferred appearance and language are saved automatically and applied whenever you return.",
         },
         {
@@ -294,7 +292,7 @@ const COPY: Record<SiteLang, SiteCopy> = {
         "PDF, code, and document uploads",
         "Mermaid diagrams & Markdown export",
         "Personal Sessions activity tracking",
-        "Light & Noir themes saved to your browser",
+        "Grey (#848884) & Light themes saved to your browser",
       ],
       proTitle: "OTen Pro + OTEX Code",
       proDesc: "Full Deep OSINT, OTEX Code workspace, security audits, and long-term memory — free for all users.",
@@ -333,7 +331,7 @@ const COPY: Record<SiteLang, SiteCopy> = {
         a: "Every user account is isolated. Conversations, files, and activity metrics are scoped exclusively to your account, with instant deletion controls inside Settings.",
       },
       {
-        q: "Can I switch between Light and Noir themes?",
+        q: "Can I switch between Grey (#848884) and Light themes?",
         a: "Yes. Use the theme switcher in the navigation bar or inside Account Settings. Your preference is saved automatically.",
       },
     ],
@@ -364,7 +362,7 @@ const COPY: Record<SiteLang, SiteCopy> = {
     },
     finalCta: {
       title: "Ready to open your workspace?",
-      subtitle: "Create a free account in seconds and start working in Light or Noir mode.",
+      subtitle: "Create a free account in seconds and start working in Grey (#848884) or Light mode.",
       button: "Create free account",
     },
   },
@@ -431,7 +429,7 @@ const COPY: Record<SiteLang, SiteCopy> = {
           detail: "المحادثات والملفات ومشاريع OTEX Code منفصلة تماماً لكل مستخدم.",
         },
         {
-          title: "وضع Light و Noir محفوظ تلقائياً",
+          title: "وضع Grey (#848884) و Light محفوظ تلقائياً",
           detail: "يتم حفظ المظهر واللغة المفضلين لديك وتطبيقهما فور عودتك.",
         },
         {
@@ -481,7 +479,7 @@ const COPY: Record<SiteLang, SiteCopy> = {
         "رفع ملفات PDF والأكواد والمستندات",
         "مخططات Mermaid وتصدير Markdown",
         "تتبع نشاط Sessions الشخصي",
-        "وضع Light و Noir محفوظ تلقائياً",
+        "وضع Grey (#848884) و Light محفوظ تلقائياً",
       ],
       proTitle: "OTen Pro + OTEX Code",
       proDesc: "بيئة OTEX Code الكاملة مع البحث المتقدم OSINT وفحص الثغرات والذاكرة مجاناً للجميع.",
@@ -520,7 +518,7 @@ const COPY: Record<SiteLang, SiteCopy> = {
         a: "كل حساب معزول تماماً. المحادثات والملفات وسجل النشاط خاصة بك مع إمكانية الحذف الفوري.",
       },
       {
-        q: "هل يمكن التبديل بين Light و Noir؟",
+        q: "هل يمكن التبديل بين وضع Grey (#848884) و Light؟",
         a: "نعم، من الشريط العلوي أو من إعدادات الحساب، ويُحفظ اختيارك تلقائياً.",
       },
     ],
@@ -551,7 +549,7 @@ const COPY: Record<SiteLang, SiteCopy> = {
     },
     finalCta: {
       title: "جاهز لفتح مساحة عملك؟",
-      subtitle: "أنشئ حساباً مجانياً خلال ثوانٍ وابدأ العمل بوضع Light أو Noir.",
+      subtitle: "أنشئ حساباً مجانياً خلال ثوانٍ وابدأ العمل بوضع Grey (#848884) أو Light.",
       button: "أنشئ حساباً مجانياً",
     },
   },
@@ -618,7 +616,7 @@ const COPY: Record<SiteLang, SiteCopy> = {
           detail: "Vos discussions, fichiers et projets OTEX Code sont strictement privés.",
         },
         {
-          title: "Thèmes Light & Noir mémorisés",
+          title: "Thèmes Grey (#848884) & Light mémorisés",
           detail: "Votre thème et votre langue sont enregistrés automatiquement à chaque visite.",
         },
         {
@@ -668,7 +666,7 @@ const COPY: Record<SiteLang, SiteCopy> = {
         "Import PDF, code et documents",
         "Diagrammes Mermaid & export Markdown",
         "Suivi personnel Sessions",
-        "Thèmes Light & Noir mémorisés",
+        "Thèmes Grey (#848884) & Light mémorisés",
       ],
       proTitle: "OTen Pro + OTEX Code",
       proDesc: "Suite complète OTEX Code, OSINT approfondi, audits de sécurité et mémoire à long terme gratuits.",
@@ -707,7 +705,7 @@ const COPY: Record<SiteLang, SiteCopy> = {
         a: "Oui, chaque compte est strictement isolé avec options de suppression immédiate.",
       },
       {
-        q: "Puis-je passer du mode Light au mode Noir ?",
+        q: "Puis-je passer du mode Grey (#848884) au mode Light ?",
         a: "Oui, depuis la barre supérieure ou les réglages de votre compte. Votre choix est sauvegardé.",
       },
     ],
@@ -738,7 +736,7 @@ const COPY: Record<SiteLang, SiteCopy> = {
     },
     finalCta: {
       title: "Prêt à ouvrir votre espace ?",
-      subtitle: "Créez un compte gratuit en quelques secondes en mode Light ou Noir.",
+      subtitle: "Créez un compte gratuit en quelques secondes en mode Grey (#848884) ou Light.",
       button: "Créer un compte gratuit",
     },
   },
@@ -749,9 +747,7 @@ export function PublicWebsite({
   userName,
   userEmail,
   userPlan = "free",
-  theme,
   snowEnabled,
-  onToggleTheme,
   onToggleSnow,
   onOpenAuth,
   onOpenWorkspace,
@@ -784,23 +780,23 @@ export function PublicWebsite({
   };
 
   const copy = COPY[siteLang];
-  const isDark = theme !== "light";
+  const isDark = true;
 
-  // Classic monochrome Light & Noir palette
-  const pageBg = isDark ? "bg-[#0a0a0a] text-[#fafafa]" : "bg-[#fafafa] text-[#111111]";
-  const headerBg = isDark ? "bg-[#0a0a0a]/90" : "bg-[#fafafa]/90";
-  const surfaceBg = isDark ? "bg-[#111111]" : "bg-[#ffffff]";
-  const mutedBg = isDark ? "bg-[#161618]" : "bg-[#f3f3f4]";
-  const borderCol = isDark ? "border-white/10" : "border-black/10";
-  const dividerCol = isDark ? "divide-white/10" : "divide-black/10";
-  const textMain = isDark ? "text-[#fafafa]" : "text-[#111111]";
-  const textDim = isDark ? "text-[#a1a1aa]" : "text-[#52525b]";
-  const textFaint = isDark ? "text-[#71717a]" : "text-[#71717a]";
+  // Titanium Grey (#848884) & Light palette
+  const pageBg = isDark ? "bg-[#585c58] text-[#f7f8f7]" : "bg-[#fafafa] text-[#111111]";
+  const headerBg = isDark ? "bg-[#585c58]/90" : "bg-[#fafafa]/90";
+  const surfaceBg = isDark ? "bg-[#4c504c]" : "bg-[#ffffff]";
+  const mutedBg = isDark ? "bg-[#686c68]" : "bg-[#f3f3f4]";
+  const borderCol = isDark ? "border-[#e6eae6]/20" : "border-black/10";
+  const dividerCol = isDark ? "divide-[#e6eae6]/20" : "divide-black/10";
+  const textMain = isDark ? "text-[#f7f8f7]" : "text-[#111111]";
+  const textDim = isDark ? "text-[#e3e6e3]" : "text-[#52525b]";
+  const textFaint = isDark ? "text-[#c7cbc7]" : "text-[#71717a]";
   const primaryBtn = isDark
-    ? "bg-[#fafafa] text-[#0a0a0a] hover:bg-[#e4e4e7]"
+    ? "bg-[#f7f8f7] text-[#1d1f1d] hover:bg-[#e7eae7]"
     : "bg-[#111111] text-[#ffffff] hover:bg-[#27272a]";
   const secondaryBtn = isDark
-    ? "bg-[#161618] text-[#fafafa] border border-white/12 hover:bg-[#202024]"
+    ? "bg-[#4c504c] text-[#f7f8f7] border border-[#e6eae6]/25 hover:bg-[#666a66]"
     : "bg-[#ffffff] text-[#111111] border border-black/12 hover:bg-[#f4f4f5]";
 
   useEffect(() => {
@@ -893,12 +889,12 @@ export function PublicWebsite({
             className="flex items-center gap-2.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <img
-              src="/assets/oten-logo-transparent.png"
+              src="/assets/oten-logo.png"
               alt="OTen AI"
               referrerPolicy="no-referrer"
-              className={`w-6 h-6 object-contain ${isDark ? "" : "brightness-0"}`}
+              className={`w-6.5 h-6.5 object-contain ${isDark ? "drop-shadow-[0_0_10px_rgba(226,232,240,0.3)]" : "brightness-0"}`}
             />
-            <span className={`font-display text-base font-bold tracking-tight ${textMain}`}>OTen AI</span>
+            <span className={`font-display text-base font-semibold tracking-tight ${textMain}`}>OTen</span>
           </button>
 
           {/* Primary Nav Links */}
@@ -922,16 +918,8 @@ export function PublicWebsite({
             })}
           </nav>
 
-          {/* Theme + Auth Actions */}
+          {/* Auth Actions */}
           <div className="hidden md:flex items-center gap-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={onToggleTheme}
-              aria-label={isDark ? "Switch to Light mode" : "Switch to Noir mode"}
-              className={`w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer transition-colors ${secondaryBtn}`}
-            >
-              {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
             <div className={`inline-flex items-center h-9 px-1 rounded-lg border ${borderCol} ${mutedBg}`}>
               {(["en", "ar", "fr"] as const).map((code) => (
                 <button
@@ -977,14 +965,6 @@ export function PublicWebsite({
 
           {/* Mobile Controls */}
           <div className="flex md:hidden items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={onToggleTheme}
-              aria-label="Toggle theme"
-              className={`w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer ${secondaryBtn}`}
-            >
-              {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
             <button
               type="button"
               onClick={() => setMobileNavOpen((v) => !v)}
@@ -1061,13 +1041,29 @@ export function PublicWebsite({
       <main className="flex-1">
         {page === "home" && (
           <>
-            {/* Editorial Hero Section */}
-            <section className="max-w-6xl mx-auto px-5 sm:px-8 pt-16 sm:pt-24 pb-16 sm:pb-20">
+            {/* Cinematic Dark Liquid Glass Hero Section */}
+            <section className="relative overflow-hidden border-b border-[var(--j-border)]">
+              {isDark && (
+                <>
+                  <img
+                    src={liquidSilverHeroImg}
+                    alt=""
+                    aria-hidden="true"
+                    referrerPolicy="no-referrer"
+                    className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover opacity-38 oten-ambient-drift"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#848884]/75 via-[#585c58]/60 to-[#585c58]"
+                  />
+                </>
+              )}
+              <div className="relative z-10 max-w-6xl mx-auto px-5 sm:px-8 pt-18 sm:pt-26 pb-18 sm:pb-24">
               <div className="grid lg:grid-cols-12 gap-10 lg:gap-12 items-center">
-                <div className="lg:col-span-7 space-y-6">
+                <div className="lg:col-span-7 space-y-6 oten-slow-rise">
                   <h1
-                    className={`font-display font-bold tracking-tight leading-[1.08] max-w-2xl ${textMain}`}
-                    style={{ fontSize: "clamp(2.25rem, 4.4vw, 3.65rem)", textWrap: "balance" }}
+                    className={`font-display font-semibold tracking-tight leading-[1.06] max-w-2xl ${isDark ? "oten-silver-text" : textMain}`}
+                    style={{ fontSize: "clamp(2.35rem, 4.6vw, 3.85rem)", textWrap: "balance" }}
                   >
                     {copy.hero.title}
                   </h1>
@@ -1076,7 +1072,7 @@ export function PublicWebsite({
                     <button
                       type="button"
                       onClick={openWorkspace}
-                      className={`h-11 px-6 rounded-lg text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer transition-colors ${primaryBtn}`}
+                      className={`j-cta h-11 px-6 rounded-xl text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer ${primaryBtn}`}
                     >
                       <span>{isAuthenticated ? copy.nav.openWorkspace : copy.hero.primaryCta}</span>
                       <ArrowRight className="w-4 h-4" />
@@ -1091,13 +1087,13 @@ export function PublicWebsite({
                   </div>
                 </div>
 
-                {/* Classic Interactive Workspace Prompt Frame */}
-                <div className="lg:col-span-5">
-                  <div className={`rounded-xl border p-5 sm:p-6 space-y-4 ${borderCol} ${surfaceBg}`}>
+                {/* Frosted Liquid Glass Workspace Prompt Frame */}
+                <div className="lg:col-span-5 oten-slow-rise" style={{ animationDelay: "140ms" }}>
+                  <div className="rounded-2xl oten-glass-elevated p-5 sm:p-6 space-y-4">
                     <div className={`flex items-center justify-between text-xs pb-3 border-b ${borderCol}`}>
                       <span className={`font-display font-semibold ${textMain}`}>OTen Workspace</span>
-                      <span className={`font-mono ${textFaint}`}>
-                        {isAuthenticated ? userEmail || "Signed in" : "Light · Noir"}
+                      <span className={`text-[11px] ${textFaint}`}>
+                        {isAuthenticated ? userEmail || "Signed in" : "Grey (#848884)"}
                       </span>
                     </div>
 
@@ -1112,7 +1108,7 @@ export function PublicWebsite({
                         }
                       }}
                       placeholder={copy.hero.composerPlaceholder}
-                      className={`oten-composer-input w-full resize-none bg-transparent text-sm leading-relaxed outline-none placeholder:text-[#71717a] ${textMain}`}
+                      className={`oten-composer-input w-full resize-none bg-transparent text-sm leading-relaxed outline-none placeholder:text-[#767d8a] ${textMain}`}
                     />
 
                     <div className={`pt-3 border-t flex items-center justify-between gap-3 ${borderCol}`}>
@@ -1121,13 +1117,14 @@ export function PublicWebsite({
                         type="button"
                         onClick={handleHeroSubmit}
                         aria-label="Open in workspace"
-                        className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 cursor-pointer transition-colors ${primaryBtn}`}
+                        className={`j-cta w-8 h-8 rounded-lg flex items-center justify-center shrink-0 cursor-pointer ${primaryBtn}`}
                       >
                         <ArrowUp className="w-4 h-4" />
                       </button>
                     </div>
                   </div>
                 </div>
+              </div>
               </div>
             </section>
 
@@ -1846,18 +1843,6 @@ export function PublicWebsite({
               </div>
 
               <div className="px-6 py-4 flex items-center justify-between gap-4">
-                <span className={`text-sm ${textMain}`}>{copy.dashboard.themeLabel}</span>
-                <button
-                  type="button"
-                  onClick={onToggleTheme}
-                  className={`h-8 px-3.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${secondaryBtn}`}
-                >
-                  {isDark ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
-                  <span>{isDark ? "Noir" : "Light"}</span>
-                </button>
-              </div>
-
-              <div className="px-6 py-4 flex items-center justify-between gap-4">
                 <span className={`text-sm ${textMain}`}>{copy.dashboard.snowLabel}</span>
                 <button
                   type="button"
@@ -1906,7 +1891,7 @@ export function PublicWebsite({
           <div className="space-y-3">
             <div className="flex items-center gap-2">
               <img
-                src="/assets/oten-logo-transparent.png"
+                src="/assets/oten-logo.png"
                 alt="OTen AI"
                 referrerPolicy="no-referrer"
                 className={`w-5 h-5 object-contain ${isDark ? "" : "brightness-0"}`}

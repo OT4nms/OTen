@@ -1,4 +1,10 @@
-export type NavTab = "chat" | "otex" | "plans" | "plugins" | "profile" | "settings";
+export type NavTab =
+  | "home"
+  | "chat"
+  | "otex"
+  | "projects"
+  | "history"
+  | "settings";
 
 export type LanguageMode = "auto" | "arabic" | "english" | "spanish" | "russian";
 

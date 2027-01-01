@@ -1,3 +1,5 @@
+import { OTEX_PRO_WEB_CRAFT_CORE } from "./otexWebCraftCore.ts";
+
 export interface OtexMediaImage {
   id: string;
   url: string;
@@ -82,13 +84,13 @@ const VALID_FONTS = new Set<OtexFontPreset>([
 export function normalizeOtexDesignOptions(raw: unknown): Required<OtexDesignOptions> {
   const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const style = String(obj.style || "auto").toLowerCase() as OtexVisualStyle;
-  const motion = String(obj.motion || "kinetic").toLowerCase() as OtexMotionLevel;
+  const motion = String(obj.motion || "cinematic").toLowerCase() as OtexMotionLevel;
   const accent = String(obj.accent || "auto").toLowerCase() as OtexAccentPreset;
   const fonts = String(obj.fonts || "auto").toLowerCase() as OtexFontPreset;
 
   return {
     style: VALID_STYLES.has(style) ? style : "auto",
-    motion: VALID_MOTIONS.has(motion) ? motion : "kinetic",
+    motion: VALID_MOTIONS.has(motion) ? motion : "cinematic",
     accent: VALID_ACCENTS.has(accent) ? accent : "auto",
     fonts: VALID_FONTS.has(fonts) ? fonts : "auto",
     include_images: obj.include_images !== false,
@@ -173,6 +175,54 @@ const DOMAIN_QUERY_MAP: Array<{ pattern: RegExp; queries: string[] }> = [
       "sports car studio lighting",
       "modern luxury car dashboard",
       "electric vehicle minimalist road",
+    ],
+  },
+  {
+    pattern: /\b(game|gaming|esports|arcade|streamer|twitch|console|vr|3d)\b|(?:العاب|ألعاب|جيمنج)/i,
+    queries: [
+      "gaming setup neon dark desk",
+      "esports arena dramatic lighting",
+      "modern pc gaming monitor studio",
+    ],
+  },
+  {
+    pattern: /\b(ai|cyber|security|hacker|network|cloud|data|analytics|fintech|crypto|bank|finance|investing|trading)\b|(?:أمن|ذكاء|بنك|تمويل|استثمار)/i,
+    queries: [
+      "modern dark server room lighting",
+      "minimalist fintech laptop workspace",
+      "abstract glass architecture blue light",
+    ],
+  },
+  {
+    pattern: /\b(music|dj|podcast|studio|audio|video|film|cinema|photo|photography|camera)\b|(?:موسيقى|تصوير|فيديو|كاميرا|بودكاست)/i,
+    queries: [
+      "recording studio microphone moody lighting",
+      "cinema camera lens dark studio",
+      "creative photographer workspace",
+    ],
+  },
+  {
+    pattern: /\b(law|lawyer|legal|avocat|cabinet|consulting|accountant|audit|corporate)\b|(?:محامي|محاماة|استشارة|قانون)/i,
+    queries: [
+      "modern law office architecture interior",
+      "minimalist executive boardroom daylight",
+      "luxury corporate glass building",
+    ],
+  },
+  {
+    pattern: /\b(event|wedding|festival|party|concert|dj|catering)\b|(?:حفل|زفاف|مناسبات)/i,
+    queries: [
+      "luxury evening event lighting interior",
+      "editorial wedding table decor aesthetic",
+      "concert stage moody lighting",
+    ],
+  },
+  {
+    pattern: /\b(construction|engineering|industrial|logistics|shipping|delivery|solar|energy)\b|(?:بناء|هندسة|توصيل|شحن|طاقة)/i,
+    queries: [
+      "modern architectural concrete building",
+      "minimalist engineering blueprint desk",
+      "modern solar panels aerial view",
     ],
   },
   {
@@ -411,9 +461,9 @@ export async function searchOtexStockImages(
         ? ""
         : "&aspect_ratio=wide";
 
-  const tryOpenverse = async (extraParams: string): Promise<OtexMediaImage[]> => {
+  const tryOpenverse = async (q: string, extraParams: string): Promise<OtexMediaImage[]> => {
     const url =
-      `https://api.openverse.org/v1/images/?q=${encodeURIComponent(cleanQuery)}` +
+      `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}` +
       `&page_size=${Math.min(20, limit * 3)}&extension=jpg&size=large&mature=false&filter_dead=true${aspectParam}${extraParams}`;
     const resp = await fetchWithTimeout(
       url,
@@ -422,15 +472,15 @@ export async function searchOtexStockImages(
     );
     if (!resp.ok) return [];
     const data = (await resp.json()) as { results?: OpenverseRawResult[] };
-    return filterAndNormalizeOpenverseResults(data.results || [], cleanQuery, limit);
+    return filterAndNormalizeOpenverseResults(data.results || [], q, limit);
   };
 
   try {
-    const stockSnapFirst = await tryOpenverse("&source=stocksnap,rawpixel");
+    const stockSnapFirst = await tryOpenverse(cleanQuery, "&source=stocksnap,rawpixel");
     if (stockSnapFirst.length >= Math.min(2, limit)) {
       return stockSnapFirst.slice(0, limit);
     }
-    const broader = await tryOpenverse("");
+    const broader = await tryOpenverse(cleanQuery, "");
     const merged: OtexMediaImage[] = [];
     const seen = new Set<string>();
     for (const img of [...stockSnapFirst, ...broader]) {
@@ -439,7 +489,15 @@ export async function searchOtexStockImages(
       merged.push(img);
       if (merged.length >= limit) break;
     }
-    return merged;
+    if (merged.length > 0) return merged;
+
+    // Secondary fallback: broaden 3+ word queries to first 2 keywords so niche prompts still get crisp photos
+    const tokens = cleanQuery.split(/\s+/).filter((t) => t.length >= 3);
+    if (tokens.length >= 3) {
+      const shortQuery = tokens.slice(0, 2).join(" ");
+      return await tryOpenverse(shortQuery, "");
+    }
+    return [];
   } catch {
     return [];
   }
@@ -547,7 +605,9 @@ export function buildDesignMotionBlueprint(
   }
 
   const lines: string[] = [
-    "=== OTEN PRO STUDIO DESIGN & MOTION BLUEPRINT ===",
+    OTEX_PRO_WEB_CRAFT_CORE,
+    "",
+    "=== ACTIVE DESIGN & MOTION CONFIGURATION ===",
     STYLE_DIRECTIVES[options.style],
     MOTION_DIRECTIVES[options.motion],
     ACCENT_DIRECTIVES[options.accent],
@@ -555,7 +615,7 @@ export function buildDesignMotionBlueprint(
     "Layout & Craft Standards:",
     "- Clean 3-zone top navbar (1-line brand wordmark · 4-5 single-line nav links · 1 primary CTA) with working responsive mobile menu drawer.",
     "- Zero-pill clutter: render static metadata (dates, tags, read times) as quiet unboxed text with `·` separators.",
-    "- Rich, complete sections (Hero with focal visual, Key metrics/trust strip, Interactive Services/Showcase, Process/About split, Testimonials with real-sounding names/roles, FAQ accordion, Strong CTA, Clean Footer).",
+    "- Rich, complete sections (Hero with focal visual, Key metrics/trust strip, Interactive Services/Showcase Bento grid, Process/About editorial split, Testimonials with realistic names/roles, FAQ accordion, Strong CTA, Clean Footer).",
     "- Zero dead buttons: every button, link, modal trigger, carousel/tab, accordion, and form must actually work in JS.",
     "- Ensure `text-wrap: balance` on display headings, `tabular-nums` on numbers, WCAG AA contrast, visible focus rings, and zero horizontal overflow on mobile (390px) & desktop (1440px).",
     "- Include a clean CSS scroll-reveal safety fallback so even if JS is slow, content becomes visible cleanly.",
@@ -574,11 +634,11 @@ export function buildDesignMotionBlueprint(
       );
     });
     lines.push(
-      "Image Rules: Always set `referrerpolicy=\"no-referrer\"`, `alt`, `object-fit: cover`, and an `onerror` graceful CSS gradient fallback so zero broken image frames can ever appear. Apply a contrast gradient scrim whenever placing text over a photo."
+      "Image Rules: Always set `referrerpolicy=\"no-referrer\"`, `alt`, `object-fit: cover`, and an `onerror` graceful CSS gradient fallback so zero broken image frames can ever appear. Apply a contrast gradient scrim whenever placing text over a photo. Combine these real photos with bespoke multi-layer `assets/*.svg` art visuals (hero mockups, editorial overlays, architectural accents) for a genuinely high-craft look."
     );
   } else if (options.include_images) {
     lines.push(
-      "Image Rules: No external stock URLs were retrieved for this prompt. Do NOT invent broken `unsplash.com` / `picsum.photos` / `placeholder.com` URLs; craft rich custom inline SVG illustrations, mesh lighting gradients, and editorial photography-style visual frames instead."
+      "Image Rules: No external stock URLs were retrieved for this prompt. Do NOT invent broken `unsplash.com` / `picsum.photos` / `placeholder.com` URLs. Instead, generate rich, multi-layered bespoke `assets/*.svg` artworks (with atmospheric gradients, blurred lighting orbs, glass UI cards, crisp geometric architecture, and fine dot/grid textures) and mount them via `<img src=\"assets/...\" alt=\"...\" />` or inline crisp vectors plus animated mesh lighting backdrops."
     );
   }
 

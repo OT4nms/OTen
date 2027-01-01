@@ -32,6 +32,8 @@ export const OTEX_IGNORED_DIRS = new Set([
 const BINARY_EXT_RE =
   /\.(png|jpe?g|gif|webp|ico|bmp|tiff?|pdf|zip|tar|gz|bz2|xz|7z|rar|exe|dll|so|dylib|apk|ipa|dmg|msi|mp3|mp4|wav|ogg|flac|mov|avi|webm|woff2?|ttf|otf|eot|db|sqlite3?|class|o|a|pyc|pyo|wasm)$/i;
 
+const SAFE_ENV_TEMPLATE_RE = /^\.env\.(?:example|sample|template|dist)$/i;
+
 const SENSITIVE_FILE_RE =
   /^(?:\.env(?:\..+)?|.*\.env|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.htpasswd|id_rsa(?:\..+)?|id_ed25519(?:\..+)?|id_ecdsa(?:\..+)?|id_dsa(?:\..+)?|credentials\.json|secrets?\.(?:json|ya?ml|toml|ini|cfg|conf|txt|xml)|service-account.*\.json|firebase-adminsdk.*\.json|google-services\.json|googleservice-info\.plist|token\.json|.*\.pem|.*\.key|.*\.p12|.*\.pfx|.*\.jks|.*\.keystore|.*\.ppk|.*\.kdbx|.*\.tfvars|.*\.tfstate(?:\..+)?)$/i;
 
@@ -55,6 +57,7 @@ export function isSensitiveOtexPath(relPath: string): boolean {
   }
   const base = parts[parts.length - 1] || "";
   if (!base) return false;
+  if (SAFE_ENV_TEMPLATE_RE.test(base)) return false;
   if (SENSITIVE_FILE_RE.test(base)) return true;
   if (CONFIG_EXT_RE.test(base) && SENSITIVE_NAME_HINT_RE.test(base)) return true;
   return false;

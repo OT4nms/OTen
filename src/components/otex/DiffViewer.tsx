@@ -53,8 +53,8 @@ export function DiffViewer({
   const shown = rows.slice(0, maxRows);
 
   return (
-    <div className="rounded-lg border border-[var(--j-border)] bg-[var(--j-bg)] overflow-hidden flex flex-col">
-      <div className="shrink-0 px-3 py-2 border-b border-[var(--j-border)] bg-[var(--j-bg-sub)] flex flex-wrap items-center justify-between gap-2">
+    <div className="rounded-xl oten-glass overflow-hidden flex flex-col">
+      <div className="shrink-0 px-3.5 py-2 border-b border-[var(--j-border)] bg-[var(--j-bg-sub)] backdrop-blur-xl flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0 flex items-center gap-2 text-xs">
           <span className="font-mono font-semibold text-[var(--j-text)] truncate">{filePath}</span>
           <span className="text-[11px] font-mono tabular-nums text-emerald-600 dark:text-emerald-400">+{addedCount}</span>

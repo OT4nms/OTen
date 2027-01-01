@@ -57,13 +57,49 @@ function inlineWebBundle(files: OtexProjectFile[], entryPath: string): string {
     return byNormPath.get(clean) || byNormPath.get(entryDir + clean);
   };
 
+  const toAssetDataUri = (assetFile: OtexProjectFile): string | null => {
+    const lower = assetFile.path.toLowerCase();
+    const content = assetFile.content || "";
+    if (/^data:image\//i.test(content.trim())) {
+      return content.trim();
+    }
+    if (lower.endsWith(".svg")) {
+      const encoded = encodeURIComponent(content)
+        .replace(/'/g, "%27")
+        .replace(/"/g, "%22");
+      return `data:image/svg+xml;charset=utf-8,${encoded}`;
+    }
+    return null;
+  };
+
+  const inlineCssUrls = (cssText: string): string =>
+    cssText.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (full, _q: string, ref: string) => {
+      if (/^(https?:|data:|#)/i.test(ref)) return full;
+      const asset = resolveFile(ref);
+      const uri = asset ? toAssetDataUri(asset) : null;
+      return uri ? `url("${uri}")` : full;
+    });
+
   let html = entry.content;
 
   // Inline local CSS <link rel="stylesheet" href="...">
   html = html.replace(/<link\b[^>]*href=["']([^"']+)["'][^>]*>/gi, (tag, href: string) => {
     if (!/rel=["']stylesheet["']/i.test(tag) || /^(https?:|data:)/i.test(href)) return tag;
     const cssFile = resolveFile(href);
-    return cssFile ? `<style data-inlined="${href}">\n${cssFile.content}\n</style>` : tag;
+    return cssFile ? `<style data-inlined="${href}">\n${inlineCssUrls(cssFile.content)}\n</style>` : tag;
+  });
+
+  // Inline local CSS url(...) inside <style> blocks
+  html = html.replace(/<style\b([^>]*)>([\s\S]*?)<\/style>/gi, (_full, attrs: string, body: string) => {
+    return `<style${attrs}>${inlineCssUrls(body)}</style>`;
+  });
+
+  // Inline local <img src="assets/..."> SVG/image assets
+  html = html.replace(/<img\b([^>]*?)src=["']([^"']+)["']([^>]*?)>/gi, (tag, pre: string, src: string, post: string) => {
+    if (/^(https?:|data:|blob:)/i.test(src)) return tag;
+    const asset = resolveFile(src);
+    const uri = asset ? toAssetDataUri(asset) : null;
+    return uri ? `<img${pre}src="${uri}"${post}>` : tag;
   });
 
   // Inline local JS <script src="..."></script>

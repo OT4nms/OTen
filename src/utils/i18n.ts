@@ -85,11 +85,11 @@ export interface UiCopy {
 
 const EN_COPY: UiCopy = {
   nav: {
+    home: "Studio",
     chat: "Chat",
     otex: "OTEX Code",
-    plans: "Pricing",
-    plugins: "Plugins",
-    profile: "Profile",
+    projects: "Projects",
+    history: "History",
     settings: "Settings",
   },
   brandSubtitle: "AI Workspace",
@@ -163,11 +163,11 @@ const EN_COPY: UiCopy = {
 
 const ARABIC_COPY: UiCopy = {
   nav: {
+    home: "الاستوديو",
     chat: "المحادثة",
     otex: "OTEX Code",
-    plans: "الأسعار و Pro",
-    plugins: "الإضافات",
-    profile: "الملف الشخصي",
+    projects: "المشاريع",
+    history: "السجل",
     settings: "الإعدادات",
   },
   brandSubtitle: "وكيل ذكاء اصطناعي",
@@ -239,11 +239,11 @@ const ARABIC_COPY: UiCopy = {
 
 const SPANISH_COPY: UiCopy = {
   nav: {
+    home: "Estudio",
     chat: "Chat",
     otex: "OTEX Code",
-    plans: "Precios",
-    plugins: "Plugins",
-    profile: "Perfil",
+    projects: "Proyectos",
+    history: "Historial",
     settings: "Ajustes",
   },
   brandSubtitle: "Agente Web IA",
@@ -316,11 +316,11 @@ const SPANISH_COPY: UiCopy = {
 
 const RUSSIAN_COPY: UiCopy = {
   nav: {
+    home: "Студия",
     chat: "Чат",
     otex: "OTEX Code",
-    plans: "Тарифы",
-    plugins: "Плагины",
-    profile: "Профиль",
+    projects: "Проекты",
+    history: "История",
     settings: "Настройки",
   },
   brandSubtitle: "Веб ИИ-Агент",

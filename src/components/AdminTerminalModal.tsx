@@ -884,22 +884,22 @@ export function AdminTerminalModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs p-0 sm:p-5"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-0 sm:p-5 oten-slow-fade"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`flex flex-col bg-[var(--j-bg)] border border-[var(--j-border-strong)] shadow-2xl overflow-hidden transition-all ${
+        className={`flex flex-col oten-glass-elevated oten-slow-modal overflow-hidden transition-all duration-500 ${
           maximized
             ? "w-full h-full rounded-none"
             : "w-full max-w-6xl h-full sm:h-[86vh] sm:max-h-[820px] sm:rounded-2xl"
         }`}
       >
         {/* Top Bar */}
-        <header className="h-14 px-4 sm:px-5 border-b border-[var(--j-border)] bg-[var(--j-bg-sub)] flex items-center justify-between gap-4 shrink-0">
+        <header className="h-14 px-4 sm:px-5 border-b border-[var(--j-border)] bg-[var(--j-bg-sub)] backdrop-blur-xl flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <Shield className="w-4 h-4 text-[var(--j-text)] shrink-0" />
-            <span className="font-display text-sm font-semibold text-[var(--j-text)] whitespace-nowrap">
+            <span className="font-display text-sm font-semibold oten-silver-text whitespace-nowrap">
               OTen Admin Dashboard
             </span>
             <span className="hidden sm:inline text-xs text-[var(--j-text-faint)] whitespace-nowrap">
@@ -968,7 +968,7 @@ export function AdminTerminalModal({
         {/* Locked Auth Screen */}
         {!unlocked ? (
           <div className="flex-1 flex items-center justify-center p-6 overflow-y-auto">
-            <div className="w-full max-w-sm rounded-2xl bg-[var(--j-surface)] border border-[var(--j-border)] p-6 space-y-5">
+            <div className="w-full max-w-sm rounded-2xl oten-glass p-6 space-y-5 oten-slow-rise">
               <div className="space-y-2 text-center">
                 <div className="w-11 h-11 rounded-xl bg-[var(--j-bg)] border border-[var(--j-border-strong)] flex items-center justify-center mx-auto">
                   <Lock className="w-5 h-5 text-[var(--j-text)]" />

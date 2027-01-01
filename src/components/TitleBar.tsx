@@ -1,13 +1,10 @@
-import { Download, Minus, Moon, Sun, X } from "lucide-react";
+import { Download, Minus, X } from "lucide-react";
 import type { DesktopUpdateStateView } from "../hooks/useDesktop";
-import type { ThemeId } from "../types";
 
 interface TitleBarProps {
   platform?: string;
   isMaximized: boolean;
-  theme: ThemeId;
   updateState: DesktopUpdateStateView;
-  onToggleTheme: () => void;
   onMinimize: () => void;
   onToggleMaximize: () => void;
   onClose: () => void;
@@ -50,9 +47,7 @@ function MaximizeWindowIcon() {
 export function TitleBar({
   platform,
   isMaximized,
-  theme,
   updateState,
-  onToggleTheme,
   onMinimize,
   onToggleMaximize,
   onClose,
@@ -63,7 +58,7 @@ export function TitleBar({
   return (
     <div
       role="banner"
-      className={`oten-drag h-10 shrink-0 select-none border-b border-[var(--j-border)] bg-[var(--j-bg-sub)]/95 backdrop-blur-md flex items-center justify-between gap-2 relative z-50 ${
+      className={`oten-drag h-10 shrink-0 select-none border-b border-[var(--j-border)] bg-[var(--j-bg-sub)] backdrop-blur-2xl flex items-center justify-between gap-2 relative z-50 ${
         isMac ? "ps-20 pe-3" : "ps-3.5 pe-0"
       }`}
     >
@@ -71,16 +66,16 @@ export function TitleBar({
       <div className="flex items-center gap-2.5 min-w-0 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <img
-            src="/assets/oten-logo-transparent.png"
+            src="/assets/oten-logo.png"
             alt="OTen"
             draggable={false}
-            className="w-4 h-4 object-contain shrink-0 drop-shadow-[0_0_6px_rgba(255,255,255,0.18)]"
+            className="w-4.5 h-4.5 object-contain shrink-0 drop-shadow-[0_0_8px_rgba(226,232,240,0.32)] dark:brightness-100 brightness-0"
           />
-          <span className="font-display text-xs font-bold tracking-tight text-[var(--j-text)] whitespace-nowrap">
+          <span className="font-display text-xs font-semibold tracking-tight text-[var(--j-text)] whitespace-nowrap">
             OTen
           </span>
-          <span className="text-[9px] font-mono font-medium uppercase tracking-[0.14em] text-[var(--j-text-faint)] whitespace-nowrap">
-            Desktop
+          <span className="text-[10px] font-medium text-[var(--j-text-faint)] whitespace-nowrap">
+            · Studio
           </span>
         </div>
 
@@ -105,16 +100,6 @@ export function TitleBar({
 
       {/* Right Action & Window Control Cluster */}
       <div className="oten-no-drag flex items-center h-full shrink-0">
-        <button
-          type="button"
-          onClick={onToggleTheme}
-          title={theme === "light" ? "Switch to Dark theme" : "Switch to Light theme"}
-          aria-label="Toggle theme"
-          className="oten-no-drag hover:!translate-y-0 active:!scale-100 h-7 w-7 mr-1 rounded-md flex items-center justify-center text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] cursor-pointer transition-colors"
-        >
-          {theme === "light" ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
-        </button>
-
         {!isMac && (
           <>
             <span className="h-4 w-px bg-[var(--j-border)] mr-0.5 shrink-0" aria-hidden="true" />

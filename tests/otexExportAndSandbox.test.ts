@@ -23,8 +23,10 @@ test("prepareOtexProjectExport excludes secrets/traversal and synthesizes standa
     files: [
       { path: ".env", content: "SECRET=123" },
       { path: ".env.local", content: "API_KEY=abc" },
+      { path: ".env.example", content: "API_KEY=your_api_key_here" },
       { path: "node_modules/pkg/index.js", content: "module.exports = {};" },
       { path: "secrets.json", content: "{}" },
+      { path: "index.html", content: "<!doctype html><html><body></body></html>" },
       { path: "src/main.js", content: "console.log('ready');" },
       { path: "package.json", content: JSON.stringify({ name: "standalone-app", version: "1.0.0", scripts: { start: "node src/main.js" } }, null, 2) },
     ],
@@ -34,6 +36,8 @@ test("prepareOtexProjectExport excludes secrets/traversal and synthesizes standa
   const excluded = preview.excludedFiles.map((f) => f.path);
 
   assert.ok(included.includes("package.json"));
+  assert.ok(included.includes("index.html"));
+  assert.ok(included.includes(".env.example"));
   assert.ok(included.includes("src/main.js"));
   assert.ok(included.includes("README.md"));
   assert.ok(included.includes(".gitignore"));

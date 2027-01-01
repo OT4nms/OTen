@@ -1,4 +1,5 @@
 import { createRoot } from "react-dom/client";
+import { MotionConfig } from "motion/react";
 import "./hooks/usePWAInstall.ts";
 import App from "./App.tsx";
 import { reportClientError } from "./api/client.ts";
@@ -42,6 +43,8 @@ if (typeof window !== "undefined") {
 
 createRoot(document.getElementById("root")!).render(
   <ErrorBoundary>
-    <App />
+    <MotionConfig reducedMotion="user">
+      <App />
+    </MotionConfig>
   </ErrorBoundary>
 );

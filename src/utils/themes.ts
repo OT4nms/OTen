@@ -1,18 +1,14 @@
 import type { ThemeId } from "../types";
 
-export function resolveThemeId(value?: string | null): ThemeId {
-  return value === "light" ? "light" : "charcoal";
+export function resolveThemeId(_value?: string | null): ThemeId {
+  return "charcoal";
 }
 
-export function applyDocumentTheme(themeId?: string | null): ThemeId {
-  const resolved = resolveThemeId(themeId);
+export function applyDocumentTheme(_themeId?: string | null): ThemeId {
+  const resolved: ThemeId = "charcoal";
   if (typeof document !== "undefined") {
     document.documentElement.setAttribute("data-theme", resolved);
-    if (resolved === "light") {
-      document.documentElement.classList.remove("dark");
-    } else {
-      document.documentElement.classList.add("dark");
-    }
+    document.documentElement.classList.add("dark");
   }
   return resolved;
 }

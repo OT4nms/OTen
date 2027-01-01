@@ -36,6 +36,7 @@ interface ProfileSectionProps {
   firebaseCreatedAt: string | null;
   onProfileUpdated: (username: string) => void;
   onOpenPlugins: () => void;
+  embedded?: boolean;
 }
 
 function getInitials(name: string): string {
@@ -90,6 +91,7 @@ export function ProfileSection({
   firebaseCreatedAt,
   onProfileUpdated,
   onOpenPlugins,
+  embedded = false,
 }: ProfileSectionProps) {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [connectedApps, setConnectedApps] = useState<ConnectedAppSummary[]>([]);
@@ -287,15 +289,21 @@ export function ProfileSection({
   const connectedCount = allApps.filter((a) => a.connected).length;
 
   return (
-    <div className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 bg-[var(--j-bg)]">
-      <div className="max-w-3xl mx-auto space-y-6">
+    <div className={embedded ? "bg-transparent" : "flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 bg-transparent oten-slow-fade"}>
+      <div className={embedded ? "max-w-4xl space-y-6" : "max-w-3xl mx-auto space-y-6"}>
         {/* Header */}
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h1 className="font-display text-2xl font-bold tracking-tight text-[var(--j-text)]">
-              Profile
-            </h1>
-            <p className="text-sm text-[var(--j-text-dim)] mt-1">
+            {embedded ? (
+              <h2 className="font-display text-xl font-bold tracking-tight oten-silver-text">
+                Profile
+              </h2>
+            ) : (
+              <h1 className="font-display text-2xl font-bold tracking-tight oten-silver-text">
+                Profile
+              </h1>
+            )}
+            <p className="text-xs sm:text-sm text-[var(--j-text-dim)] mt-1">
               Manage your account identity and connected app permissions.
             </p>
           </div>
@@ -303,7 +311,7 @@ export function ProfileSection({
             type="button"
             onClick={() => void loadProfile(true)}
             disabled={loading || refreshing}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--j-border)] bg-[var(--j-surface)] hover:bg-[var(--j-surface-hover)] text-xs font-medium text-[var(--j-text-dim)] hover:text-[var(--j-text)] transition-colors disabled:opacity-50 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg oten-glass text-xs font-medium text-[var(--j-text-dim)] hover:text-[var(--j-text)] transition-colors disabled:opacity-50 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
             <span>Refresh</span>
@@ -346,7 +354,7 @@ export function ProfileSection({
         )}
 
         {/* Profile Information Card */}
-        <section className="rounded-2xl border border-[var(--j-border)] bg-[var(--j-surface)] overflow-hidden">
+        <section className="rounded-2xl oten-glass-elevated overflow-hidden">
           <div className="px-5 py-4 border-b border-[var(--j-border)] flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3.5 min-w-0">
               <div className="w-12 h-12 rounded-full bg-[var(--j-accent-soft)] text-[var(--j-accent-text)] font-display text-base font-bold flex items-center justify-center shrink-0">

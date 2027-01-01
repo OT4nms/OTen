@@ -131,6 +131,8 @@ interface ChatPanelProps {
   onAllConversationsCleared?: () => Promise<void>;
   onQuotaUpdated?: (quota: Partial<QuotaState>) => void;
   onOpenPlugins?: () => void;
+  initialDraftPrompt?: string | null;
+  onConsumeDraftPrompt?: () => void;
 }
 
 interface SpeechRecognitionEventLike {
@@ -476,9 +478,17 @@ export function ChatPanel({
   onAllConversationsCleared,
   onQuotaUpdated,
   onOpenPlugins,
+  initialDraftPrompt,
+  onConsumeDraftPrompt,
 }: ChatPanelProps) {
   const [messages, setMessages] = useState<ChatMessage[]>(() => []);
   const [input, setInput] = useState(() => (hasOptionalCookieConsent() ? loadUiState().chatDraft || "" : ""));
+  useEffect(() => {
+    if (initialDraftPrompt && initialDraftPrompt.trim()) {
+      setInput(initialDraftPrompt);
+      onConsumeDraftPrompt?.();
+    }
+  }, [initialDraftPrompt, onConsumeDraftPrompt]);
   const language = defaultLanguage;
   const [ttsEnabled, setTtsEnabled] = useState(defaultTts);
   const [attachedDocIds, setAttachedDocIds] = useState<number[]>([]);
@@ -1389,25 +1399,25 @@ export function ChatPanel({
           }
         >
           {messages.length === 0 ? (
-            <div className="flex flex-col items-center justify-center text-center gap-6 py-8">
+            <div className="flex flex-col items-center justify-center text-center gap-7 py-10 oten-slow-rise">
               <div className="oten-ready-icon-stage">
                 <span aria-hidden="true" className="oten-ready-ring-outer" />
                 <span aria-hidden="true" className="oten-ready-ring-inner" />
                 <img
-                  src="/assets/oten-logo-transparent.png"
+                  src="/assets/oten-logo.png"
                   alt="OTen"
-                  className="relative z-10 w-14 h-14 sm:w-16 sm:h-16 object-contain select-none dark:brightness-100 brightness-0 transition-transform duration-300 hover:scale-110"
+                  className="relative z-10 w-16 h-16 sm:w-18 sm:h-18 object-contain select-none dark:brightness-100 brightness-0 drop-shadow-[0_0_24px_rgba(226,232,240,0.42)] transition-transform duration-700 hover:scale-105"
                 />
               </div>
 
-              <div className="flex flex-col items-center gap-3.5">
-                <h2 className="font-display text-3xl sm:text-4xl md:text-5xl font-semibold tracking-[-0.025em] leading-[1.15] text-[var(--j-text)] select-none flex flex-wrap items-baseline justify-center gap-x-[0.26em] gap-y-1">
+              <div className="flex flex-col items-center gap-4">
+                <h2 className="font-display text-3xl sm:text-4xl md:text-5xl font-semibold tracking-[-0.03em] leading-[1.12] select-none flex flex-wrap items-baseline justify-center gap-x-[0.26em] gap-y-1">
                   {["Are", "You", "Ready", "with", "OTen"].map((word) => (
                     <span key={word} className="oten-ready-word-mask">
                       <span
                         className={`oten-ready-word ${
                           word === "OTen"
-                            ? "font-bold text-[var(--j-text)]"
+                            ? "font-bold oten-silver-text"
                             : "font-medium text-[var(--j-text-dim)]"
                         }`}
                       >
@@ -1610,9 +1620,9 @@ export function ChatPanel({
                 <div key={msg.id} className="max-w-3xl mx-auto flex items-start gap-3.5">
                   <span className="oten-logo-wrap w-5 h-5 mt-1">
                     <img
-                      src="/assets/oten-logo-transparent.png"
+                      src="/assets/oten-logo.png"
                       alt="OTen"
-                      className="oten-logo-img w-6 h-6 object-contain select-none"
+                      className="oten-logo-img w-6 h-6 object-contain select-none dark:brightness-100 brightness-0"
                     />
                   </span>
 
@@ -2050,9 +2060,9 @@ export function ChatPanel({
             <div className="max-w-3xl mx-auto flex items-start gap-3.5">
               <span className="oten-logo-wrap w-5 h-5 mt-0.5">
                 <img
-                  src="/assets/oten-logo-transparent.png"
+                  src="/assets/oten-logo.png"
                   alt="OTen"
-                  className="oten-logo-img w-6 h-6 object-contain animate-pulse select-none"
+                  className="oten-logo-img w-6 h-6 object-contain animate-pulse select-none dark:brightness-100 brightness-0"
                 />
               </span>
               <div className="py-1 text-xs text-[var(--j-text-dim)]">{uiCopy.chat.thinking}</div>
@@ -2061,11 +2071,11 @@ export function ChatPanel({
           <div ref={bottomRef} />
         </div>
 
-        {/* Modern Composer Dock */}
-        <div className="px-4 lg:px-6 pb-4 pt-2 bg-[var(--j-bg)]">
+        {/* Modern Dark Liquid Glass Composer Dock */}
+        <div className="px-4 lg:px-6 pb-4 pt-2 bg-transparent">
           <div className="max-w-3xl mx-auto space-y-2">
             {showAttachMenu && (
-              <div className="bg-[var(--j-surface)] border border-[var(--j-border-strong)] rounded-2xl p-3.5 space-y-2.5">
+              <div className="oten-glass-elevated rounded-2xl p-3.5 space-y-2.5 oten-slow-modal">
                 <div className="flex items-center justify-between text-xs text-[var(--j-text-dim)]">
                   <span>{uiCopy.chat.uploadOrAttach}</span>
                   <button onClick={() => setShowAttachMenu(false)} className="hover:text-[var(--j-text)]">
@@ -2121,11 +2131,11 @@ export function ChatPanel({
               onChange={(e) => handleAnalyzeImageFileSelect(e.target.files)}
             />
 
-            <div className="relative rounded-2xl bg-[var(--j-surface)] border border-[var(--j-border)] focus-within:border-[var(--j-border)] p-2.5 shadow-xl transition-colors space-y-2">
+            <div className="relative rounded-2xl oten-glass-elevated p-2.5 space-y-2 transition-all">
               {slashPaletteOpen && (
                 <div
                   ref={shortcutsMenuRef}
-                  className="absolute bottom-full mb-2 start-0 end-0 sm:end-auto sm:w-[440px] max-h-[340px] overflow-y-auto z-40 rounded-2xl bg-[var(--j-surface)] border border-[var(--j-border-strong)] shadow-2xl p-2 space-y-2"
+                  className="absolute bottom-full mb-2 start-0 end-0 sm:end-auto sm:w-[440px] max-h-[340px] overflow-y-auto z-40 rounded-2xl oten-glass-elevated p-2 space-y-2 oten-slow-modal"
                 >
                   {slashPaletteItems.length === 0 ? (
                     <div className="px-3 py-3 text-xs text-[var(--j-text-dim)] space-y-1.5">
@@ -2411,7 +2421,7 @@ export function ChatPanel({
                     </button>
 
                     {showSpeedMenu && (
-                      <div className="absolute bottom-full mb-2 start-0 z-30 w-[290px] sm:w-[320px] rounded-2xl bg-[var(--j-surface)] border border-[var(--j-border-strong)] shadow-2xl p-3 space-y-3">
+                      <div className="absolute bottom-full mb-2 start-0 z-30 w-[290px] sm:w-[320px] rounded-2xl oten-glass-elevated p-3 space-y-3 oten-slow-modal">
                         <div className="space-y-1.5">
                           <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--j-text-faint)]">
                             AI Mode

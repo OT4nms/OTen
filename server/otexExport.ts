@@ -36,6 +36,8 @@ const IGNORED_EXPORT_DIRS = new Set([
   "__pycache__",
 ]);
 
+const SAFE_ENV_TEMPLATE_RE = /^\.env\.(?:example|sample|template|dist)$/i;
+
 const SENSITIVE_EXPORT_FILE_RE =
   /^(?:\.env(?:\..+)?|.*\.env|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.htpasswd|id_rsa(?:\..+)?|id_ed25519(?:\..+)?|id_ecdsa(?:\..+)?|id_dsa(?:\..+)?|credentials\.json|secrets?\.(?:json|ya?ml|toml|ini|cfg|conf|txt|xml)|service-account.*\.json|firebase-adminsdk.*\.json|google-services\.json|googleservice-info\.plist|token\.json|.*\.pem|.*\.key|.*\.p12|.*\.pfx|.*\.jks|.*\.keystore|.*\.ppk|.*\.kdbx|.*\.tfvars|.*\.tfstate(?:\..+)?)$/i;
 
@@ -83,6 +85,7 @@ export function classifyExcludedExportFile(cleanPath: string): string | null {
   }
   const base = parts[parts.length - 1] || "";
   if (base === ".gitkeep") return "placeholder file";
+  if (SAFE_ENV_TEMPLATE_RE.test(base)) return null;
   if (SENSITIVE_EXPORT_FILE_RE.test(base)) return "sensitive file (.env / key / credentials)";
   if (CONFIG_EXT_RE.test(base) && SENSITIVE_NAME_HINT_RE.test(base)) {
     return "sensitive config filename";

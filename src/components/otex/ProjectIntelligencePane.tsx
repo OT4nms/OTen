@@ -109,7 +109,7 @@ export function ProjectIntelligencePane({
               key={i}
               type="button"
               onClick={() => onOpenFilePath(s.file)}
-              className="block w-full text-left rounded-md border border-[var(--j-border)] bg-[var(--j-surface)] p-2 hover:bg-[var(--j-surface-hover)] cursor-pointer"
+              className="block w-full text-left rounded-lg oten-glass p-2 hover:bg-[var(--j-surface-hover)] transition-colors cursor-pointer"
             >
               <div className="font-mono text-[10px] text-[var(--j-text)] truncate">
                 {s.file}:{s.line} · {s.code}
@@ -133,7 +133,7 @@ export function ProjectIntelligencePane({
             {snapshots.slice(0, 12).map((snap) => (
               <div
                 key={snap.id}
-                className="rounded-md border border-[var(--j-border)] bg-[var(--j-surface)] p-2 flex items-center justify-between gap-2"
+                className="rounded-lg oten-glass p-2 flex items-center justify-between gap-2"
               >
                 <div className="min-w-0">
                   <div className="font-mono text-[10px] text-[var(--j-text)] truncate">{snap.file_path}</div>

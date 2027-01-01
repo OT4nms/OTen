@@ -8,6 +8,7 @@ import { ensureCloudUserProfile } from "../utils/cloudStore";
 import { PricingPanel } from "./PricingPanel";
 import { PWAInstallButton } from "./PWAInstallButton";
 import { LEGAL_PAGES, LegalModal, type LegalPageId } from "./LegalModal";
+import liquidChromeAuthImg from "../assets/images/liquid_chrome_auth_panel_1798807938043.jpg";
 
 interface AuthScreenProps {
   aiOnline: boolean;
@@ -322,25 +323,25 @@ export function AuthScreen({
         embeddedDesktop ? "flex-1 min-h-0 overflow-y-auto" : "min-h-screen"
       } bg-[var(--j-bg)] oten-ambient text-[var(--j-text)] flex flex-col`}
     >
-      <header className="h-14 shrink-0 border-b border-[var(--j-border)] px-4 lg:px-6 flex items-center justify-between gap-4 bg-[var(--j-bg-sub)]/90 backdrop-blur-md">
+      <header className="h-14 shrink-0 border-b border-[var(--j-border)] px-4 lg:px-7 flex items-center justify-between gap-4 bg-[var(--j-bg-sub)] backdrop-blur-2xl relative z-10">
         <div className="flex items-center gap-3">
           {onBackToSite && (
             <button
               type="button"
               onClick={onBackToSite}
-              className="h-9 px-3 rounded-lg bg-[var(--j-surface)] border border-[var(--j-border)] text-xs font-medium text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:border-[var(--j-border-strong)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              className="h-9 px-3 rounded-xl oten-glass text-xs font-medium text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:border-[var(--j-border-strong)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
               <span className="hidden sm:inline">OTen Website</span>
             </button>
           )}
           <img
-            src="/assets/oten-logo-transparent.png"
+            src="/assets/oten-logo.png"
             alt="OTen"
-            className="w-9 h-9 object-contain shrink-0 drop-shadow-[0_2px_10px_rgba(255,255,255,0.14)]"
+            className="w-8 h-8 object-contain shrink-0 dark:brightness-100 brightness-0 drop-shadow-[0_2px_12px_rgba(226,232,240,0.28)]"
           />
           <div className="flex items-center gap-2.5">
-            <span className="font-display text-base font-bold tracking-tight text-[var(--j-text)]">OTen</span>
+            <span className="font-display text-base font-semibold tracking-tight text-[var(--j-text)]">OTen</span>
             {onToggleSnow && (
               <button
                 type="button"
@@ -383,8 +384,39 @@ export function AuthScreen({
         </div>
       </header>
 
-      <main className="flex-1 flex items-center justify-center p-4 sm:p-6">
-        <div className="w-full max-w-md rounded-2xl oten-panel border border-[var(--j-border-strong)] p-6 sm:p-8 space-y-6">
+      <main className="flex-1 flex items-center justify-center p-4 sm:p-6 lg:p-10">
+        <div className="w-full max-w-5xl rounded-3xl oten-glass-elevated overflow-hidden grid lg:grid-cols-12 items-stretch oten-slow-rise">
+          {/* Sculptural Liquid Glass Visual Column (Desktop) */}
+          <div className="hidden lg:flex lg:col-span-5 relative overflow-hidden border-e border-[var(--j-border)] bg-[#484b48] flex-col justify-between p-8">
+            <img
+              src={liquidChromeAuthImg}
+              alt="Titanium liquid glass sculpture"
+              referrerPolicy="no-referrer"
+              className="absolute inset-0 w-full h-full object-cover opacity-75 scale-[1.03] oten-ambient-drift"
+            />
+            <div className="absolute inset-0 bg-gradient-to-b from-[#3b3e3b]/60 via-[#484b48]/30 to-[#363936]/90" aria-hidden="true" />
+            <div className="relative z-10 flex items-center gap-2.5">
+              <img
+                src="/assets/oten-logo.png"
+                alt="OTen"
+                className="w-8 h-8 object-contain drop-shadow-[0_0_16px_rgba(241,245,249,0.45)]"
+              />
+              <span className="font-display text-sm font-semibold tracking-tight text-white">OTen Studio</span>
+            </div>
+            <div className="relative z-10 space-y-3">
+              <h2 className="font-display text-2xl font-semibold tracking-tight leading-snug oten-silver-text [text-wrap:balance]">
+                Engineering intelligence in liquid titanium.
+              </h2>
+              <p className="text-xs text-neutral-300/85 leading-relaxed max-w-xs">
+                Multilingual AI chat, semantic code indexing, full-stack generation, and architecture diagnostics in one unified workspace.
+              </p>
+              <div className="pt-2 text-[11px] text-neutral-400">
+                Chat · OTEX Code · Architecture · Verification
+              </div>
+            </div>
+          </div>
+
+          <div className="lg:col-span-7 p-6 sm:p-9 lg:p-10 space-y-6 flex flex-col justify-center">
           {pendingEmail ? (
             <>
               <div className="space-y-2">
@@ -484,9 +516,9 @@ export function AuthScreen({
               <div className="space-y-3">
                 <div className="flex items-center gap-3">
                   <img
-                    src="/assets/oten-logo-transparent.png"
+                    src="/assets/oten-logo.png"
                     alt="OTen"
-                    className="w-12 h-12 object-contain shrink-0 drop-shadow-[0_4px_14px_rgba(255,255,255,0.18)]"
+                    className="w-11 h-11 object-contain shrink-0 dark:brightness-100 brightness-0 drop-shadow-[0_4px_16px_rgba(226,232,240,0.28)]"
                   />
                   <div className="min-w-0 flex-1">
                     <h1 className="font-display text-lg font-semibold text-[var(--j-text)] tracking-tight">
@@ -782,6 +814,7 @@ export function AuthScreen({
               ))}
             </div>
           </div>
+        </div>
         </div>
       </main>
 

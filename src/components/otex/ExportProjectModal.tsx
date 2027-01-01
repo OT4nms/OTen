@@ -234,12 +234,12 @@ export function ExportProjectModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-md p-4 oten-slow-fade"
       role="dialog"
       aria-modal="true"
       aria-labelledby="export-project-modal-title"
     >
-      <div className="w-full max-w-lg rounded-2xl border border-[var(--j-border-strong)] bg-[var(--j-surface)] shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
+      <div className="w-full max-w-lg rounded-2xl oten-glass-elevated oten-slow-modal overflow-hidden flex flex-col max-h-[88vh]">
         {/* Header */}
         <div className="shrink-0 px-5 py-3.5 border-b border-[var(--j-border)] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">

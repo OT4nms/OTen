@@ -1,21 +1,23 @@
 import { useCallback, useEffect, useState } from "react";
 import { onAuthStateChanged, signOut, type User as FirebaseUser } from "firebase/auth";
+import { AnimatePresence, motion } from "motion/react";
 import {
-  Crown,
+  Bell,
   ExternalLink,
+  FolderKanban,
   Globe,
+  History,
+  LayoutGrid,
   LogOut,
   Menu,
   MessageSquare,
-  Moon,
   PanelLeftClose,
   PanelLeftOpen,
-  Plug,
+  Search,
   Settings,
+  Shield,
   Snowflake,
-  Sun,
   TerminalSquare,
-  User as UserIcon,
   X,
 } from "lucide-react";
 import { api, setApiBaseUrl, setAuthToken, setUnauthorizedHandler } from "./api/client";
@@ -27,13 +29,22 @@ import { CookieConsentBanner } from "./components/CookieConsentBanner";
 import { LegalModal } from "./components/LegalModal";
 import { OfflineIndicator } from "./components/OfflineIndicator";
 import { OtexCodePanel } from "./components/OtexCodePanel";
-import { PluginsSection } from "./components/PluginsSection";
-import { PricingPanel } from "./components/PricingPanel";
-import { ProfileSection } from "./components/ProfileSection";
 import { PublicWebsite } from "./components/PublicWebsite";
-import { SettingsPanel } from "./components/SettingsPanel";
+import { SettingsPanel, type SettingsSectionId } from "./components/SettingsPanel";
 import { SnowfallOverlay } from "./components/SnowfallOverlay";
 import { TitleBar } from "./components/TitleBar";
+import { CommandPaletteModal } from "./components/studio/CommandPaletteModal";
+import { HistoryArchive } from "./components/studio/HistoryArchive";
+import {
+  AmbientVolumetricLayer,
+  OTEN_EASE,
+  OTEN_SLOW_EASE,
+  OTenLogoMark,
+  StudioPage,
+} from "./components/studio/MotionPrimitives";
+import { NotificationsPopover } from "./components/studio/NotificationsPopover";
+import { ProjectsWorkspace } from "./components/studio/ProjectsWorkspace";
+import { StudioHome } from "./components/studio/StudioHome";
 import { useDesktop } from "./hooks/useDesktop";
 import { auth } from "./firebase";
 import type {
@@ -45,6 +56,7 @@ import type {
   CookieConsentState,
   ModelOption,
   NavTab,
+  OtexProject,
   QuotaState,
   UploadedDocument,
 } from "./types";
@@ -66,7 +78,7 @@ import {
   setCookieConsentChoiceLocally,
 } from "./utils/cookieConsent";
 import { getUiCopy } from "./utils/i18n";
-import { applyDocumentTheme, resolveThemeId } from "./utils/themes";
+import { applyDocumentTheme } from "./utils/themes";
 import {
   clearWorkspaceSnapshotFromBrowser,
   getDeletedConvTombstones,
@@ -79,38 +91,26 @@ import {
   scrubDeletedFromSnapshot,
 } from "./utils/workspaceSync";
 
-const NAV_ICONS: Array<{ id: NavTab; icon: typeof MessageSquare }> = [
+const PRIMARY_NAV: Array<{ id: NavTab; icon: typeof MessageSquare }> = [
+  { id: "home", icon: LayoutGrid },
   { id: "chat", icon: MessageSquare },
   { id: "otex", icon: TerminalSquare },
-  { id: "plans", icon: Crown },
-  { id: "plugins", icon: Plug },
-  { id: "profile", icon: UserIcon },
+  { id: "projects", icon: FolderKanban },
+  { id: "history", icon: History },
+];
+
+const SYSTEM_NAV: Array<{ id: NavTab; icon: typeof MessageSquare }> = [
   { id: "settings", icon: Settings },
 ];
 
-const VALID_TABS = new Set<string>(NAV_ICONS.map((n) => n.id));
+const ALL_NAV = [...PRIMARY_NAV, ...SYSTEM_NAV];
+const VALID_TABS = new Set<string>(ALL_NAV.map((n) => n.id));
 
 function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return "OT";
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
-}
-
-function OTenLogoMark() {
-  return (
-    <img
-      src="/assets/oten-logo-transparent.png"
-      alt="OTen"
-      className="w-6 h-6 object-contain select-none shrink-0 dark:brightness-100 brightness-0"
-    />
-  );
-}
-
-function formatCompactCount(value: number): string {
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
-  if (value >= 1_000) return `${Math.round(value / 1_000)}k`;
-  return String(value);
 }
 
 const DEFAULT_QUOTA: QuotaState = {
@@ -133,11 +133,32 @@ export default function App() {
   const [firebaseCreatedAt, setFirebaseCreatedAt] = useState<string | null>(null);
   const [quota, setQuota] = useState<QuotaState>(DEFAULT_QUOTA);
 
+  const rawInitialTab = initialUi.activeTab as string | undefined;
+  const initialSettingsSection: SettingsSectionId =
+    rawInitialTab === "profile"
+      ? "profile"
+      : rawInitialTab === "plugins"
+        ? "apps"
+        : rawInitialTab === "plans"
+          ? "pricing"
+          : "general";
   const initialTab: NavTab =
-    initialUi.activeTab && VALID_TABS.has(initialUi.activeTab as string) ? (initialUi.activeTab as NavTab) : "chat";
+    rawInitialTab && VALID_TABS.has(rawInitialTab)
+      ? (rawInitialTab as NavTab)
+      : rawInitialTab === "profile" || rawInitialTab === "plugins" || rawInitialTab === "plans"
+        ? "settings"
+        : "home";
   const [activeTab, setActiveTab] = useState<NavTab>(initialTab);
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>(initialSettingsSection);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [otexExternalProjectId, setOtexExternalProjectId] = useState<number | null>(null);
+  const [chatDraftPrompt, setChatDraftPrompt] = useState<string | null>(null);
+  const [otexDraftPrompt, setOtexDraftPrompt] = useState<string | null>(null);
+  const [otexProjects, setOtexProjects] = useState<OtexProject[]>([]);
+
   const desktop = useDesktop();
   const [webAuthMode, setWebAuthMode] = useState<"login" | "register" | null>(() => {
     if (typeof window === "undefined") return null;
@@ -150,9 +171,7 @@ export default function App() {
     if (typeof window === "undefined" || window.otenDesktop) return false;
     return new URLSearchParams(window.location.search).get("view") === "site";
   });
-  const [theme, setTheme] = useState<"charcoal" | "light">(() =>
-    resolveThemeId(initialUi.theme) === "light" ? "light" : "charcoal"
-  );
+  const theme: "charcoal" = "charcoal";
   const [cookieConsent, setCookieConsent] = useState<CookieConsentState>(() => ({
     status: readCookieConsentFromDocument(),
     updated_at: null,
@@ -167,27 +186,6 @@ export default function App() {
       return false;
     }
   });
-
-  const handleSelectTheme = useCallback((next: "charcoal" | "light") => {
-    setTheme(next);
-    applyDocumentTheme(next);
-    saveUiState({ theme: next });
-    if (window.otenDesktop) {
-      void window.otenDesktop.updateSettings({ theme: next }).catch(() => {});
-    }
-  }, []);
-
-  const handleToggleTheme = useCallback(() => {
-    setTheme((prev) => {
-      const next = prev === "light" ? "charcoal" : "light";
-      applyDocumentTheme(next);
-      saveUiState({ theme: next });
-      if (window.otenDesktop) {
-        void window.otenDesktop.updateSettings({ theme: next }).catch(() => {});
-      }
-      return next;
-    });
-  }, []);
 
   const handleToggleSnow = useCallback(() => {
     setSnowEnabled((prev) => {
@@ -215,7 +213,7 @@ export default function App() {
       const saved = await api.privacy.setCookieConsent(choice);
       setCookieConsent({ status: saved.status, updated_at: saved.updated_at });
     } catch {
-      // Cookie preference already applied locally even if offline or unauthenticated
+      // Cookie preference already applied locally
     } finally {
       setCookieConsentBusy(false);
     }
@@ -252,145 +250,40 @@ export default function App() {
   const uiCopy = getUiCopy(settings.default_language);
 
   useEffect(() => {
-    if (!isOwnerAdmin) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "a") {
+    applyDocumentTheme(theme);
+    saveUiState({ theme, defaultLanguage: settings.default_language });
+  }, [theme, settings.default_language]);
+
+  // Global keyboard shortcuts (Cmd/Ctrl+K Command Palette, Cmd/Ctrl+Shift+A Admin, Cmd/Ctrl+, Settings)
+  useEffect(() => {
+    const onShortcut = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && currentUser) {
+        e.preventDefault();
+        setCommandOpen((prev) => !prev);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === ",") {
+        e.preventDefault();
+        setActiveTab("settings");
+        return;
+      }
+      if (isOwnerAdmin && (e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "a") {
         e.preventDefault();
         setAdminInitialView("overview");
         setAdminTerminalOpen((prev) => !prev);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOwnerAdmin]);
-
-  useEffect(() => {
-    applyDocumentTheme(theme);
-    saveUiState({ theme, defaultLanguage: settings.default_language });
-  }, [theme, settings.default_language]);
-
-  useEffect(() => {
-    const bridge = window.otenDesktop;
-    if (!bridge) return;
-    return bridge.onMenuAction((action) => {
-      if (action === "open-settings") {
-        setActiveTab("settings");
-      } else if (action === "toggle-theme") {
-        handleToggleTheme();
-      } else if (action === "check-updates") {
-        void desktop.checkForUpdates();
-        setActiveTab("settings");
-      } else if (action === "new-chat") {
-        setActiveTab("chat");
-        if (currentUser) {
-          void api.createConversation("New Chat").then((res) => {
-            setActiveConversationId(res.conversation.id);
-            void refreshConversations();
-          }).catch(() => {});
-        }
-      }
-    });
-  }, [currentUser, handleToggleTheme, desktop.checkForUpdates]);
-
-  useEffect(() => {
-    const onShortcut = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "d") {
-        e.preventDefault();
-        handleToggleTheme();
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key === ",") {
-        e.preventDefault();
-        setActiveTab("settings");
-      }
-    };
     window.addEventListener("keydown", onShortcut);
     return () => window.removeEventListener("keydown", onShortcut);
-  }, [handleToggleTheme]);
+  }, [currentUser, isOwnerAdmin]);
 
-  const triggerWorkspaceSync = useCallback(async () => {
-    if (!currentUser) return;
+  const refreshOtexProjects = useCallback(async () => {
     try {
-      const snap = scrubDeletedFromSnapshot(await api.exportWorkspace(), currentUser.id);
-      if (hasOptionalCookieConsent(cookieConsent.status)) {
-        await saveWorkspaceSnapshotToBrowser(snap, currentUser.id);
-      }
-      if (firebaseUid) {
-        await syncWorkspaceSnapshotToCloud(firebaseUid, snap);
-      }
+      const res = await api.otex.listProjects();
+      setOtexProjects(res.projects || []);
     } catch {
-      // Best-effort snapshot sync
+      // Leave existing list intact on transient errors
     }
-  }, [currentUser, firebaseUid, cookieConsent.status]);
-
-  const handleCloudConversationDeleted = useCallback(async (id: number) => {
-    if (!currentUser) return;
-    try {
-      recordDeletedConvTombstone(currentUser.id, id);
-      if (firebaseUid) {
-        await deleteCloudConversation(firebaseUid, id).catch(() => {});
-      }
-      const snap = scrubDeletedFromSnapshot(await api.exportWorkspace(), currentUser.id, [id]);
-      if (hasOptionalCookieConsent(cookieConsent.status)) {
-        await saveWorkspaceSnapshotToBrowser(snap, currentUser.id);
-      }
-      if (firebaseUid) {
-        await syncWorkspaceSnapshotToCloud(firebaseUid, snap);
-      }
-    } catch {
-      // Best-effort sync
-    }
-  }, [currentUser, firebaseUid, cookieConsent.status]);
-
-  const handleAllConversationsCleared = useCallback(async () => {
-    if (!currentUser) return;
-    try {
-      const prevIds = conversations.map((c) => c.id);
-      recordHistoryClearedTombstone(currentUser.id, prevIds);
-      setConversations([]);
-      setActiveConversationId(null);
-      await clearWorkspaceSnapshotFromBrowser(currentUser.id);
-      if (firebaseUid) {
-        await deleteAllCloudConversations(firebaseUid).catch(() => {});
-      }
-      const snap = scrubDeletedFromSnapshot(await api.exportWorkspace(), currentUser.id, prevIds);
-      if (hasOptionalCookieConsent(cookieConsent.status)) {
-        await saveWorkspaceSnapshotToBrowser(snap, currentUser.id);
-      }
-    } catch {
-      // Best-effort sync
-    }
-  }, [currentUser, firebaseUid, conversations, cookieConsent.status]);
-
-  const handleCloudConversationCleared = useCallback(async (id: number) => {
-    if (!currentUser) return;
-    try {
-      if (firebaseUid) {
-        await clearCloudConversationMessages(firebaseUid, id).catch(() => {});
-      }
-      const snap = await api.exportWorkspace();
-      await saveWorkspaceSnapshotToBrowser(snap, currentUser.id);
-      if (firebaseUid) {
-        await syncWorkspaceSnapshotToCloud(firebaseUid, snap);
-      }
-    } catch {
-      // Best-effort sync
-    }
-  }, [currentUser, firebaseUid]);
-
-  const handleQuotaUpdated = useCallback((next: Partial<QuotaState>) => {
-    setQuota((prev) => ({
-      plan: next.plan ?? prev.plan,
-      game_studio_unlocked:
-        typeof next.game_studio_unlocked === "boolean" ? next.game_studio_unlocked : prev.game_studio_unlocked,
-      otex_code_unlocked:
-        typeof next.otex_code_unlocked === "boolean" ? next.otex_code_unlocked : prev.otex_code_unlocked,
-      daily_used: typeof next.daily_used === "number" ? next.daily_used : prev.daily_used,
-      daily_limit: typeof next.daily_limit === "number" ? next.daily_limit : prev.daily_limit,
-      tokens_used: typeof next.tokens_used === "number" ? next.tokens_used : prev.tokens_used,
-      tokens_limit: typeof next.tokens_limit === "number" ? next.tokens_limit : prev.tokens_limit,
-      images_used: typeof next.images_used === "number" ? next.images_used : prev.images_used,
-      images_limit: typeof next.images_limit === "number" ? next.images_limit : prev.images_limit,
-    }));
   }, []);
 
   const refreshHealthAndSettings = useCallback(async () => {
@@ -405,9 +298,7 @@ export default function App() {
 
   const refreshSessionQuota = useCallback(async () => {
     const me = await api.getMe();
-    if (me.user) {
-      setCurrentUser(me.user);
-    }
+    if (me.user) setCurrentUser(me.user);
     setQuota({
       plan: me.plan || "pro",
       game_studio_unlocked: Boolean(me.game_studio_unlocked ?? me.user?.game_studio_unlocked),
@@ -447,14 +338,132 @@ export default function App() {
       refreshConversations(),
       refreshDocuments(),
       refreshAuditLogs(),
+      refreshOtexProjects(),
     ]);
   }, [
     refreshHealthAndSettings,
     refreshConversations,
     refreshDocuments,
     refreshAuditLogs,
+    refreshOtexProjects,
   ]);
 
+  useEffect(() => {
+    const bridge = window.otenDesktop;
+    if (!bridge) return;
+    return bridge.onMenuAction((action) => {
+      if (action === "open-settings") setActiveTab("settings");
+      else if (action === "check-updates") {
+        void desktop.checkForUpdates();
+        setActiveTab("settings");
+      } else if (action === "new-chat") {
+        setActiveTab("chat");
+        if (currentUser) {
+          void api
+            .createConversation("New Chat")
+            .then((res) => {
+              setActiveConversationId(res.conversation.id);
+              void refreshConversations();
+            })
+            .catch(() => {});
+        }
+      }
+    });
+  }, [currentUser, desktop.checkForUpdates, refreshConversations]);
+
+  const triggerWorkspaceSync = useCallback(async () => {
+    if (!currentUser) return;
+    try {
+      const snap = scrubDeletedFromSnapshot(await api.exportWorkspace(), currentUser.id);
+      if (hasOptionalCookieConsent(cookieConsent.status)) {
+        await saveWorkspaceSnapshotToBrowser(snap, currentUser.id);
+      }
+      if (firebaseUid) {
+        await syncWorkspaceSnapshotToCloud(firebaseUid, snap);
+      }
+    } catch {
+      // Best-effort snapshot sync
+    }
+  }, [currentUser, firebaseUid, cookieConsent.status]);
+
+  const handleCloudConversationDeleted = useCallback(
+    async (id: number) => {
+      if (!currentUser) return;
+      try {
+        recordDeletedConvTombstone(currentUser.id, id);
+        if (firebaseUid) {
+          await deleteCloudConversation(firebaseUid, id).catch(() => {});
+        }
+        const snap = scrubDeletedFromSnapshot(await api.exportWorkspace(), currentUser.id, [id]);
+        if (hasOptionalCookieConsent(cookieConsent.status)) {
+          await saveWorkspaceSnapshotToBrowser(snap, currentUser.id);
+        }
+        if (firebaseUid) {
+          await syncWorkspaceSnapshotToCloud(firebaseUid, snap);
+        }
+      } catch {
+        // Best-effort sync
+      }
+    },
+    [currentUser, firebaseUid, cookieConsent.status]
+  );
+
+  const handleAllConversationsCleared = useCallback(async () => {
+    if (!currentUser) return;
+    try {
+      const prevIds = conversations.map((c) => c.id);
+      recordHistoryClearedTombstone(currentUser.id, prevIds);
+      setConversations([]);
+      setActiveConversationId(null);
+      await clearWorkspaceSnapshotFromBrowser(currentUser.id);
+      if (firebaseUid) {
+        await deleteAllCloudConversations(firebaseUid).catch(() => {});
+      }
+      const snap = scrubDeletedFromSnapshot(await api.exportWorkspace(), currentUser.id, prevIds);
+      if (hasOptionalCookieConsent(cookieConsent.status)) {
+        await saveWorkspaceSnapshotToBrowser(snap, currentUser.id);
+      }
+    } catch {
+      // Best-effort sync
+    }
+  }, [currentUser, firebaseUid, conversations, cookieConsent.status]);
+
+  const handleCloudConversationCleared = useCallback(
+    async (id: number) => {
+      if (!currentUser) return;
+      try {
+        if (firebaseUid) {
+          await clearCloudConversationMessages(firebaseUid, id).catch(() => {});
+        }
+        const snap = await api.exportWorkspace();
+        await saveWorkspaceSnapshotToBrowser(snap, currentUser.id);
+        if (firebaseUid) {
+          await syncWorkspaceSnapshotToCloud(firebaseUid, snap);
+        }
+      } catch {
+        // Best-effort sync
+      }
+    },
+    [currentUser, firebaseUid]
+  );
+
+  const handleQuotaUpdated = useCallback((next: Partial<QuotaState>) => {
+    setQuota((prev) => ({
+      plan: next.plan ?? prev.plan,
+      game_studio_unlocked:
+        typeof next.game_studio_unlocked === "boolean" ? next.game_studio_unlocked : prev.game_studio_unlocked,
+      otex_code_unlocked:
+        typeof next.otex_code_unlocked === "boolean" ? next.otex_code_unlocked : prev.otex_code_unlocked,
+      daily_used: typeof next.daily_used === "number" ? next.daily_used : prev.daily_used,
+      daily_limit: typeof next.daily_limit === "number" ? next.daily_limit : prev.daily_limit,
+      tokens_used: typeof next.tokens_used === "number" ? next.tokens_used : prev.tokens_used,
+      tokens_limit: typeof next.tokens_limit === "number" ? next.tokens_limit : prev.tokens_limit,
+      images_used: typeof next.images_used === "number" ? next.images_used : prev.images_used,
+      images_limit: typeof next.images_limit === "number" ? next.images_limit : prev.images_limit,
+    }));
+  }, []);
+
+  // Auth Bootstrap
   useEffect(() => {
     setUnauthorizedHandler(() => {
       setAuthToken(null);
@@ -488,10 +497,7 @@ export default function App() {
         try {
           const ds = await window.otenDesktop.getSettings();
           if (ds.backendUrl) setApiBaseUrl(ds.backendUrl);
-          if (ds.theme === "light" || ds.theme === "charcoal") {
-            setTheme(ds.theme);
-            applyDocumentTheme(ds.theme);
-          }
+          applyDocumentTheme("charcoal");
           const savedToken = await window.otenDesktop.loadAuthToken();
           if (savedToken) setAuthToken(savedToken);
         } catch {
@@ -591,6 +597,7 @@ export default function App() {
     };
   }, []);
 
+  // Load workspace data once signed in
   useEffect(() => {
     if (!currentUser) return;
     let active = true;
@@ -603,6 +610,7 @@ export default function App() {
           refreshDocuments(),
           refreshAuditLogs(),
           api.privacy.getCookieConsent().catch(() => null),
+          refreshOtexProjects(),
         ]);
         if (!active) return;
         if (serverConsent && (serverConsent.status === "all" || serverConsent.status === "essential")) {
@@ -647,8 +655,7 @@ export default function App() {
         if (
           serverLooksFresh &&
           snapshotToRestore &&
-          (snapshotToRestore.messages.length > 0 ||
-            snapshotToRestore.conversations.length > 1)
+          (snapshotToRestore.messages.length > 0 || snapshotToRestore.conversations.length > 1)
         ) {
           const restored = await api.restoreWorkspace(snapshotToRestore, "auto");
           if (restored.restored && active) {
@@ -661,7 +668,6 @@ export default function App() {
         // Errors surfaced per-panel
       }
     })();
-
     return () => {
       active = false;
     };
@@ -672,6 +678,7 @@ export default function App() {
     refreshConversations,
     refreshDocuments,
     refreshAuditLogs,
+    refreshOtexProjects,
     refreshAllWorkspace,
     triggerWorkspaceSync,
   ]);
@@ -679,6 +686,17 @@ export default function App() {
   useEffect(() => {
     saveUiState({ activeTab, activeConversationId });
   }, [activeTab, activeConversationId]);
+
+  const openSettingsSection = useCallback(
+    (section: SettingsSectionId) => {
+      setSettingsSection(section);
+      setActiveTab("settings");
+      setMobileMenuOpen(false);
+      refreshAuditLogs().catch(() => {});
+      if (section === "pricing") refreshSessionQuota().catch(() => {});
+    },
+    [refreshAuditLogs, refreshSessionQuota]
+  );
 
   useEffect(() => {
     if (!currentUser) return;
@@ -695,15 +713,15 @@ export default function App() {
           await api.verifyStripeSession(sessionId);
           if (!active) return;
           await refreshSessionQuota();
-          setActiveTab("plans");
+          openSettingsSection("pricing");
         } else if (provider === "paypal" && paypalOrderId) {
           await api.capturePayPalOrder(paypalOrderId);
           if (!active) return;
           await refreshSessionQuota();
-          setActiveTab("plans");
+          openSettingsSection("pricing");
         }
       } catch {
-        if (active) setActiveTab("plans");
+        if (active) openSettingsSection("pricing");
       } finally {
         window.history.replaceState({}, "", window.location.pathname);
       }
@@ -711,7 +729,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [currentUser, refreshSessionQuota]);
+  }, [currentUser, openSettingsSection, refreshSessionQuota]);
 
   useEffect(() => {
     if (!currentUser) return;
@@ -719,9 +737,7 @@ export default function App() {
       triggerWorkspaceSync().catch(() => {});
     };
     const handleVisibility = () => {
-      if (document.visibilityState === "hidden") {
-        syncNow();
-      }
+      if (document.visibilityState === "hidden") syncNow();
     };
     const intervalId = window.setInterval(syncNow, 30_000);
     document.addEventListener("visibilitychange", handleVisibility);
@@ -733,24 +749,54 @@ export default function App() {
     };
   }, [currentUser, triggerWorkspaceSync]);
 
-  const handleSelectTab = (tab: NavTab) => {
-    setActiveTab(tab);
-    setMobileMenuOpen(false);
-    if (tab === "settings") refreshAuditLogs().catch(() => {});
-    if (tab === "plans") refreshSessionQuota().catch(() => {});
-  };
+  const handleSelectTab = useCallback(
+    (tab: NavTab) => {
+      setActiveTab(tab);
+      setMobileMenuOpen(false);
+      if (tab === "settings") refreshAuditLogs().catch(() => {});
+      if (tab === "projects" || tab === "home") refreshOtexProjects().catch(() => {});
+    },
+    [refreshAuditLogs, refreshOtexProjects]
+  );
 
-  const handleAuthenticated = (payload: {
-    token: string;
-    user: AuthUser;
-    firebaseUid?: string;
-  } & QuotaState) => {
+  const handleOpenProjectInIde = useCallback((projectId: number | null) => {
+    if (projectId && projectId > 0) setOtexExternalProjectId(projectId);
+    setActiveTab("otex");
+    setMobileMenuOpen(false);
+  }, []);
+
+  const handleOpenConversationInChat = useCallback((conversationId: number) => {
+    setActiveConversationId(conversationId);
+    setActiveTab("chat");
+    setMobileMenuOpen(false);
+  }, []);
+
+  const handleCreateNewChat = useCallback(async () => {
+    setActiveTab("chat");
+    setMobileMenuOpen(false);
+    try {
+      const res = await api.createConversation("New Chat");
+      setActiveConversationId(res.conversation.id);
+      await refreshConversations();
+    } catch {
+      // Handled inside ChatPanel
+    }
+  }, [refreshConversations]);
+
+  const handleAuthenticated = (
+    payload: {
+      token: string;
+      user: AuthUser;
+      firebaseUid?: string;
+    } & QuotaState
+  ) => {
     setAuthToken(payload.token);
     if (window.otenDesktop && payload.token) {
       void window.otenDesktop.saveAuthToken(payload.token).catch(() => {});
     }
     if (payload.firebaseUid) setFirebaseUid(payload.firebaseUid);
     setCurrentUser(payload.user);
+    setActiveTab("home");
     setQuota({
       plan: payload.plan || payload.user.plan || "pro",
       game_studio_unlocked: Boolean(payload.game_studio_unlocked ?? payload.user.game_studio_unlocked),
@@ -781,6 +827,7 @@ export default function App() {
     setAuthToken(null);
     setCurrentUser(null);
     setConversations([]);
+    setOtexProjects([]);
     setActiveConversationId(null);
     setDocuments([]);
     setAuditLogs([]);
@@ -796,9 +843,7 @@ export default function App() {
     <TitleBar
       platform={desktop.info?.platform}
       isMaximized={desktop.isMaximized}
-      theme={theme}
       updateState={desktop.updateState}
-      onToggleTheme={handleToggleTheme}
       onMinimize={() => void desktop.minimizeWindow()}
       onToggleMaximize={() => void desktop.toggleMaximizeWindow()}
       onClose={() => void desktop.closeWindow()}
@@ -808,11 +853,23 @@ export default function App() {
 
   if (!authChecked) {
     return (
-      <div className="h-screen bg-[var(--j-bg)] oten-ambient text-[var(--j-text)] flex flex-col overflow-hidden">
+      <div className="h-screen bg-[var(--j-bg)] text-[var(--j-text)] flex flex-col overflow-hidden relative">
+        <AmbientVolumetricLayer />
         {desktopTitleBar}
-        <div className="flex-1 min-h-0 flex flex-col items-center justify-center gap-3 text-sm text-[var(--j-text-dim)]">
-          <img src="/assets/oten-logo-transparent.png" alt="OTen" className="w-14 h-14 object-contain animate-pulse" />
-          <span className="font-display tracking-tight">Loading OTen...</span>
+        <div className="relative z-10 flex-1 min-h-0 flex flex-col items-center justify-center gap-6 oten-slow-fade">
+          <div className="oten-ready-icon-stage">
+            <span aria-hidden="true" className="oten-ready-ring-outer" />
+            <span aria-hidden="true" className="oten-ready-ring-inner" />
+            <img
+              src="/assets/oten-logo.png"
+              alt="OTen"
+              className="relative z-10 w-16 h-16 object-contain dark:brightness-100 brightness-0 drop-shadow-[0_0_24px_rgba(226,232,240,0.42)]"
+            />
+          </div>
+          <div className="flex flex-col items-center gap-1.5">
+            <span className="font-display text-xl font-semibold tracking-tight oten-silver-text">OTen Studio</span>
+            <span className="text-xs text-[var(--j-text-faint)]">Initializing dark liquid glass workspace</span>
+          </div>
         </div>
       </div>
     );
@@ -843,7 +900,6 @@ export default function App() {
             aiOnline={aiOnline}
             theme={theme}
             snowEnabled={snowEnabled}
-            onToggleTheme={handleToggleTheme}
             onToggleSnow={handleToggleSnow}
             onOpenAuth={handleOpenWebAuth}
           />
@@ -855,7 +911,8 @@ export default function App() {
 
     if (desktop.isDesktop) {
       return (
-        <div className="h-screen bg-[var(--j-bg)] oten-ambient text-[var(--j-text)] flex flex-col overflow-hidden">
+        <div className="h-screen bg-[var(--j-bg)] text-[var(--j-text)] flex flex-col overflow-hidden relative">
+          <AmbientVolumetricLayer />
           {desktopTitleBar}
           <SnowfallOverlay enabled={snowEnabled} />
           <AuthScreen
@@ -900,27 +957,93 @@ export default function App() {
     );
   }
 
-  const activeNavLabel = uiCopy.nav[activeTab] ?? uiCopy.nav.chat;
-  const ActiveTabIcon = NAV_ICONS.find((n) => n.id === activeTab)?.icon ?? MessageSquare;
+  if (!desktop.isDesktop && showWebsite) {
+    return (
+      <>
+        <SnowfallOverlay enabled={snowEnabled} />
+        <PublicWebsite
+          aiOnline={aiOnline}
+          isAuthenticated={true}
+          userName={currentUser.name}
+          userEmail={currentUser.email}
+          userPlan={quota.plan}
+          theme={theme}
+          snowEnabled={snowEnabled}
+          onToggleSnow={handleToggleSnow}
+          onOpenAuth={(mode) => {
+            setShowWebsite(false);
+            handleOpenWebAuth(mode);
+          }}
+          onOpenWorkspace={() => setShowWebsite(false)}
+          onLogout={async () => {
+            setShowWebsite(false);
+            await handleLogout();
+          }}
+        />
+        {cookieBannerAndModal}
+        <OfflineIndicator />
+      </>
+    );
+  }
+
+  const activeNavLabel = uiCopy.nav[activeTab] ?? uiCopy.nav.home;
+  const ActiveTabIcon = ALL_NAV.find((n) => n.id === activeTab)?.icon ?? LayoutGrid;
   const shellDir = settings.default_language === "arabic" ? "rtl" : "ltr";
 
-  const sidebarContent = (
-    <div className="flex flex-col h-full bg-[var(--j-bg-sub)]">
-      {/* Brand Header */}
+  const renderNavGroup = (items: typeof PRIMARY_NAV, label: string, scope: string) => (
+    <div className="space-y-0.5">
+      {!sidebarCollapsed && (
+        <div className="px-3 pb-1 pt-2 text-[11px] font-medium text-[var(--j-text-faint)]">{label}</div>
+      )}
+      {items.map((item) => {
+        const Icon = item.icon;
+        const active = activeTab === item.id;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => handleSelectTab(item.id)}
+            title={sidebarCollapsed ? uiCopy.nav[item.id] : undefined}
+            className={`relative w-full flex items-center rounded-xl text-[13px] whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              sidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-2.5 px-3 py-2"
+            } ${
+              active
+                ? "text-[var(--j-text)] font-medium"
+                : "text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)]"
+            }`}
+          >
+            {active && (
+              <motion.span
+                layoutId={`oten-v2-dock-${scope}`}
+                transition={{ duration: 0.36, ease: OTEN_SLOW_EASE }}
+                className="absolute inset-0 rounded-xl bg-[var(--j-surface-active)] border border-[var(--j-border-strong)] shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]"
+              />
+            )}
+            <Icon className="w-4 h-4 shrink-0 relative z-10" />
+            {!sidebarCollapsed && <span className="truncate relative z-10">{uiCopy.nav[item.id]}</span>}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  const dockContent = (
+    <div className="flex flex-col h-full">
+      {/* Brand Lockup */}
       <div
-        className={`h-12 border-b border-[var(--j-border)] flex items-center shrink-0 ${
-          sidebarCollapsed ? "justify-center px-2" : "justify-between px-3.5 gap-2"
+        className={`h-14 border-b border-[var(--j-border)] flex items-center shrink-0 ${
+          sidebarCollapsed ? "justify-center px-2" : "justify-between px-4 gap-2"
         }`}
       >
         <button
           type="button"
-          onClick={() => handleSelectTab("chat")}
-          className="flex items-center gap-2 min-w-0 cursor-pointer"
-          title="OTen"
+          onClick={() => handleSelectTab("home")}
+          className="flex items-center gap-2.5 min-w-0 cursor-pointer group"
+          title="OTen Studio"
         >
-          <OTenLogoMark />
+          <OTenLogoMark size={28} />
           {!sidebarCollapsed && (
-            <span className="font-display text-sm font-bold tracking-tight text-[var(--j-text)] whitespace-nowrap">
+            <span className="font-display text-[16px] font-semibold tracking-tight oten-silver-text whitespace-nowrap">
               OTen
             </span>
           )}
@@ -929,51 +1052,28 @@ export default function App() {
           <button
             type="button"
             onClick={() => setSidebarCollapsed(true)}
-            title="Collapse sidebar"
-            aria-label="Collapse sidebar"
-            className="hidden md:flex w-7 h-7 rounded-md items-center justify-center text-[var(--j-text-faint)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] shrink-0 cursor-pointer"
+            title="Collapse dock"
+            aria-label="Collapse dock"
+            className="hidden md:flex w-7 h-7 rounded-lg items-center justify-center text-[var(--j-text-faint)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] shrink-0 cursor-pointer"
           >
             <PanelLeftClose className="w-4 h-4" />
           </button>
         )}
       </div>
 
-      {/* Primary Navigation */}
-      <nav className="p-2.5 space-y-0.5 flex-1 overflow-y-auto">
-        {!sidebarCollapsed && (
-          <div className="px-2.5 pb-1.5 pt-1 text-[11px] font-medium text-[var(--j-text-faint)]">
-            Workspace
-          </div>
-        )}
-        {NAV_ICONS.map((item) => {
-          const Icon = item.icon;
-          const active = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => handleSelectTab(item.id)}
-              title={sidebarCollapsed ? uiCopy.nav[item.id] : undefined}
-              className={`w-full flex items-center rounded-lg text-[13px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                sidebarCollapsed ? "justify-center px-0 py-2" : "gap-2.5 px-2.5 py-2"
-              } ${
-                active
-                  ? "bg-[var(--j-accent-soft)] text-[var(--j-accent-text)] font-semibold"
-                  : "text-[var(--j-text-dim)] hover:bg-[var(--j-surface-hover)] hover:text-[var(--j-text)]"
-              }`}
-            >
-              <Icon className="w-4 h-4 shrink-0" />
-              {!sidebarCollapsed && <span className="truncate">{uiCopy.nav[item.id]}</span>}
-            </button>
-          );
-        })}
+      {/* Navigation Groups */}
+      <nav className="p-2.5 flex-1 overflow-y-auto space-y-3">
+        {renderNavGroup(PRIMARY_NAV, "Workspace", "primary")}
+        <div className="border-t border-[var(--j-border)] pt-2">
+          {renderNavGroup(SYSTEM_NAV, "Studio", "primary")}
+        </div>
 
         {sidebarCollapsed && (
           <button
             type="button"
             onClick={() => setSidebarCollapsed(false)}
-            title="Expand sidebar"
-            aria-label="Expand sidebar"
+            title="Expand dock"
+            aria-label="Expand dock"
             className="hidden md:flex w-full justify-center py-2 mt-2 rounded-lg text-[var(--j-text-faint)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] cursor-pointer"
           >
             <PanelLeftOpen className="w-4 h-4" />
@@ -981,7 +1081,7 @@ export default function App() {
         )}
       </nav>
 
-      {/* Quiet Utility Links + Account Row */}
+      {/* Bottom Utilities & Account */}
       <div className="p-2.5 border-t border-[var(--j-border)] shrink-0 space-y-1">
         {!desktop.isDesktop && (
           <button
@@ -1021,18 +1121,20 @@ export default function App() {
           {!sidebarCollapsed && <ExternalLink className="w-3 h-3 shrink-0 opacity-60" />}
         </a>
 
-        <div className={`pt-2 mt-1 border-t border-[var(--j-border)] flex items-center ${sidebarCollapsed ? "justify-center" : "justify-between gap-2 px-1"}`}>
+        <div
+          className={`pt-2 mt-1 border-t border-[var(--j-border)] flex items-center ${
+            sidebarCollapsed ? "justify-center" : "justify-between gap-2 px-1"
+          }`}
+        >
           <button
             type="button"
-            onClick={() => handleSelectTab("profile")}
-            title={sidebarCollapsed ? `${currentUser.name} — View Profile` : "View Profile"}
-            className={`flex items-center gap-2 min-w-0 text-start rounded-lg transition-colors hover:bg-[var(--j-surface-hover)] cursor-pointer ${
+            onClick={() => openSettingsSection("profile")}
+            title={sidebarCollapsed ? `${currentUser.name} — Profile` : "Open Profile in Settings"}
+            className={`flex items-center gap-2.5 min-w-0 text-start rounded-xl transition-colors hover:bg-[var(--j-surface-hover)] cursor-pointer ${
               sidebarCollapsed ? "p-1" : "flex-1 px-1.5 py-1 -ms-1"
             }`}
           >
-            <div
-              className="w-7 h-7 rounded-full bg-[var(--j-accent-soft)] text-[var(--j-accent-text)] text-[11px] font-semibold flex items-center justify-center shrink-0"
-            >
+            <div className="w-7 h-7 rounded-full bg-[var(--j-accent-soft)] border border-[var(--j-border-strong)] text-[var(--j-accent-text)] text-[11px] font-semibold flex items-center justify-center shrink-0">
               {getInitials(currentUser.name)}
             </div>
             {!sidebarCollapsed && (
@@ -1048,7 +1150,7 @@ export default function App() {
               type="button"
               onClick={handleLogout}
               title="Sign out"
-              className="w-7 h-7 rounded-md flex items-center justify-center text-[var(--j-text-faint)] hover:text-red-500 hover:bg-red-500/10 shrink-0 cursor-pointer"
+              className="w-7 h-7 rounded-lg flex items-center justify-center text-[var(--j-text-faint)] hover:text-red-400 hover:bg-red-500/10 shrink-0 cursor-pointer"
               aria-label="Sign out"
             >
               <LogOut className="w-3.5 h-3.5" />
@@ -1059,284 +1161,377 @@ export default function App() {
     </div>
   );
 
-  if (!desktop.isDesktop && showWebsite) {
-    return (
-      <>
-        <SnowfallOverlay enabled={snowEnabled} />
-        <PublicWebsite
-          aiOnline={aiOnline}
-          isAuthenticated={true}
-          userName={currentUser.name}
-          userEmail={currentUser.email}
-          userPlan={quota.plan}
-          theme={theme}
-          snowEnabled={snowEnabled}
-          onToggleTheme={handleToggleTheme}
-          onToggleSnow={handleToggleSnow}
-          onOpenAuth={(mode) => {
-            setShowWebsite(false);
-            handleOpenWebAuth(mode);
-          }}
-          onOpenWorkspace={() => setShowWebsite(false)}
-          onLogout={async () => {
-            setShowWebsite(false);
-            await handleLogout();
-          }}
-        />
-        {cookieBannerAndModal}
-        <OfflineIndicator />
-      </>
-    );
-  }
-
   return (
-    <div dir={shellDir} className="h-screen bg-[var(--j-bg)] text-[var(--j-text)] flex flex-col overflow-hidden">
-      {desktop.isDesktop && (
-        <TitleBar
-          platform={desktop.info?.platform}
-          isMaximized={desktop.isMaximized}
-          theme={theme}
-          updateState={desktop.updateState}
-          onToggleTheme={handleToggleTheme}
-          onMinimize={() => void desktop.minimizeWindow()}
-          onToggleMaximize={() => void desktop.toggleMaximizeWindow()}
-          onClose={() => void desktop.closeWindow()}
-          onInstallUpdate={() => void desktop.installUpdate()}
-        />
-      )}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
+    <div dir={shellDir} className="h-screen bg-[var(--j-canvas)] oten-ambient text-[var(--j-text)] flex flex-col overflow-hidden relative">
+      <AmbientVolumetricLayer />
+      {desktopTitleBar}
       <SnowfallOverlay enabled={snowEnabled} />
-      {/* Desktop Sidebar */}
-      <aside
-        className={`hidden md:block shrink-0 border-e border-[var(--j-border)] transition-[width] duration-150 ${
-          sidebarCollapsed ? "w-[60px]" : "w-[224px]"
-        }`}
-      >
-        {sidebarContent}
-      </aside>
 
-      {/* Mobile Drawer */}
-      {mobileMenuOpen && (
-        <div className="fixed inset-0 z-40 flex md:hidden">
-          <div className="w-64 border-e border-[var(--j-border)] h-full shadow-2xl">{sidebarContent}</div>
-          <div className="flex-1 bg-black/60 backdrop-blur-xs" onClick={() => setMobileMenuOpen(false)} />
-        </div>
-      )}
+      <div className="relative z-10 flex-1 min-h-0 flex p-2 sm:p-2.5 gap-2 sm:gap-2.5 overflow-hidden">
+        {/* Desktop Floating Glass Dock */}
+        <motion.aside
+          animate={{ width: sidebarCollapsed ? 68 : 228 }}
+          transition={{ duration: 0.42, ease: OTEN_EASE }}
+          className="hidden md:flex flex-col shrink-0 rounded-2xl oten-dock overflow-hidden"
+        >
+          {dockContent}
+        </motion.aside>
 
-      {/* Main Content Shell */}
-      <div className="flex-1 flex flex-col min-w-0 min-h-0">
-        {/* Clean Breadcrumb Top Header */}
-        <header className="h-12 shrink-0 border-b border-[var(--j-border)] px-3 sm:px-5 flex items-center justify-between gap-4 bg-[var(--j-bg)]">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <button
-              onClick={() => setMobileMenuOpen((v) => !v)}
-              className="md:hidden w-8 h-8 flex items-center justify-center rounded-lg border border-[var(--j-border)] text-[var(--j-text)] shrink-0"
-              aria-label="Toggle navigation"
+        {/* Mobile Floating Drawer */}
+        <AnimatePresence>
+          {mobileMenuOpen && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.25 }}
+              className="fixed inset-0 z-40 flex md:hidden p-2 bg-black/65 backdrop-blur-md"
+              onClick={() => setMobileMenuOpen(false)}
             >
-              {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
-            </button>
-            <div className="flex items-center gap-2 min-w-0 text-xs">
-              <span className="hidden sm:inline text-[var(--j-text-faint)] font-medium">OTen</span>
-              <span className="hidden sm:inline text-[var(--j-text-faint)]">/</span>
-              <ActiveTabIcon className="w-3.5 h-3.5 text-[var(--j-accent-text)] shrink-0" />
-              <span className="font-display text-sm font-semibold text-[var(--j-text)] whitespace-nowrap">
-                {activeNavLabel}
-              </span>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 text-xs text-[var(--j-text-dim)] shrink-0">
-            <button
-              type="button"
-              onClick={() => handleSelectTab("plans")}
-              className="hidden sm:inline-flex items-center gap-1.5 text-xs font-medium text-[var(--j-text-dim)] hover:text-[var(--j-text)] whitespace-nowrap cursor-pointer px-2 py-1 rounded-md hover:bg-[var(--j-surface-hover)]"
-            >
-              <span>{quota.plan === "pro" ? "OTen Pro" : "OTen Standard"}</span>
-            </button>
-            <span className="hidden">
-              {quota.daily_used}/{quota.daily_limit} msg · {formatCompactCount(quota.tokens_used)}/
-              {formatCompactCount(quota.tokens_limit)} tok · {quota.images_used}/{quota.images_limit} vis ·{" "}
-              {settings.ai_model} · {aiOnline ? uiCopy.aiReady : uiCopy.serverSetupNeeded}
-            </span>
-            <button
-              type="button"
-              onClick={handleToggleSnow}
-              title={snowEnabled ? "Disable ambient snow" : "Enable ambient snow"}
-              aria-pressed={snowEnabled}
-              className={`w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer transition-colors ${
-                snowEnabled
-                  ? "bg-[var(--j-accent-soft)] text-[var(--j-accent-text)]"
-                  : "text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)]"
-              }`}
-            >
-              <Snowflake className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={handleToggleTheme}
-              title={theme === "light" ? "Switch to Dark theme" : "Switch to Light theme"}
-              aria-label="Toggle theme"
-              className="w-8 h-8 rounded-lg text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] flex items-center justify-center cursor-pointer"
-            >
-              {theme === "light" ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
-            </button>
-          </div>
-        </header>
-
-        {/* Active View */}
-        <main className="flex-1 flex flex-col min-h-0">
-          {activeTab === "chat" && (
-            <ChatPanel
-              conversations={conversations}
-              activeConversationId={activeConversationId}
-              onSelectConversation={setActiveConversationId}
-              onRefreshConversations={async () => {
-                await refreshConversations();
-              }}
-              documents={documents}
-              onRefreshDocuments={refreshDocuments}
-              defaultLanguage={settings.default_language}
-              defaultTts={settings.tts_enabled}
-              activeModel={settings.ai_model}
-              isOwner={isOwnerAdmin}
-              thinkingLevel={settings.thinking_level || "auto"}
-              onSettingsUpdated={refreshHealthAndSettings}
-              userPlan={quota.plan}
-              onWorkspaceMutated={triggerWorkspaceSync}
-              onConversationCleared={handleCloudConversationCleared}
-              onConversationDeleted={handleCloudConversationDeleted}
-              onAllConversationsCleared={handleAllConversationsCleared}
-              onQuotaUpdated={handleQuotaUpdated}
-              onOpenPlugins={() => handleSelectTab("plugins")}
-            />
+              <motion.div
+                initial={{ x: -24, opacity: 0 }}
+                animate={{ x: 0, opacity: 1 }}
+                exit={{ x: -24, opacity: 0 }}
+                transition={{ duration: 0.34, ease: OTEN_EASE }}
+                onClick={(e) => e.stopPropagation()}
+                className="w-64 rounded-2xl oten-dock h-full overflow-hidden"
+              >
+                {dockContent}
+              </motion.div>
+            </motion.div>
           )}
+        </AnimatePresence>
 
-          {activeTab === "otex" && (
-            <OtexCodePanel
-              onOpenPlans={() => handleSelectTab("plans")}
-              onOpenPlugins={() => handleSelectTab("plugins")}
-              onRefreshSession={refreshSessionQuota}
-            />
-          )}
-
-          {activeTab === "plans" && (
-            <PricingPanel
-              isAuthenticated={true}
-              quota={quota}
-              userId={currentUser.id}
-              userEmail={currentUser.email}
-              onRefreshSession={refreshSessionQuota}
-              onOpenOtex={() => handleSelectTab("otex")}
-            />
-          )}
-
-          {activeTab === "plugins" && (
-            <div className="flex-1 overflow-y-auto p-5 lg:p-8 bg-[var(--j-bg)]">
-              <div className="max-w-4xl mx-auto">
-                <PluginsSection />
+        {/* Right Column: Floating Command Bar + Floating Stage Frame */}
+        <div className="flex-1 flex flex-col min-w-0 min-h-0 gap-2 sm:gap-2.5">
+          {/* Floating Liquid Glass Command Header */}
+          <header className="h-12 shrink-0 rounded-2xl oten-command-bar px-3 sm:px-4 flex items-center justify-between gap-3 relative z-20">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen((v) => !v)}
+                className="md:hidden w-8 h-8 flex items-center justify-center rounded-lg border border-[var(--j-border)] bg-[var(--j-surface)] text-[var(--j-text)] shrink-0 cursor-pointer"
+                aria-label="Toggle navigation"
+              >
+                {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+              </button>
+              <div className="flex items-center gap-2 min-w-0 text-xs">
+                <span className="hidden sm:inline text-[var(--j-text-faint)] font-medium">OTen</span>
+                <span className="hidden sm:inline text-[var(--j-text-faint)]">/</span>
+                <ActiveTabIcon className="w-3.5 h-3.5 text-[var(--j-accent-text)] shrink-0" />
+                <span className="font-display text-sm font-semibold text-[var(--j-text)] whitespace-nowrap">
+                  {activeNavLabel}
+                </span>
               </div>
             </div>
-          )}
 
-          {activeTab === "profile" && (
-            <ProfileSection
-              fallbackUser={{
-                name: currentUser.name,
-                email: currentUser.email,
-                plan: quota.plan,
-                created_at: currentUser.created_at,
-              }}
-              firebaseUid={firebaseUid}
-              firebaseCreatedAt={firebaseCreatedAt}
-              onProfileUpdated={(updatedName) => {
-                setCurrentUser((prev) => (prev ? { ...prev, name: updatedName } : prev));
-              }}
-              onOpenPlugins={() => handleSelectTab("plugins")}
-            />
-          )}
+            {/* Center Quick Command Palette Trigger */}
+            <button
+              type="button"
+              onClick={() => setCommandOpen(true)}
+              className="hidden sm:flex items-center justify-between gap-4 h-8 px-3 rounded-xl bg-[var(--j-surface)] hover:bg-[var(--j-surface-hover)] border border-[var(--j-border)] text-xs text-[var(--j-text-faint)] hover:text-[var(--j-text-dim)] transition-colors w-64 lg:w-80 cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-2 truncate">
+                <Search className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Search projects, chats, commands...</span>
+              </span>
+              <span className="font-mono text-[10px] shrink-0">⌘K</span>
+            </button>
 
-          {activeTab === "settings" && (
-            <SettingsPanel
-              currentUserId={currentUser.id}
-              isAdmin={isOwnerAdmin}
-              settings={settings}
-              models={models}
-              keyConfigured={aiOnline}
-              keySource={keySource}
-              auditLogs={auditLogs}
-              onRefreshAuditLogs={refreshAuditLogs}
-              onSettingsUpdated={refreshHealthAndSettings}
-              onTriggerBackupSync={triggerWorkspaceSync}
-              onDataCleared={async (scope, mode) => {
-                if (scope === "chats") {
-                  const prevIds = conversations.map((c) => c.id);
-                  const latestConvs = await refreshConversations();
-                  if (mode === "wipe-all") {
-                    recordHistoryClearedTombstone(currentUser.id, prevIds);
-                    await clearWorkspaceSnapshotFromBrowser(currentUser.id);
-                    if (firebaseUid) {
-                      await deleteAllCloudConversations(firebaseUid).catch(() => {});
-                    }
-                  } else if (firebaseUid) {
-                    await reconcileCloudConversations(
-                      firebaseUid,
-                      latestConvs.map((c) => c.id)
-                    ).catch(() => {});
-                  }
-                } else {
-                  await refreshDocuments();
-                }
-                await triggerWorkspaceSync();
-              }}
-              onAccountDeleted={async () => {
-                resetCloudSyncCache(firebaseUid);
-                if (window.otenDesktop) {
-                  void window.otenDesktop.clearAuthToken().catch(() => {});
-                }
-                await clearWorkspaceSnapshotFromBrowser(currentUser.id);
-                await signOut(auth).catch(() => {});
-                setFirebaseUid(null);
-                setAuthToken(null);
-                setCurrentUser(null);
-                setConversations([]);
-                setActiveConversationId(null);
-                setDocuments([]);
-                setAuditLogs([]);
-                setMobileMenuOpen(false);
-              }}
-              onOpenAdminTerminal={(view) => openAdminConsole(view || "overview")}
-              adminRefreshKey={adminRefreshKey}
-              theme={theme}
-              onSelectTheme={handleSelectTheme}
-              snowEnabled={snowEnabled}
-              onToggleSnow={handleToggleSnow}
-              isDesktop={desktop.isDesktop}
-              desktopInfo={desktop.info}
-              desktopSettings={desktop.settings}
-              desktopUpdateState={desktop.updateState}
-              onUpdateDesktopSettings={desktop.updateDesktopSettings}
-              onCheckDesktopUpdates={desktop.checkForUpdates}
-              onInstallDesktopUpdate={desktop.installUpdate}
-              cookieConsent={cookieConsent}
-              onUpdateCookieConsent={handleUpdateCookieConsent}
-            />
-          )}
-        </main>
-        {cookieBannerAndModal}
-        <OfflineIndicator />
-        {isOwnerAdmin && (
-          <AdminTerminalModal
-            open={adminTerminalOpen}
-            initialView={adminInitialView}
-            onStatusChange={() => setAdminRefreshKey((k) => k + 1)}
-            onClose={() => {
-              setAdminTerminalOpen(false);
-              setAdminRefreshKey((k) => k + 1);
-            }}
-          />
-        )}
+            {/* Right Actions */}
+            <div className="flex items-center gap-1.5 shrink-0 relative">
+              <button
+                type="button"
+                onClick={() => setCommandOpen(true)}
+                aria-label="Open command palette"
+                className="sm:hidden w-8 h-8 rounded-lg flex items-center justify-center text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] cursor-pointer"
+              >
+                <Search className="w-4 h-4" />
+              </button>
+
+              {isOwnerAdmin && (
+                <button
+                  type="button"
+                  onClick={() => openAdminConsole("overview")}
+                  title="Admin Console (⌘⇧A)"
+                  aria-label="Open admin console"
+                  className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] cursor-pointer"
+                >
+                  <Shield className="w-4 h-4" />
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setNotifOpen((v) => !v)}
+                aria-label="Workspace activity"
+                className={`w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer transition-colors ${
+                  notifOpen
+                    ? "bg-[var(--j-surface-active)] text-[var(--j-text)]"
+                    : "text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)]"
+                }`}
+              >
+                <Bell className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleSnow}
+                title={snowEnabled ? "Disable ambient snow" : "Enable ambient snow"}
+                aria-pressed={snowEnabled}
+                className={`w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer transition-colors ${
+                  snowEnabled
+                    ? "bg-[var(--j-accent-soft)] text-[var(--j-accent-text)]"
+                    : "text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)]"
+                }`}
+              >
+                <Snowflake className="w-4 h-4" />
+              </button>
+
+              <NotificationsPopover
+                open={notifOpen}
+                onClose={() => setNotifOpen(false)}
+                aiOnline={aiOnline}
+                projects={otexProjects}
+                conversations={conversations}
+                isAdmin={isOwnerAdmin}
+                onNavigate={handleSelectTab}
+                onOpenAdmin={() => openAdminConsole("overview")}
+              />
+            </div>
+          </header>
+
+          {/* Main Spatial Viewport Frame */}
+          <main className="flex-1 flex flex-col min-h-0 min-w-0 rounded-2xl oten-stage-frame overflow-hidden">
+            <AnimatePresence mode="wait">
+              {activeTab === "home" && (
+                <StudioPage key="page-home" keyId="home">
+                  <StudioHome
+                    user={currentUser}
+                    conversations={conversations}
+                    projects={otexProjects}
+                    aiOnline={aiOnline}
+                    onNavigate={handleSelectTab}
+                    onOpenProject={handleOpenProjectInIde}
+                    onOpenConversation={handleOpenConversationInChat}
+                    onQuickPromptChat={(prompt) => {
+                      setChatDraftPrompt(prompt);
+                      setActiveTab("chat");
+                    }}
+                    onQuickPromptCode={(prompt) => {
+                      setOtexDraftPrompt(prompt);
+                      setActiveTab("otex");
+                    }}
+                  />
+                </StudioPage>
+              )}
+
+              {activeTab === "chat" && (
+                <StudioPage key="page-chat" keyId="chat">
+                  <ChatPanel
+                    conversations={conversations}
+                    activeConversationId={activeConversationId}
+                    onSelectConversation={setActiveConversationId}
+                    onRefreshConversations={async () => {
+                      await refreshConversations();
+                    }}
+                    documents={documents}
+                    onRefreshDocuments={refreshDocuments}
+                    defaultLanguage={settings.default_language}
+                    defaultTts={settings.tts_enabled}
+                    activeModel={settings.ai_model}
+                    isOwner={isOwnerAdmin}
+                    thinkingLevel={settings.thinking_level || "auto"}
+                    onSettingsUpdated={refreshHealthAndSettings}
+                    userPlan={quota.plan}
+                    onWorkspaceMutated={triggerWorkspaceSync}
+                    onConversationCleared={handleCloudConversationCleared}
+                    onConversationDeleted={handleCloudConversationDeleted}
+                    onAllConversationsCleared={handleAllConversationsCleared}
+                    onQuotaUpdated={handleQuotaUpdated}
+                    onOpenPlugins={() => openSettingsSection("apps")}
+                    initialDraftPrompt={chatDraftPrompt}
+                    onConsumeDraftPrompt={() => setChatDraftPrompt(null)}
+                  />
+                </StudioPage>
+              )}
+
+              {activeTab === "otex" && (
+                <StudioPage key="page-otex" keyId="otex">
+                  <OtexCodePanel
+                    onOpenPlans={() => openSettingsSection("pricing")}
+                    onOpenPlugins={() => openSettingsSection("apps")}
+                    onRefreshSession={refreshSessionQuota}
+                    externalProjectId={otexExternalProjectId}
+                    onConsumeExternalProject={() => setOtexExternalProjectId(null)}
+                    initialDraftPrompt={otexDraftPrompt}
+                    onConsumeDraftPrompt={() => setOtexDraftPrompt(null)}
+                    onProjectsChanged={() => {
+                      void refreshOtexProjects();
+                    }}
+                  />
+                </StudioPage>
+              )}
+
+              {activeTab === "projects" && (
+                <StudioPage key="page-projects" keyId="projects">
+                  <ProjectsWorkspace
+                    projects={otexProjects}
+                    conversations={conversations}
+                    onRefreshProjects={refreshOtexProjects}
+                    onOpenProject={(projectId) => handleOpenProjectInIde(projectId)}
+                    onOpenConversation={handleOpenConversationInChat}
+                    onDeleteConversation={async (id) => {
+                      await api.deleteConversation(id);
+                      await handleCloudConversationDeleted(id);
+                      await refreshConversations();
+                    }}
+                    onNewChat={() => void handleCreateNewChat()}
+                  />
+                </StudioPage>
+              )}
+
+              {activeTab === "history" && (
+                <StudioPage key="page-history" keyId="history">
+                  <HistoryArchive
+                    conversations={conversations}
+                    onRefreshConversations={async () => {
+                      await refreshConversations();
+                    }}
+                    onOpenConversation={handleOpenConversationInChat}
+                    onDeleteConversation={async (id) => {
+                      await api.deleteConversation(id);
+                      await handleCloudConversationDeleted(id);
+                      await refreshConversations();
+                    }}
+                    onOpenOtexProject={handleOpenProjectInIde}
+                    onOtexProjectsChanged={() => {
+                      void refreshOtexProjects();
+                    }}
+                  />
+                </StudioPage>
+              )}
+
+              {activeTab === "settings" && (
+                <StudioPage key="page-settings" keyId="settings">
+                  <SettingsPanel
+                    currentUserId={currentUser.id}
+                    isAdmin={isOwnerAdmin}
+                    settings={settings}
+                    models={models}
+                    keyConfigured={aiOnline}
+                    keySource={keySource}
+                    auditLogs={auditLogs}
+                    onRefreshAuditLogs={refreshAuditLogs}
+                    onSettingsUpdated={refreshHealthAndSettings}
+                    onTriggerBackupSync={triggerWorkspaceSync}
+                    onDataCleared={async (scope, mode) => {
+                      if (scope === "chats") {
+                        const prevIds = conversations.map((c) => c.id);
+                        const latestConvs = await refreshConversations();
+                        if (mode === "wipe-all") {
+                          recordHistoryClearedTombstone(currentUser.id, prevIds);
+                          await clearWorkspaceSnapshotFromBrowser(currentUser.id);
+                          if (firebaseUid) {
+                            await deleteAllCloudConversations(firebaseUid).catch(() => {});
+                          }
+                        } else if (firebaseUid) {
+                          await reconcileCloudConversations(
+                            firebaseUid,
+                            latestConvs.map((c) => c.id)
+                          ).catch(() => {});
+                        }
+                      } else {
+                        await refreshDocuments();
+                      }
+                      await triggerWorkspaceSync();
+                    }}
+                    onAccountDeleted={async () => {
+                      resetCloudSyncCache(firebaseUid);
+                      if (window.otenDesktop) {
+                        void window.otenDesktop.clearAuthToken().catch(() => {});
+                      }
+                      await clearWorkspaceSnapshotFromBrowser(currentUser.id);
+                      await signOut(auth).catch(() => {});
+                      setFirebaseUid(null);
+                      setAuthToken(null);
+                      setCurrentUser(null);
+                      setConversations([]);
+                      setOtexProjects([]);
+                      setActiveConversationId(null);
+                      setDocuments([]);
+                      setAuditLogs([]);
+                      setMobileMenuOpen(false);
+                    }}
+                    onOpenAdminTerminal={(view) => openAdminConsole(view || "overview")}
+                    adminRefreshKey={adminRefreshKey}
+                    theme={theme}
+                    snowEnabled={snowEnabled}
+                    onToggleSnow={handleToggleSnow}
+                    isDesktop={desktop.isDesktop}
+                    desktopInfo={desktop.info}
+                    desktopSettings={desktop.settings}
+                    desktopUpdateState={desktop.updateState}
+                    onUpdateDesktopSettings={desktop.updateDesktopSettings}
+                    onCheckDesktopUpdates={desktop.checkForUpdates}
+                    onInstallDesktopUpdate={desktop.installUpdate}
+                    cookieConsent={cookieConsent}
+                    onUpdateCookieConsent={handleUpdateCookieConsent}
+                    activeSection={settingsSection}
+                    onSelectSection={(section) => {
+                      setSettingsSection(section);
+                      if (section === "pricing") refreshSessionQuota().catch(() => {});
+                    }}
+                    userProfile={{
+                      name: currentUser.name,
+                      email: currentUser.email,
+                      plan: quota.plan,
+                      created_at: currentUser.created_at,
+                    }}
+                    quota={quota}
+                    firebaseUid={firebaseUid}
+                    firebaseCreatedAt={firebaseCreatedAt}
+                    onProfileUpdated={(updatedName) => {
+                      setCurrentUser((prev) => (prev ? { ...prev, name: updatedName } : prev));
+                    }}
+                    onRefreshSession={refreshSessionQuota}
+                    onOpenOtex={() => handleSelectTab("otex")}
+                  />
+                </StudioPage>
+              )}
+            </AnimatePresence>
+          </main>
+        </div>
       </div>
-      </div>
+
+      {/* Global Command Palette (Cmd/Ctrl+K) */}
+      <CommandPaletteModal
+        open={commandOpen}
+        onClose={() => setCommandOpen(false)}
+        onNavigate={handleSelectTab}
+        onOpenSettingsSection={openSettingsSection}
+        onOpenProject={(id) => handleOpenProjectInIde(id)}
+        onOpenConversation={handleOpenConversationInChat}
+        onNewChat={() => void handleCreateNewChat()}
+        isAdmin={isOwnerAdmin}
+        onOpenAdmin={() => openAdminConsole("overview")}
+        projects={otexProjects}
+        conversations={conversations}
+      />
+
+      {cookieBannerAndModal}
+      <OfflineIndicator />
+      {isOwnerAdmin && (
+        <AdminTerminalModal
+          open={adminTerminalOpen}
+          initialView={adminInitialView}
+          onStatusChange={() => setAdminRefreshKey((k) => k + 1)}
+          onClose={() => {
+            setAdminTerminalOpen(false);
+            setAdminRefreshKey((k) => k + 1);
+          }}
+        />
+      )}
     </div>
   );
 }

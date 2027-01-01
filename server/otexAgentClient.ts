@@ -93,6 +93,164 @@ export class OtexAiError extends Error {
   }
 }
 
+export interface OtexTokenUsage {
+  promptTokens: number;
+  candidatesTokens: number;
+  totalTokens: number;
+  thoughtsTokens?: number;
+}
+
+export interface OtexModelCapability {
+  id: string;
+  publicId: string;
+  tier: "free" | "paid";
+  contextWindow: number;
+  maxOutputTokens: number;
+  supportsStreaming: boolean;
+  supportsStructuredOutput: boolean;
+  supportsFunctionCalling: boolean;
+  supportsThinking: boolean;
+  strengths: string[];
+  latencyProfile: "ultra-fast" | "fast" | "balanced" | "deep";
+}
+
+/**
+ * Backend capability registry for supported Gemini models.
+ * Automatic routing stays strictly on free-tier models unless the caller explicitly selects another model.
+ */
+export const GEMINI_MODEL_CAPABILITIES: Record<string, OtexModelCapability> = {
+  "gemini-3.5-flash-lite": {
+    id: "gemini-3.5-flash-lite",
+    publicId: "oten-fast",
+    tier: "free",
+    contextWindow: 1_000_000,
+    maxOutputTokens: 32_768,
+    supportsStreaming: true,
+    supportsStructuredOutput: true,
+    supportsFunctionCalling: true,
+    supportsThinking: true,
+    strengths: ["fast_qa", "classification", "quick_edits", "structured_json", "streaming"],
+    latencyProfile: "ultra-fast",
+  },
+  "gemini-helium": {
+    id: "gemini-helium",
+    publicId: "oten-pro",
+    tier: "free",
+    contextWindow: 1_000_000,
+    maxOutputTokens: 32_768,
+    supportsStreaming: true,
+    supportsStructuredOutput: true,
+    supportsFunctionCalling: true,
+    supportsThinking: true,
+    strengths: ["reasoning", "debugging", "multi_file_codegen", "architecture", "security_review"],
+    latencyProfile: "fast",
+  },
+  "gemini-4-hydrogen": {
+    id: "gemini-4-hydrogen",
+    publicId: "oten-pro",
+    tier: "free",
+    contextWindow: 1_000_000,
+    maxOutputTokens: 32_768,
+    supportsStreaming: true,
+    supportsStructuredOutput: true,
+    supportsFunctionCalling: true,
+    supportsThinking: true,
+    strengths: ["deep_fallback", "long_context", "refactor", "code_review"],
+    latencyProfile: "balanced",
+  },
+  "gemini-4-neon": {
+    id: "gemini-4-neon",
+    publicId: "oten-code",
+    tier: "paid",
+    contextWindow: 1_000_000,
+    maxOutputTokens: 65_536,
+    supportsStreaming: true,
+    supportsStructuredOutput: true,
+    supportsFunctionCalling: true,
+    supportsThinking: true,
+    strengths: ["complex_engineering", "large_refactor", "architectural_synthesis"],
+    latencyProfile: "balanced",
+  },
+  "gemini-4-carbon": {
+    id: "gemini-4-carbon",
+    publicId: "oten-ultra",
+    tier: "paid",
+    contextWindow: 2_000_000,
+    maxOutputTokens: 65_536,
+    supportsStreaming: true,
+    supportsStructuredOutput: true,
+    supportsFunctionCalling: true,
+    supportsThinking: true,
+    strengths: ["maximum_reasoning", "principal_architecture", "deep_audit"],
+    latencyProfile: "deep",
+  },
+};
+
+export interface OtexModelRouteDecision {
+  preferredModel: string;
+  fallbackModel: string;
+  recommendedThinking: OtexThinkingLevel;
+  reason: string;
+  tierPolicy: "free_tier_default" | "explicit_override";
+}
+
+/**
+ * Selects optimal model route based on engineering task kind, depth mode, and explicit user override.
+ * Default automatic routing uses free-tier models only (respecting user billing preference).
+ */
+export function selectOptimalModelRoute(params: {
+  taskKind?: string;
+  mode: "low" | "medium" | "high" | "ultra";
+  requestedModel?: string;
+  contextTokens?: number;
+}): OtexModelRouteDecision {
+  const req = String(params.requestedModel || "auto").trim().toLowerCase();
+  if (req && req !== "auto") {
+    return {
+      preferredModel: req,
+      fallbackModel: "oten-fast",
+      recommendedThinking: params.mode === "low" ? "minimal" : "low",
+      reason: `Explicit model requested (${req}); keeping oten-fast fallback.`,
+      tierPolicy: "explicit_override",
+    };
+  }
+  const task = String(params.taskKind || "explain").toLowerCase();
+  const largeContext = (params.contextTokens || 0) > 25_000;
+  if (params.mode === "low" && (task === "explain" || task === "feature" && !largeContext)) {
+    return {
+      preferredModel: "oten-fast",
+      fallbackModel: "oten-pro",
+      recommendedThinking: "minimal",
+      reason: "Low-latency route for focused explanation or surgical edit.",
+      tierPolicy: "free_tier_default",
+    };
+  }
+  if (
+    params.mode === "ultra" ||
+    params.mode === "high" ||
+    largeContext ||
+    task === "architecture" ||
+    task === "security" ||
+    task === "debug" ||
+    task === "refactor"
+  ) {
+    return {
+      preferredModel: "oten-pro",
+      fallbackModel: "oten-fast",
+      recommendedThinking: "low",
+      reason: `High-capability free-tier route for ${task} task (context ~${params.contextTokens || 0} tokens).`,
+      tierPolicy: "free_tier_default",
+    };
+  }
+  return {
+    preferredModel: "oten-fast",
+    fallbackModel: "oten-pro",
+    recommendedThinking: "low",
+    reason: `Balanced fast free-tier route for ${task} task.`,
+    tierPolicy: "free_tier_default",
+  };
+}
+
 export interface OtexAttemptRecord {
   model: string;
   thinkingLevel: OtexThinkingLevel;
@@ -873,6 +1031,7 @@ export interface InvokeOtexOptions<T> {
   firstEventTimeoutMs: number;
   stallTimeoutMs: number;
   maxRetriesPerModel?: number;
+  maxOutputTokens?: number;
   callerSignal?: AbortSignal;
   quotaCooldownMs?: number;
   log?: (entry: Record<string, unknown>) => void;
@@ -896,6 +1055,7 @@ export interface InvokeOtexSuccess<T> {
   fallbackFrom: string | null;
   attempts: OtexAttemptRecord[];
   totalDurationMs: number;
+  tokenUsage?: OtexTokenUsage;
 }
 
 export function buildOtexCandidateList(params: {
@@ -922,7 +1082,13 @@ export async function invokeOtexInteractionWithResilience<T>(
   const maxRetries = opts.maxRetriesPerModel ?? 2;
   const quotaCooldownMs = opts.quotaCooldownMs ?? 15 * 60_000;
   const sleep = opts.sleepFn ?? sleepAbortable;
-  const log = opts.log ?? ((entry) => console.warn("[otex-ai]", JSON.stringify(entry)));
+  const log = opts.log ?? ((entry) => {
+    if (entry.event === "otex_attempt_failed") {
+      // Handled internally via retry/fallback; real unrecoverable failures throw OtexAiError and are logged by the route handler.
+      return;
+    }
+    console.info("[otex-ai]", JSON.stringify(entry));
+  });
   const attempts: OtexAttemptRecord[] = [];
   const primaryModel = opts.modelCandidates[0] || "oten-fast";
   let lastError: ClassifiedOtexError | null = null;
@@ -1231,12 +1397,13 @@ export async function invokeOtexInteractionWithResilience<T>(
       opts.callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
 
       const isDeepMode = opts.mode === "high" || opts.mode === "ultra";
+      const isFastLowMode = opts.mode === "low";
       const firstCapMs =
         genModel === "gemini-3.5-flash-lite"
-          ? Math.min(20_000, opts.firstEventTimeoutMs)
-          : Math.min(isDeepMode ? 40_000 : 32_000, opts.firstEventTimeoutMs);
-      const effectiveFirstMs = Math.min(firstCapMs, Math.max(4_000, remainingMs - 1_000));
-      const effectiveStallMs = Math.min(opts.stallTimeoutMs, Math.max(4_000, remainingMs - 1_000));
+          ? Math.min(isFastLowMode ? 8_000 : 20_000, opts.firstEventTimeoutMs)
+          : Math.min(isDeepMode ? 40_000 : isFastLowMode ? 12_000 : 32_000, opts.firstEventTimeoutMs);
+      const effectiveFirstMs = Math.min(firstCapMs, Math.max(2_500, remainingMs - 1_000));
+      const effectiveStallMs = Math.min(opts.stallTimeoutMs, Math.max(2_500, remainingMs - 1_000));
       let watchdog: ReturnType<typeof setTimeout> | null = setTimeout(() => {
         timeoutFlag = "deadline";
         attemptAbort.abort(new Error(`Timeout after ${effectiveFirstMs}ms waiting for stream`));
@@ -1249,6 +1416,10 @@ export async function invokeOtexInteractionWithResilience<T>(
       const systemInstructionWithSchema = opts.schema
         ? `${opts.systemInstruction}\n\nIMPORTANT: Return ONLY valid JSON matching this JSON schema (no markdown fences, no commentary outside JSON):\n${JSON.stringify(opts.schema)}`
         : opts.systemInstruction;
+      const effectiveMaxOutputTokens =
+        typeof opts.maxOutputTokens === "number" && Number.isFinite(opts.maxOutputTokens) && opts.maxOutputTokens > 0
+          ? Math.min(32768, Math.max(32, Math.floor(opts.maxOutputTokens)))
+          : 32768;
 
       try {
         const stream = await opts.ai.models.generateContentStream({
@@ -1258,19 +1429,35 @@ export async function invokeOtexInteractionWithResilience<T>(
             systemInstruction: systemInstructionWithSchema,
             thinkingConfig: { thinkingLevel: mappedThinking },
             abortSignal: attemptAbort.signal,
-            maxOutputTokens: 32768,
+            maxOutputTokens: effectiveMaxOutputTokens,
             ...(opts.schema
               ? { responseMimeType: "application/json" }
               : {}),
           },
         });
 
+        let capturedUsage: OtexTokenUsage | undefined;
         for await (const chunk of stream) {
           if (opts.callerSignal?.aborted) {
             throw new Error("CLIENT_ABORTED: Request cancelled by user.");
           }
           if (firstEventMs === null) {
             firstEventMs = Date.now() - attemptStart;
+          }
+          const usageMeta = (chunk as { usageMetadata?: Record<string, unknown> })?.usageMetadata;
+          if (usageMeta && typeof usageMeta === "object") {
+            const pTok = Number(usageMeta.promptTokenCount ?? 0);
+            const cTok = Number(usageMeta.candidatesTokenCount ?? 0);
+            const tTok = Number(usageMeta.totalTokenCount ?? pTok + cTok);
+            const thTok = Number(usageMeta.thoughtsTokenCount ?? 0);
+            if (Number.isFinite(tTok) && tTok > 0) {
+              capturedUsage = {
+                promptTokens: Number.isFinite(pTok) ? pTok : 0,
+                candidatesTokens: Number.isFinite(cTok) ? cTok : 0,
+                totalTokens: tTok,
+                ...(Number.isFinite(thTok) && thTok > 0 ? { thoughtsTokens: thTok } : {}),
+              };
+            }
           }
           const piece = typeof (chunk as { text?: unknown })?.text === "string" ? (chunk as { text: string }).text : "";
           if (piece) {
@@ -1315,6 +1502,7 @@ export async function invokeOtexInteractionWithResilience<T>(
             firstEventMs,
             fallbackFrom: fallbackFromVal,
             mode: opts.mode,
+            ...(capturedUsage ? { totalTokens: capturedUsage.totalTokens } : {}),
           });
         }
 
@@ -1326,6 +1514,7 @@ export async function invokeOtexInteractionWithResilience<T>(
           fallbackFrom: fallbackFromVal,
           attempts,
           totalDurationMs: Date.now() - startedAt,
+          ...(capturedUsage ? { tokenUsage: capturedUsage } : {}),
         };
       } catch (err) {
         const durationMs = Date.now() - attemptStart;
@@ -1380,20 +1569,24 @@ export async function invokeOtexInteractionWithResilience<T>(
         const remainingAfter = deadlineAt - Date.now();
         const retriesSoFar = genRetriesUsed.get(genModel) || 0;
         const isFastPrimary = genModel === "gemini-3.5-flash-lite";
+        const skipSlowRetryOnFastFallback =
+          opts.maxRetriesPerModel === 0 && hasMoreGenFallbacks && classified.kind !== "invalid_json";
         const canRetryGen =
+          !skipSlowRetryOnFastFallback &&
           retriesSoFar < 1 &&
-          remainingAfter >= 8_000 &&
+          remainingAfter >= 6_000 &&
           (classified.kind === "invalid_json" ||
             classified.kind === "empty_response" ||
             (isFastPrimary &&
+              opts.mode !== "low" &&
               (classified.kind === "overloaded" ||
                 classified.kind === "rate_limit" ||
                 classified.kind === "network")));
 
         if (canRetryGen) {
           genRetriesUsed.set(genModel, retriesSoFar + 1);
-          const delayMs = computeRetryBackoffMs(0, 600, 2_500, classified.retryAfterMs, opts.randomFn);
-          if (delayMs + 4_000 < remainingAfter) {
+          const delayMs = computeRetryBackoffMs(0, 450, 1_800, classified.retryAfterMs, opts.randomFn);
+          if (delayMs + 3_000 < remainingAfter) {
             await sleep(delayMs, opts.callerSignal);
             genModels.splice(gIdx + 1, 0, genModel);
             continue;
@@ -1406,8 +1599,14 @@ export async function invokeOtexInteractionWithResilience<T>(
           classified.kind === "timeout" ||
           classified.kind === "stall"
         ) {
-          // Short 25s cooldown for transient spikes so traffic recovers quickly instead of starving fast models for 2 minutes
-          modelCooldownUntil.set(genCooldownKey, { until: Date.now() + 25_000, reason: classified.kind });
+          // Back off briefly from an overloaded tier (30s on 503/429) so subsequent batches go straight to a healthy model.
+          const isOverloadSpike = classified.kind === "overloaded" || classified.kind === "rate_limit";
+          const transientCdMs = isOverloadSpike
+            ? 30_000
+            : genModel === "gemini-3.5-flash-lite"
+              ? 10_000
+              : 20_000;
+          modelCooldownUntil.set(genCooldownKey, { until: Date.now() + transientCdMs, reason: classified.kind });
         }
       } finally {
         if (watchdog) clearTimeout(watchdog);

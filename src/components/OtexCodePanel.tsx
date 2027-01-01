@@ -11,16 +11,20 @@ import {
 import {
   AlertTriangle,
   ArrowUp,
+  Braces,
   Check,
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Code2,
   Cpu,
   Crown,
   Download,
   ExternalLink,
   Eye,
+  File,
   FileArchive,
   FileCode2,
   FilePlus2,
@@ -30,11 +34,11 @@ import {
   FolderOpen,
   FolderPlus,
   GitCompare,
-  Github,
   History,
   Image as ImageIcon,
   LayoutTemplate,
   Loader2,
+  Lock,
   MessageSquare,
   MoreHorizontal,
   PanelLeft,
@@ -47,12 +51,14 @@ import {
   RefreshCw,
   Save,
   Search,
+  Settings,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   Square,
   TerminalSquare,
   Trash2,
+  Unlock,
   Upload,
   X,
 } from "lucide-react";
@@ -111,6 +117,11 @@ interface OtexCodePanelProps {
   onOpenPlans: () => void;
   onOpenPlugins?: () => void;
   onRefreshSession?: () => Promise<void>;
+  externalProjectId?: number | null;
+  onConsumeExternalProject?: () => void;
+  initialDraftPrompt?: string | null;
+  onConsumeDraftPrompt?: () => void;
+  onProjectsChanged?: () => void;
 }
 
 type MainView = "chat" | "code" | "preview" | "media" | "templates" | "docs" | "skills";
@@ -345,6 +356,36 @@ interface TreeNode {
   children: TreeNode[];
 }
 
+function OtexFileIcon({ name, className = "w-3.5 h-3.5 shrink-0" }: { name: string; className?: string }) {
+  const lower = name.toLowerCase();
+  const ext = lower.includes(".") ? lower.slice(lower.lastIndexOf(".")) : "";
+  if (ext === ".ts" || ext === ".tsx" || ext === ".mts" || ext === ".cts") {
+    return <FileCode2 className={`${className} text-sky-400`} />;
+  }
+  if (ext === ".js" || ext === ".jsx" || ext === ".mjs" || ext === ".cjs") {
+    return <FileCode2 className={`${className} text-amber-400`} />;
+  }
+  if (ext === ".json" || ext === ".jsonc") {
+    return <Braces className={`${className} text-yellow-400`} />;
+  }
+  if (ext === ".html" || ext === ".htm" || ext === ".xml" || ext === ".svg") {
+    return <Code2 className={`${className} text-orange-400`} />;
+  }
+  if (ext === ".css" || ext === ".scss" || ext === ".sass" || ext === ".less") {
+    return <Code2 className={`${className} text-pink-400`} />;
+  }
+  if (ext === ".py") {
+    return <FileCode2 className={`${className} text-emerald-400`} />;
+  }
+  if (ext === ".md" || ext === ".mdx" || ext === ".txt" || lower === "license") {
+    return <FileText className={`${className} text-slate-400`} />;
+  }
+  if (lower.startsWith(".env") || lower === ".gitignore" || lower === ".dockerignore" || ext === ".yml" || ext === ".yaml" || ext === ".toml") {
+    return <File className={`${className} text-zinc-400`} />;
+  }
+  return <FileCode2 className={`${className} text-slate-400`} />;
+}
+
 function buildFileTree(files: OtexProjectFile[]): TreeNode[] {
   const root: TreeNode[] = [];
   const dirMap = new Map<string, TreeNode>();
@@ -402,7 +443,16 @@ function useIsLightTheme(): boolean {
   return isLight;
 }
 
-export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: OtexCodePanelProps) {
+export function OtexCodePanel({
+  onOpenPlans,
+  onOpenPlugins,
+  onRefreshSession,
+  externalProjectId,
+  onConsumeExternalProject,
+  initialDraftPrompt,
+  onConsumeDraftPrompt,
+  onProjectsChanged,
+}: OtexCodePanelProps) {
   const isLightTheme = useIsLightTheme();
   const initialUi = useMemo(() => loadUiState(), []);
 
@@ -463,18 +513,6 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
   const [folderImportError, setFolderImportError] = useState<string | null>(null);
   const [showExportModal, setShowExportModal] = useState(false);
   const [exportReadyProject, setExportReadyProject] = useState<{ id: number; name: string } | null>(null);
-  const [showPublishGithubModal, setShowPublishGithubModal] = useState(false);
-  const [ghRepoName, setGhRepoName] = useState("");
-  const [ghRepoDesc, setGhRepoDesc] = useState("");
-  const [ghRepoPrivate, setGhRepoPrivate] = useState(false);
-  const [ghPublishing, setGhPublishing] = useState(false);
-  const [ghNeedsConnect, setGhNeedsConnect] = useState(false);
-  const [ghPublishError, setGhPublishError] = useState<string | null>(null);
-  const [ghPublishResult, setGhPublishResult] = useState<{
-    repo: { full_name: string; html_url: string };
-    pushed_count: number;
-    skipped_count: number;
-  } | null>(null);
 
   const sidebarProjMenuRef = useRef<HTMLDivElement | null>(null);
   const composerProjMenuRef = useRef<HTMLDivElement | null>(null);
@@ -484,9 +522,12 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
   const filesInputRef = useRef<HTMLInputElement | null>(null);
   const zipInputRef = useRef<HTMLInputElement | null>(null);
   const editorHostRef = useRef<HTMLDivElement | null>(null);
+  const editorMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Explorer & Editor state
   const [fileSearch, setFileSearch] = useState("");
+  const [explorerSearchOpen, setExplorerSearchOpen] = useState(false);
+  const [showEditorMenu, setShowEditorMenu] = useState(false);
   const [filesSectionOpen, setFilesSectionOpen] = useState(true);
   const [historySectionOpen, setHistorySectionOpen] = useState(true);
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(() => new Set());
@@ -592,6 +633,38 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
 
   const fileTree = useMemo(() => buildFileTree(filteredFiles), [filteredFiles]);
 
+  const allDirPaths = useMemo(() => {
+    const dirs = new Set<string>();
+    for (const f of files) {
+      const parts = f.path.split("/");
+      for (let i = 1; i < parts.length; i++) {
+        dirs.add(parts.slice(0, i).join("/"));
+      }
+    }
+    return Array.from(dirs);
+  }, [files]);
+
+  const allDirsCollapsed = allDirPaths.length > 0 && allDirPaths.every((d) => collapsedDirs.has(d));
+
+  const toggleCollapseAllDirs = () => {
+    if (allDirsCollapsed) {
+      setCollapsedDirs(new Set());
+    } else {
+      setCollapsedDirs(new Set(allDirPaths));
+    }
+  };
+
+  useEffect(() => {
+    if (!showEditorMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (editorMenuRef.current && !editorMenuRef.current.contains(e.target as Node)) {
+        setShowEditorMenu(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [showEditorMenu]);
+
   // Persist UI preferences
   useEffect(() => {
     saveUiState({ otexIntelligenceMode: intelligenceMode });
@@ -600,6 +673,24 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
   useEffect(() => {
     saveUiState({ otexModel: selectedModel });
   }, [selectedModel]);
+
+  const pendingExternalProjectRef = useRef<number | null>(externalProjectId && externalProjectId > 0 ? externalProjectId : null);
+  if (externalProjectId && externalProjectId > 0) {
+    pendingExternalProjectRef.current = externalProjectId;
+  }
+
+  useEffect(() => {
+    if (initialDraftPrompt && initialDraftPrompt.trim()) {
+      setComposer(initialDraftPrompt);
+      setMainView("chat");
+      onConsumeDraftPrompt?.();
+    }
+  }, [initialDraftPrompt, onConsumeDraftPrompt]);
+
+  useEffect(() => {
+    if (onProjectsChanged) onProjectsChanged();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projects.length]);
 
   useEffect(() => {
     if (mainView === "chat") {
@@ -794,14 +885,15 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
         if (modelRes.models?.length) setModels(modelRes.models);
       }
 
-      const savedProjId = loadUiState().activeOtexProjectId ?? null;
-      const validProj = savedProjId ? projRes.projects.find((p) => p.id === savedProjId) : projRes.projects[0];
-      if (validProj) {
-        await attachProject(validProj.id, false);
-      }
-
+      const requestedExtId = pendingExternalProjectRef.current;
+      pendingExternalProjectRef.current = null;
       const savedConvId = loadUiState().activeOtexConversationId ?? null;
-      const validConv = savedConvId ? convRes.conversations.find((c) => c.id === savedConvId) : convRes.conversations[0];
+      const extConv = requestedExtId ? convRes.conversations.find((c) => c.project_id === requestedExtId) : undefined;
+      const validConv =
+        extConv ||
+        (savedConvId ? convRes.conversations.find((c) => c.id === savedConvId) : undefined) ||
+        convRes.conversations[0];
+
       if (validConv) {
         setActiveConvId(validConv.id);
         saveUiState({ activeOtexConversationId: validConv.id });
@@ -810,6 +902,18 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
         setActiveConvId(null);
         saveUiState({ activeOtexConversationId: null });
         setMessages([]);
+      }
+
+      if (requestedExtId && projRes.projects.some((p) => p.id === requestedExtId)) {
+        await attachProject(requestedExtId, false);
+      } else if (validConv) {
+        if (validConv.project_id && projRes.projects.some((p) => p.id === validConv.project_id)) {
+          await attachProject(validConv.project_id, false);
+        } else {
+          await attachProject(null, false);
+        }
+      } else {
+        await attachProject(null, false);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to initialize OTEX Code.");
@@ -822,6 +926,21 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
     void loadWorkspace();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (externalProjectId && externalProjectId > 0) {
+      pendingExternalProjectRef.current = externalProjectId;
+      void attachProject(externalProjectId, false);
+      const matchingConv = conversations.find((c) => c.project_id === externalProjectId);
+      if (matchingConv && matchingConv.id !== activeConvId) {
+        setActiveConvId(matchingConv.id);
+        saveUiState({ activeOtexConversationId: matchingConv.id });
+        void loadConversationMessages(matchingConv.id);
+      }
+      setMainView("code");
+      onConsumeExternalProject?.();
+    }
+  }, [activeConvId, attachProject, conversations, externalProjectId, loadConversationMessages, onConsumeExternalProject]);
 
   const handleRefreshAccess = async () => {
     setRefreshingStatus(true);
@@ -1307,7 +1426,7 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
     setShowExportModal(true);
   };
 
-  // Conversations CRUD
+  // Conversations CRUD (each history item owns its own isolated project/code)
   const handleSelectConversation = async (conv: OtexConversation) => {
     setActiveConvId(conv.id);
     saveUiState({ activeOtexConversationId: conv.id });
@@ -1315,20 +1434,25 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
     setMainView("chat");
     setStreamingMsgId(null);
     await loadConversationMessages(conv.id);
-    if (conv.project_id && conv.project_id !== activeProjectId && projects.some((p) => p.id === conv.project_id)) {
-      await attachProject(conv.project_id, false);
+    if (conv.project_id) {
+      if (conv.project_id !== activeProjectId) {
+        await attachProject(conv.project_id, false);
+      }
+    } else if (activeProjectId !== null) {
+      await attachProject(null, false);
     }
   };
 
   const handleNewConversation = async () => {
     try {
-      const res = await api.otex.createConversation({ title: "New Coding Chat", project_id: activeProjectId });
+      const res = await api.otex.createConversation({ title: "New Coding Chat", project_id: null });
       setConversations((prev) => [res.conversation, ...prev]);
       setActiveConvId(res.conversation.id);
       saveUiState({ activeOtexConversationId: res.conversation.id });
       setMessages([]);
       setStreamingMsgId(null);
       setConfirmClearHistory(false);
+      await attachProject(null, false);
       setMainView("chat");
       composerRef.current?.focus();
     } catch (err) {
@@ -1352,16 +1476,34 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
 
   const handleDeleteConversation = async (convId: number) => {
     try {
-      await api.otex.deleteConversation(convId);
-      const remaining = conversations.filter((c) => c.id !== convId);
+      const delRes = await api.otex.deleteConversation(convId);
+      const deletedProjectSet = new Set(delRes.deleted_project_ids || []);
+      const remaining = conversations
+        .filter((c) => c.id !== convId)
+        .map((c) =>
+          c.project_id && deletedProjectSet.has(c.project_id)
+            ? { ...c, project_id: null, project_name: null }
+            : c
+        );
       setConversations(remaining);
+
+      if (deletedProjectSet.size > 0) {
+        const projList = await api.otex.listProjects();
+        setProjects(projList.projects);
+        onProjectsChanged?.();
+      }
+
       if (activeConvId === convId) {
         const next = remaining[0] || null;
         setActiveConvId(next?.id ?? null);
         saveUiState({ activeOtexConversationId: next?.id ?? null });
         await loadConversationMessages(next?.id ?? null);
+        await attachProject(next?.project_id ?? null, false);
+      } else if (activeProjectId !== null && deletedProjectSet.has(activeProjectId)) {
+        await attachProject(null, false);
       }
-      showToast("Chat deleted.");
+
+      showToast(deletedProjectSet.size > 0 ? "History and its code deleted." : "Chat deleted.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to delete chat.");
     }
@@ -1370,13 +1512,20 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
   const handleClearAllConversations = async () => {
     setClearingHistory(true);
     try {
-      await api.otex.clearAllConversations();
+      const clearRes = await api.otex.clearAllConversations();
+      const deletedProjectSet = new Set(clearRes.deleted_project_ids || []);
       setConversations([]);
       setActiveConvId(null);
       saveUiState({ activeOtexConversationId: null });
       setMessages([]);
       setConfirmClearHistory(false);
-      showToast("Chat history cleared.");
+      if (deletedProjectSet.size > 0) {
+        const projList = await api.otex.listProjects();
+        setProjects(projList.projects);
+        onProjectsChanged?.();
+      }
+      await attachProject(null, false);
+      showToast(deletedProjectSet.size > 0 ? "All history and code cleared." : "Chat history cleared.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to clear history.");
     } finally {
@@ -1510,8 +1659,22 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
       setLastErrorRetryable(false);
       if (activeConvId) {
         try {
-          await api.otex.deleteConversation(activeConvId);
-          setConversations((prev) => prev.filter((c) => c.id !== activeConvId));
+          const delRes = await api.otex.deleteConversation(activeConvId);
+          const deletedSet = new Set(delRes.deleted_project_ids || []);
+          setConversations((prev) =>
+            prev
+              .filter((c) => c.id !== activeConvId)
+              .map((c) =>
+                c.project_id && deletedSet.has(c.project_id)
+                  ? { ...c, project_id: null, project_name: null }
+                  : c
+              )
+          );
+          if (deletedSet.size > 0) {
+            const projList = await api.otex.listProjects();
+            setProjects(projList.projects);
+            onProjectsChanged?.();
+          }
         } catch (err) {
           setError(err instanceof Error ? err.message : "Failed to clear chat.");
           return;
@@ -1522,7 +1685,8 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
       setMessages([]);
       setStreamingMsgId(null);
       setStreamedChars(0);
-      showToast("Chat cleared.");
+      await attachProject(null, false);
+      showToast("Chat and linked code cleared.");
       return;
     }
 
@@ -1771,13 +1935,28 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
         showToast(`Cleared files in "${action.project_name}" (backups saved in Snapshots)`);
       } else if (choice === "clear_chat") {
         if (activeConvId) {
-          await api.otex.deleteConversation(activeConvId);
-          setConversations((prev) => prev.filter((c) => c.id !== activeConvId));
+          const delRes = await api.otex.deleteConversation(activeConvId);
+          const deletedSet = new Set(delRes.deleted_project_ids || []);
+          setConversations((prev) =>
+            prev
+              .filter((c) => c.id !== activeConvId)
+              .map((c) =>
+                c.project_id && deletedSet.has(c.project_id)
+                  ? { ...c, project_id: null, project_name: null }
+                  : c
+              )
+          );
+          if (deletedSet.size > 0) {
+            const projList = await api.otex.listProjects();
+            setProjects(projList.projects);
+            onProjectsChanged?.();
+          }
         }
         setActiveConvId(null);
         saveUiState({ activeOtexConversationId: null });
         setMessages([]);
-        showToast("Conversation cleared.");
+        await attachProject(null, false);
+        showToast("Conversation and linked code cleared.");
         return;
       }
 
@@ -2095,6 +2274,109 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
       );
     });
 
+  const renderExplorerTree = (nodes: TreeNode[], depth = 0) =>
+    nodes.map((node) => {
+      if (node.isDir) {
+        const isCollapsed = collapsedDirs.has(node.path) && !fileSearch.trim();
+        return (
+          <div key={node.path}>
+            <button
+              type="button"
+              onClick={() => toggleDir(node.path)}
+              style={{ paddingLeft: `${10 + depth * 12}px` }}
+              className="w-full h-[26px] pr-2 flex items-center gap-1.5 text-left text-[12px] text-[var(--j-text-dim)] hover:bg-[var(--j-surface-hover)] hover:text-[var(--j-text)] rounded-md cursor-pointer transition-colors"
+            >
+              {isCollapsed ? (
+                <Folder className="w-3.5 h-3.5 shrink-0 text-[var(--j-text-faint)]" />
+              ) : (
+                <FolderOpen className="w-3.5 h-3.5 shrink-0 text-[var(--j-text-dim)]" />
+              )}
+              <span className="truncate font-normal">{node.name}</span>
+            </button>
+            {!isCollapsed && renderExplorerTree(node.children, depth + 1)}
+          </div>
+        );
+      }
+
+      const file = node.file!;
+      if (node.name === ".gitkeep") return null;
+      const isActive = activeFileId === file.id && mainView === "code";
+      const isFileDirty = dirtyFileIds.has(file.id);
+
+      if (renamingFileId === file.id) {
+        return (
+          <div
+            key={file.id}
+            className="pr-2 py-0.5 flex items-center gap-1"
+            style={{ paddingLeft: `${10 + depth * 12}px` }}
+          >
+            <input
+              type="text"
+              value={renamingFilePath}
+              onChange={(e) => setRenamingFilePath(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void handleRenameFile(file);
+                if (e.key === "Escape") setRenamingFileId(null);
+              }}
+              autoFocus
+              className="flex-1 min-w-0 h-6 px-1.5 rounded border border-[var(--j-border-strong)] bg-[var(--j-surface)] text-[11px] font-mono text-[var(--j-text)] focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => void handleRenameFile(file)}
+              className="p-0.5 cursor-pointer text-emerald-500"
+              title="Save name"
+            >
+              <Check className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        );
+      }
+
+      return (
+        <div
+          key={file.id}
+          style={{ paddingLeft: `${10 + depth * 12}px` }}
+          className={`group h-[26px] pr-1.5 rounded-md flex items-center gap-1.5 text-[12px] transition-colors ${
+            isActive
+              ? "bg-[var(--j-surface-active)] text-[var(--j-text)] font-medium"
+              : "text-[var(--j-text-dim)] hover:bg-[var(--j-surface-hover)] hover:text-[var(--j-text)]"
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => openFile(file)}
+            className="flex-1 min-w-0 flex items-center gap-1.5 text-left cursor-pointer"
+          >
+            <OtexFileIcon name={node.name} className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate text-[12px]">{node.name}</span>
+            {isFileDirty && <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" title="Unsaved changes" />}
+          </button>
+          <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setRenamingFileId(file.id);
+                setRenamingFilePath(file.path);
+              }}
+              title="Rename / Move"
+              className="p-0.5 rounded text-[var(--j-text-faint)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-active)] cursor-pointer"
+            >
+              <Pencil className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleDeleteFile(file)}
+              title="Delete file"
+              className="p-0.5 rounded text-[var(--j-text-faint)] hover:bg-red-500/15 hover:text-red-400 cursor-pointer"
+            >
+              <Trash2 className="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+      );
+    });
+
   if (statusLoading) {
     return (
       <div className="flex-1 flex items-center justify-center bg-[var(--j-bg)] text-[var(--j-text-dim)]">
@@ -2219,7 +2501,7 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
         {/* Center 2-Mode Navigation: Chat | Code */}
         <nav
           aria-label="Workspace view"
-          className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[var(--j-bg-sub)] border border-[var(--j-border)] shrink-0"
+          className="flex items-center gap-0.5 p-0.5 rounded-xl bg-[var(--j-surface)] border border-[var(--j-border)] backdrop-blur-xl shrink-0"
         >
           {(
             [
@@ -2233,9 +2515,9 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
                 key={id}
                 type="button"
                 onClick={() => setMainView(id)}
-                className={`h-7 px-3 rounded-md text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`h-7 px-3 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                   active
-                    ? "bg-[var(--j-surface-active)] text-[var(--j-text)]"
+                    ? "bg-[var(--j-surface-active)] text-[var(--j-text)] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]"
                     : "text-[var(--j-text-dim)] hover:text-[var(--j-text)]"
                 }`}
               >
@@ -2249,39 +2531,15 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
         {/* Quiet Right Utilities (Export Project + Skills + Terminal + Overflow Menu preserving all tools) */}
         <div className="flex items-center gap-1 shrink-0">
           {activeProject && (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  const slug = activeProject.name
-                    .toLowerCase()
-                    .replace(/[^a-z0-9._-]+/g, "-")
-                    .replace(/^-+|-+$/g, "")
-                    .slice(0, 50) || "oten-project";
-                  setGhRepoName(slug);
-                  setGhRepoDesc(activeProject.description || "");
-                  setGhRepoPrivate(false);
-                  setGhPublishError(null);
-                  setGhNeedsConnect(false);
-                  setGhPublishResult(null);
-                  setShowPublishGithubModal(true);
-                }}
-                title="Publish project to GitHub with Built with OTen badge"
-                className="h-7 px-2.5 rounded-md border border-[var(--j-border)] bg-[var(--j-bg-sub)] hover:bg-[var(--j-surface-hover)] text-xs font-medium text-[var(--j-text)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-              >
-                <Github className="w-3.5 h-3.5" />
-                <span className="hidden md:inline">Publish</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowExportModal(true)}
-                title="Export entire project as a standalone ZIP"
-                className="h-7 px-2.5 rounded-md border border-[var(--j-border)] bg-[var(--j-bg-sub)] hover:bg-[var(--j-surface-hover)] text-xs font-medium text-[var(--j-text)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Export Project</span>
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={() => setShowExportModal(true)}
+              title="Export entire project as a standalone ZIP"
+              className="h-7 px-2.5 rounded-md border border-[var(--j-border)] bg-[var(--j-bg-sub)] hover:bg-[var(--j-surface-hover)] text-xs font-medium text-[var(--j-text)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Export Project</span>
+            </button>
           )}
           <div className="relative" ref={moreMenuRef}>
             <button
@@ -2294,7 +2552,7 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
             </button>
 
             {showMoreMenu && (
-              <div className="absolute right-0 top-9 z-50 w-60 rounded-xl border border-[var(--j-border-strong)] bg-[var(--j-surface)] shadow-xl p-1.5 text-xs space-y-0.5">
+              <div className="absolute right-0 top-9 z-50 w-60 rounded-2xl oten-glass-elevated p-1.5 text-xs space-y-0.5 oten-slow-modal">
                 <button
                   type="button"
                   onClick={() => {
@@ -2502,8 +2760,8 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
 
       {/* Main Layout */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        {/* LEFT SIDEBAR: Minimal History */}
-        {sidebarOpen && (
+        {/* LEFT SIDEBAR: Minimal History (hidden in Code IDE view for full-width explorer + editor) */}
+        {sidebarOpen && mainView !== "code" && (
           <aside className="w-64 shrink-0 border-e border-[var(--j-border)] bg-[var(--j-bg-sub)] flex flex-col min-h-0">
             <div className="shrink-0 h-11 px-3 border-b border-[var(--j-border)] flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--j-text)]">
@@ -3092,9 +3350,9 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
                     </div>
                   </div>
 
-                  {/* Compact Bottom Message Composer */}
-                  <div className="shrink-0 px-4 pb-4 pt-2 bg-[var(--j-bg)]">
-                    <div className="max-w-3xl mx-auto rounded-2xl border border-[var(--j-border)] bg-[var(--j-surface)] focus-within:border-[var(--j-border-strong)] transition-colors">
+                  {/* Compact Dark Liquid Glass Message Composer */}
+                  <div className="shrink-0 px-4 pb-4 pt-2 bg-transparent">
+                    <div className="max-w-3xl mx-auto rounded-2xl oten-glass-elevated transition-all">
                       <textarea
                         ref={composerRef}
                         rows={1}
@@ -3209,208 +3467,495 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
                 </>
               )}
 
-              {/* CODE VIEW (Integrated Editor) */}
+              {/* CODE VIEW (Full-Width IDE: File Explorer + Multi-Tab Editor) */}
               {mainView === "code" && (
-                <>
-                  {/* File tabs */}
-                  {openFileIds.length > 0 && (
-                    <div className="shrink-0 h-9 border-b border-[var(--j-border)] bg-[var(--j-bg-sub)]/60 flex items-center overflow-x-auto">
-                      {openFileIds.map((fid) => {
-                        const f = files.find((x) => x.id === fid);
-                        if (!f) return null;
-                        const active = fid === activeFileId;
-                        const dirty = dirtyFileIds.has(fid);
-                        return (
-                          <div
-                            key={fid}
-                            className={`shrink-0 h-full px-3 border-e border-[var(--j-border)] flex items-center gap-2 text-xs ${
-                              active
-                                ? "bg-[var(--j-bg)] text-[var(--j-text)] font-medium"
-                                : "text-[var(--j-text-dim)] hover:text-[var(--j-text)]"
-                            }`}
-                          >
+                <div className="flex-1 min-h-0 flex overflow-hidden bg-[var(--j-bg)]">
+                  {/* LEFT PANE: File explorer */}
+                  <aside className="w-56 sm:w-64 shrink-0 border-e border-[var(--j-border)] bg-[var(--j-bg-sub)]/65 flex flex-col min-h-0">
+                    <div className="shrink-0 h-10 px-3 border-b border-[var(--j-border)]/70 flex items-center justify-between gap-1">
+                      <span className="text-[12px] font-medium text-[var(--j-text)] truncate">
+                        File explorer
+                      </span>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExplorerSearchOpen((v) => {
+                              if (v) setFileSearch("");
+                              return !v;
+                            });
+                          }}
+                          title="Search files"
+                          className={`w-6 h-6 rounded-md flex items-center justify-center cursor-pointer ${
+                            explorerSearchOpen
+                              ? "bg-[var(--j-surface-active)] text-[var(--j-text)]"
+                              : "text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)]"
+                          }`}
+                        >
+                          <Search className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!activeProjectId) {
+                              setShowNewProjModal(true);
+                              return;
+                            }
+                            setShowNewFolder(false);
+                            setShowNewFile((v) => !v);
+                          }}
+                          title="New file"
+                          className="w-6 h-6 rounded-md flex items-center justify-center text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowNewFile(false);
+                            setShowNewFolder((v) => !v);
+                          }}
+                          title="New folder"
+                          className="w-6 h-6 rounded-md flex items-center justify-center text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] cursor-pointer"
+                        >
+                          <FolderPlus className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={allDirPaths.length === 0}
+                          onClick={toggleCollapseAllDirs}
+                          title={allDirsCollapsed ? "Expand all folders" : "Collapse all folders"}
+                          className="w-6 h-6 rounded-md flex items-center justify-center text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] disabled:opacity-35 cursor-pointer"
+                        >
+                          {allDirsCollapsed ? (
+                            <ChevronsUpDown className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronsDownUp className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    {explorerSearchOpen && (
+                      <div className="shrink-0 px-2 py-1.5 border-b border-[var(--j-border)]/70">
+                        <div className="h-7 px-2 rounded-md border border-[var(--j-border)] bg-[var(--j-bg)] flex items-center gap-1.5">
+                          <Search className="w-3 h-3 text-[var(--j-text-faint)] shrink-0" />
+                          <input
+                            type="text"
+                            autoFocus
+                            value={fileSearch}
+                            onChange={(e) => setFileSearch(e.target.value)}
+                            placeholder="Filter files..."
+                            className="flex-1 min-w-0 bg-transparent text-[11px] text-[var(--j-text)] placeholder-[var(--j-text-faint)] focus:outline-none"
+                          />
+                          {fileSearch && (
                             <button
                               type="button"
-                              onClick={() => setActiveFileId(fid)}
-                              className="font-mono text-[11px] cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
-                            >
-                              <span>{f.path.split("/").pop()}</span>
-                              {dirty && <span className="w-1.5 h-1.5 rounded-full bg-amber-500" title="Unsaved changes" />}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => closeFileTab(fid)}
-                              title="Close tab"
+                              onClick={() => setFileSearch("")}
                               className="text-[var(--j-text-faint)] hover:text-[var(--j-text)] cursor-pointer"
                             >
                               <X className="w-3 h-3" />
                             </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {activeFile ? (
-                    <>
-                      {/* Editor Toolbar */}
-                      <div className="shrink-0 h-9 px-3 border-b border-[var(--j-border)] bg-[var(--j-bg)] flex items-center justify-between gap-2 text-[11px]">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="font-mono text-[var(--j-text-dim)] truncate">{activeFile.path}</span>
-                          <span aria-hidden="true" className="text-[var(--j-text-faint)]">·</span>
-                          <span className={isDirty ? "text-amber-500 whitespace-nowrap" : "text-[var(--j-text-faint)] whitespace-nowrap"}>
-                            {savingFile ? "Saving..." : isDirty ? "Unsaved" : "Saved"}
-                          </span>
+                          )}
                         </div>
-                        <div className="flex items-center gap-1 shrink-0">
+                      </div>
+                    )}
+
+                    {showNewFile && activeProjectId && (
+                      <div className="shrink-0 px-2 py-1.5 border-b border-[var(--j-border)]/70 flex items-center gap-1">
+                        <input
+                          type="text"
+                          autoFocus
+                          value={newFilePath}
+                          onChange={(e) => setNewFilePath(e.target.value)}
+                          placeholder="src/App.tsx"
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") void handleCreateFile();
+                            if (e.key === "Escape") {
+                              setShowNewFile(false);
+                              setNewFilePath("");
+                            }
+                          }}
+                          className="flex-1 min-w-0 h-7 px-2 rounded-md border border-[var(--j-border-strong)] bg-[var(--j-bg)] text-[11px] font-mono text-[var(--j-text)] focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleCreateFile()}
+                          className="h-7 px-2 rounded-md bg-[var(--j-accent)] text-[var(--j-accent-fg)] text-[11px] font-medium cursor-pointer"
+                        >
+                          Add
+                        </button>
+                      </div>
+                    )}
+
+                    {showNewFolder && (
+                      <div className="shrink-0 px-2 py-1.5 border-b border-[var(--j-border)]/70 flex items-center gap-1">
+                        <input
+                          type="text"
+                          autoFocus
+                          value={newFolderPath}
+                          onChange={(e) => setNewFolderPath(e.target.value)}
+                          placeholder={activeProjectId ? "src/components" : "my-project"}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") void handleCreateFolder();
+                            if (e.key === "Escape") {
+                              setShowNewFolder(false);
+                              setNewFolderPath("");
+                            }
+                          }}
+                          className="flex-1 min-w-0 h-7 px-2 rounded-md border border-[var(--j-border-strong)] bg-[var(--j-bg)] text-[11px] font-mono text-[var(--j-text)] focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleCreateFolder()}
+                          className="h-7 px-2 rounded-md bg-[var(--j-accent)] text-[var(--j-accent-fg)] text-[11px] font-medium cursor-pointer"
+                        >
+                          Add
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="flex-1 min-h-0 overflow-y-auto px-1.5 py-1.5 space-y-px">
+                      {!activeProject ? (
+                        <div className="px-2.5 py-6 text-center space-y-2.5">
+                          <FolderOpen className="w-6 h-6 mx-auto text-[var(--j-text-faint)] opacity-60" />
+                          <p className="text-[11px] text-[var(--j-text-dim)] leading-relaxed">
+                            Open a project folder to browse and edit all files.
+                          </p>
+                          <div className="flex flex-col gap-1.5 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => void handleOpenFolder()}
+                              className="h-7 px-2.5 rounded-md border border-[var(--j-border)] bg-[var(--j-bg)] hover:bg-[var(--j-surface-hover)] text-[11px] font-medium text-[var(--j-text)] cursor-pointer"
+                            >
+                              Select your Folder
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setShowNewProjModal(true)}
+                              className="h-7 px-2.5 rounded-md bg-[var(--j-accent)] hover:bg-[var(--j-accent-hover)] text-[var(--j-accent-fg)] text-[11px] font-medium cursor-pointer"
+                            >
+                              New Project
+                            </button>
+                          </div>
+                        </div>
+                      ) : fileTree.length === 0 ? (
+                        <div className="px-2.5 py-5 text-center text-[11px] text-[var(--j-text-faint)]">
+                          {fileSearch.trim() ? "No matching files." : "No files yet."}
+                        </div>
+                      ) : (
+                        renderExplorerTree(fileTree)
+                      )}
+                    </div>
+
+                    {activeProject && (
+                      <div className="shrink-0 px-2 py-1.5 border-t border-[var(--j-border)]/70 flex items-center justify-between gap-1 text-[10px] text-[var(--j-text-faint)]">
+                        <span className="truncate font-medium text-[var(--j-text-dim)]">
+                          {activeProject.name}
+                        </span>
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => filesInputRef.current?.click()}
+                            title="Upload files into project"
+                            className="w-6 h-6 rounded flex items-center justify-center hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] cursor-pointer"
+                          >
+                            <Upload className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleOpenFolder()}
+                            title="Select another folder"
+                            className="w-6 h-6 rounded flex items-center justify-center hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] cursor-pointer"
+                          >
+                            <FolderOpen className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </aside>
+
+                  {/* RIGHT PANE: Multi-Tab Code Editor */}
+                  <div className="flex-1 min-w-0 flex flex-col min-h-0 bg-[var(--j-bg)]">
+                    {/* Sleek Tab Bar */}
+                    <div className="shrink-0 h-10 px-2 border-b border-[var(--j-border)] bg-[var(--j-bg)] flex items-center justify-between gap-2">
+                      <div className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto no-scrollbar py-1">
+                        {openFileIds.length === 0 ? (
+                          <span className="px-2 text-[11px] text-[var(--j-text-faint)] truncate">
+                            {activeProject ? "Select a file from explorer" : "No file open"}
+                          </span>
+                        ) : (
+                          openFileIds.map((fid) => {
+                            const f = files.find((x) => x.id === fid);
+                            if (!f) return null;
+                            const active = fid === activeFileId;
+                            const dirty = dirtyFileIds.has(fid);
+                            const name = f.path.split("/").pop() || f.path;
+                            return (
+                              <div
+                                key={fid}
+                                className={`shrink-0 h-7 pl-2.5 pr-1.5 rounded-lg inline-flex items-center gap-1.5 text-[12px] transition-colors ${
+                                  active
+                                    ? "bg-[var(--j-surface-active)] border border-[var(--j-border-strong)]/60 text-[var(--j-text)] font-medium shadow-xs"
+                                    : "border border-transparent text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)]"
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveFileId(fid)}
+                                  title={f.path}
+                                  className="inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                                >
+                                  <OtexFileIcon name={name} className="w-3.5 h-3.5 shrink-0" />
+                                  <span>{name}</span>
+                                  {dirty && (
+                                    <span
+                                      className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"
+                                      title="Unsaved changes"
+                                    />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => closeFileTab(fid)}
+                                  title="Close tab"
+                                  className="w-4 h-4 rounded flex items-center justify-center text-[var(--j-text-faint)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] cursor-pointer"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+
+                      {/* Quiet Right Editor Actions */}
+                      <div className="flex items-center gap-1 shrink-0">
+                        {activeFile && isDirty && (
+                          <button
+                            type="button"
+                            disabled={savingFile}
+                            onClick={() => void handleSaveFile()}
+                            className="h-7 px-2.5 rounded-md bg-[var(--j-accent)] hover:bg-[var(--j-accent-hover)] text-[var(--j-accent-fg)] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                          >
+                            <Save className="w-3 h-3" />
+                            <span>{savingFile ? "Saving..." : "Save"}</span>
+                          </button>
+                        )}
+                        {activeFile && (
                           <button
                             type="button"
                             onClick={triggerEditorSearch}
                             title="Search in file (Ctrl/Cmd+F)"
-                            className="h-6 px-2 rounded border border-[var(--j-border)] text-[var(--j-text-dim)] hover:text-[var(--j-text)] inline-flex items-center gap-1 cursor-pointer"
+                            className="w-7 h-7 rounded-md flex items-center justify-center text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] cursor-pointer"
                           >
-                            <Search className="w-3 h-3" />
-                            <span className="hidden sm:inline">Search</span>
+                            <Search className="w-3.5 h-3.5" />
                           </button>
-                          <button
-                            type="button"
-                            disabled={!isDirty}
-                            onClick={() => setShowDiff((v) => !v)}
-                            title="Compare unsaved changes"
-                            className={`h-6 px-2 rounded border text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 ${
-                              showDiff && isDirty
-                                ? "border-[var(--j-border-strong)] bg-[var(--j-surface-active)] text-[var(--j-text)]"
-                                : "border-[var(--j-border)] text-[var(--j-text-dim)] hover:text-[var(--j-text)]"
-                            }`}
-                          >
-                            <GitCompare className="w-3 h-3" />
-                            <span className="hidden sm:inline">Diff</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setReadOnly((v) => !v)}
-                            className="h-6 px-2 rounded border border-[var(--j-border)] text-[var(--j-text-dim)] hover:text-[var(--j-text)] cursor-pointer hidden md:inline-flex items-center"
-                          >
-                            {readOnly ? "Read-only" : "Editable"}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setShowSaveAs((v) => !v);
-                              setSaveAsPath(activeFile.path);
-                            }}
-                            className="h-6 px-2 rounded border border-[var(--j-border)] text-[var(--j-text-dim)] hover:text-[var(--j-text)] cursor-pointer hidden md:inline-flex items-center"
-                          >
-                            Save As
-                          </button>
-                          <button
-                            type="button"
-                            onClick={handleDownloadActiveFile}
-                            title="Download file"
-                            className="h-6 w-6 rounded border border-[var(--j-border)] flex items-center justify-center text-[var(--j-text-dim)] hover:text-[var(--j-text)] cursor-pointer"
-                          >
-                            <Download className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={savingFile || !isDirty}
-                            onClick={() => void handleSaveFile()}
-                            className="h-6 px-2.5 rounded bg-[var(--j-accent)] text-[var(--j-accent-fg)] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-35"
-                          >
-                            <Save className="w-3 h-3" />
-                            <span>Save</span>
-                          </button>
-                        </div>
-                      </div>
-
-                      {showSaveAs && (
-                        <div className="shrink-0 px-3 py-1.5 border-b border-[var(--j-border)] bg-[var(--j-bg-sub)] flex items-center gap-2 text-xs">
-                          <span className="text-[var(--j-text-dim)]">Save as</span>
-                          <input
-                            type="text"
-                            value={saveAsPath}
-                            onChange={(e) => setSaveAsPath(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") void handleSaveFile(saveAsPath);
-                              if (e.key === "Escape") setShowSaveAs(false);
-                            }}
-                            className="flex-1 h-7 px-2 rounded border border-[var(--j-border-strong)] bg-[var(--j-bg)] font-mono text-xs"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => void handleSaveFile(saveAsPath)}
-                            className="h-7 px-3 rounded bg-[var(--j-accent)] text-[var(--j-accent-fg)] font-medium cursor-pointer"
-                          >
-                            Write
-                          </button>
-                        </div>
-                      )}
-
-                      <div ref={editorHostRef} className="flex-1 min-h-0 overflow-hidden flex flex-col">
-                        {showDiff && isDirty ? (
-                          <div className="flex-1 min-h-0 p-3 overflow-auto">
-                            <DiffViewer
-                              filePath={activeFile.path}
-                              original={activeFile.content}
-                              proposed={activeDraft}
-                              onAccept={() => void handleSaveFile()}
-                              onReject={() => {
-                                setDraftsByFileId((prev) => {
-                                  const next = { ...prev };
-                                  delete next[activeFile.id];
-                                  return next;
-                                });
-                                setShowDiff(false);
-                              }}
-                            />
-                          </div>
-                        ) : (
-                          <CodeMirrorEditor
-                            value={activeDraft}
-                            language={activeFile.language}
-                            readOnly={readOnly}
-                            isLightTheme={isLightTheme}
-                            onChange={(next) => setDraftsByFileId((prev) => ({ ...prev, [activeFile.id]: next }))}
-                            onSave={() => void handleSaveFile()}
-                            onCursorChange={(line, col) => setCursorPos({ line, col })}
-                          />
                         )}
-                      </div>
-
-                      <div className="shrink-0 h-6 px-3 border-t border-[var(--j-border)] bg-[var(--j-bg-sub)] flex items-center justify-between text-[10px] font-mono text-[var(--j-text-faint)] tabular-nums">
-                        <span>{activeFile.language.toUpperCase()} · UTF-8</span>
-                        <span>
-                          Ln {cursorPos.line}, Col {cursorPos.col} · {formatBytes(activeDraft.length)}
-                        </span>
-                      </div>
-                    </>
-                  ) : (
-                    <div className="flex-1 flex items-center justify-center p-8 text-center">
-                      <div className="max-w-sm space-y-3">
-                        <h2 className="font-display text-lg font-semibold text-[var(--j-text)]">No file open</h2>
-                        <p className="text-xs text-[var(--j-text-dim)]">
-                          Select a file from the explorer in the left sidebar, or create a new project.
-                        </p>
-                        <div className="flex items-center justify-center gap-2">
+                        <div className="relative" ref={editorMenuRef}>
                           <button
                             type="button"
-                            onClick={() => void handleOpenFolder()}
-                            className="h-8 px-3 rounded-lg border border-[var(--j-border)] hover:bg-[var(--j-surface-hover)] text-xs cursor-pointer"
+                            onClick={() => setShowEditorMenu((v) => !v)}
+                            title="Editor options"
+                            className="w-7 h-7 rounded-md flex items-center justify-center text-[var(--j-text-dim)] hover:text-[var(--j-text)] hover:bg-[var(--j-surface-hover)] cursor-pointer"
                           >
-                            Open Folder
+                            <Settings className="w-3.5 h-3.5" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setShowNewProjModal(true)}
-                            className="h-8 px-3 rounded-lg bg-[var(--j-accent)] text-[var(--j-accent-fg)] text-xs font-medium cursor-pointer"
-                          >
-                            New Project
-                          </button>
+                          {showEditorMenu && (
+                            <div className="absolute right-0 top-9 z-40 w-48 rounded-xl border border-[var(--j-border-strong)] bg-[var(--j-surface)] shadow-xl p-1 text-xs space-y-0.5">
+                              {activeFile && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={!isDirty}
+                                    onClick={() => {
+                                      setShowDiff((v) => !v);
+                                      setShowEditorMenu(false);
+                                    }}
+                                    className="w-full h-8 px-2.5 rounded-md hover:bg-[var(--j-surface-hover)] disabled:opacity-40 flex items-center gap-2 text-left cursor-pointer"
+                                  >
+                                    <GitCompare className="w-3.5 h-3.5 text-[var(--j-text-dim)]" />
+                                    <span>{showDiff && isDirty ? "Hide diff" : "Compare diff"}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setReadOnly((v) => !v);
+                                      setShowEditorMenu(false);
+                                    }}
+                                    className="w-full h-8 px-2.5 rounded-md hover:bg-[var(--j-surface-hover)] flex items-center gap-2 text-left cursor-pointer"
+                                  >
+                                    {readOnly ? (
+                                      <Unlock className="w-3.5 h-3.5 text-[var(--j-text-dim)]" />
+                                    ) : (
+                                      <Lock className="w-3.5 h-3.5 text-[var(--j-text-dim)]" />
+                                    )}
+                                    <span>{readOnly ? "Switch to editable" : "Switch to read-only"}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setShowSaveAs(true);
+                                      setSaveAsPath(activeFile.path);
+                                      setShowEditorMenu(false);
+                                    }}
+                                    className="w-full h-8 px-2.5 rounded-md hover:bg-[var(--j-surface-hover)] flex items-center gap-2 text-left cursor-pointer"
+                                  >
+                                    <FilePlus2 className="w-3.5 h-3.5 text-[var(--j-text-dim)]" />
+                                    <span>Save As...</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      handleDownloadActiveFile();
+                                      setShowEditorMenu(false);
+                                    }}
+                                    className="w-full h-8 px-2.5 rounded-md hover:bg-[var(--j-surface-hover)] flex items-center gap-2 text-left cursor-pointer"
+                                  >
+                                    <Download className="w-3.5 h-3.5 text-[var(--j-text-dim)]" />
+                                    <span>Download file</span>
+                                  </button>
+                                </>
+                              )}
+                              {activeProject && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setShowEditorMenu(false);
+                                    setShowExportModal(true);
+                                  }}
+                                  className="w-full h-8 px-2.5 rounded-md hover:bg-[var(--j-surface-hover)] flex items-center gap-2 text-left cursor-pointer"
+                                >
+                                  <FileArchive className="w-3.5 h-3.5 text-[var(--j-text-dim)]" />
+                                  <span>Export full project ZIP</span>
+                                </button>
+                              )}
+                              {!activeFile && !activeProject && (
+                                <div className="px-2.5 py-2 text-[11px] text-[var(--j-text-faint)]">
+                                  Open a project to view options.
+                                </div>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </div>
                     </div>
-                  )}
-                </>
+
+                    {activeFile ? (
+                      <>
+                        {showSaveAs && (
+                          <div className="shrink-0 px-3 py-1.5 border-b border-[var(--j-border)] bg-[var(--j-bg-sub)] flex items-center gap-2 text-xs">
+                            <span className="text-[var(--j-text-dim)]">Save as</span>
+                            <input
+                              type="text"
+                              value={saveAsPath}
+                              onChange={(e) => setSaveAsPath(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") void handleSaveFile(saveAsPath);
+                                if (e.key === "Escape") setShowSaveAs(false);
+                              }}
+                              className="flex-1 h-7 px-2 rounded border border-[var(--j-border-strong)] bg-[var(--j-bg)] font-mono text-xs text-[var(--j-text)] focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => void handleSaveFile(saveAsPath)}
+                              className="h-7 px-3 rounded bg-[var(--j-accent)] text-[var(--j-accent-fg)] font-medium cursor-pointer"
+                            >
+                              Write
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setShowSaveAs(false)}
+                              className="w-7 h-7 rounded flex items-center justify-center text-[var(--j-text-faint)] hover:text-[var(--j-text)] cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+
+                        <div ref={editorHostRef} className="flex-1 min-h-0 overflow-hidden flex flex-col">
+                          {showDiff && isDirty ? (
+                            <div className="flex-1 min-h-0 p-3 overflow-auto">
+                              <DiffViewer
+                                filePath={activeFile.path}
+                                original={activeFile.content}
+                                proposed={activeDraft}
+                                onAccept={() => void handleSaveFile()}
+                                onReject={() => {
+                                  setDraftsByFileId((prev) => {
+                                    const next = { ...prev };
+                                    delete next[activeFile.id];
+                                    return next;
+                                  });
+                                  setShowDiff(false);
+                                }}
+                              />
+                            </div>
+                          ) : (
+                            <CodeMirrorEditor
+                              value={activeDraft}
+                              language={activeFile.language}
+                              readOnly={readOnly}
+                              isLightTheme={isLightTheme}
+                              onChange={(next) =>
+                                setDraftsByFileId((prev) => ({ ...prev, [activeFile.id]: next }))
+                              }
+                              onSave={() => void handleSaveFile()}
+                              onCursorChange={(line, col) => setCursorPos({ line, col })}
+                            />
+                          )}
+                        </div>
+
+                        <div className="shrink-0 h-6 px-3 border-t border-[var(--j-border)] bg-[var(--j-bg-sub)]/70 flex items-center justify-between gap-2 text-[10px] font-mono text-[var(--j-text-faint)] tabular-nums">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="truncate">{activeFile.path}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className={isDirty ? "text-amber-400" : ""}>
+                              {savingFile ? "Saving..." : isDirty ? "Unsaved" : readOnly ? "Read-only" : "Saved"}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span>{activeFile.language.toUpperCase()} · UTF-8</span>
+                            <span aria-hidden="true">·</span>
+                            <span>
+                              Ln {cursorPos.line}, Col {cursorPos.col} · {formatBytes(activeDraft.length)}
+                            </span>
+                          </div>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="flex-1 flex items-center justify-center p-8 text-center">
+                        <div className="max-w-sm space-y-3">
+                          <Code2 className="w-8 h-8 mx-auto text-[var(--j-text-faint)] opacity-50" />
+                          <h2 className="font-display text-base font-semibold text-[var(--j-text)]">
+                            {activeProject ? "No file open" : "No project open"}
+                          </h2>
+                          <p className="text-xs text-[var(--j-text-dim)]">
+                            {activeProject
+                              ? "Select a file from the File explorer on the left to start editing."
+                              : "Select a folder from your computer or create a new project to start coding."}
+                          </p>
+                          <div className="flex items-center justify-center gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => void handleOpenFolder()}
+                              className="h-8 px-3 rounded-lg border border-[var(--j-border)] hover:bg-[var(--j-surface-hover)] text-xs cursor-pointer"
+                            >
+                              Select your Folder
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setShowNewProjModal(true)}
+                              className="h-8 px-3 rounded-lg bg-[var(--j-accent)] text-[var(--j-accent-fg)] text-xs font-medium cursor-pointer"
+                            >
+                              New Project
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
               )}
 
               {/* PREVIEW VIEW (Pro LivePreviewPane with Quick Enhance & Fullscreen) */}
@@ -3605,181 +4150,6 @@ export function OtexCodePanel({ onOpenPlans, onOpenPlugins, onRefreshSession }: 
           onClose={() => setShowExportModal(false)}
           onNotify={showToast}
         />
-      )}
-
-      {showPublishGithubModal && activeProject && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-          onClick={() => {
-            if (!ghPublishing) setShowPublishGithubModal(false);
-          }}
-        >
-          <div
-            className="w-full max-w-md rounded-2xl border border-[var(--j-border-strong)] bg-[var(--j-surface)] p-5 shadow-2xl space-y-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-lg border border-[var(--j-border)] bg-[var(--j-bg-sub)] flex items-center justify-center">
-                  <Github className="w-4 h-4 text-[var(--j-text)]" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-semibold text-[var(--j-text)]">Publish to GitHub</h3>
-                  <p className="text-[11px] text-[var(--j-text-dim)]">{activeProject.name}</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowPublishGithubModal(false)}
-                disabled={ghPublishing}
-                className="text-[var(--j-text-faint)] hover:text-[var(--j-text)] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {ghPublishResult ? (
-              <div className="space-y-3">
-                <div className="rounded-xl border border-[var(--j-border)] bg-[var(--j-bg-sub)] p-3.5 text-xs space-y-1.5">
-                  <p className="font-semibold text-[var(--j-text)]">
-                    Published {ghPublishResult.repo.full_name}
-                  </p>
-                  <p className="text-[var(--j-text-dim)]">
-                    Pushed {ghPublishResult.pushed_count} file(s) with the Built with OTen badge in README.md
-                    {ghPublishResult.skipped_count > 0
-                      ? ` (${ghPublishResult.skipped_count} secret/unsafe file(s) skipped).`
-                      : "."}
-                  </p>
-                </div>
-                <div className="flex items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowPublishGithubModal(false)}
-                    className="h-8 px-3 rounded-lg border border-[var(--j-border)] text-xs text-[var(--j-text-dim)] hover:text-[var(--j-text)] cursor-pointer"
-                  >
-                    Close
-                  </button>
-                  <a
-                    href={ghPublishResult.repo.html_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="h-8 px-3.5 rounded-lg bg-[var(--j-accent)] text-[var(--j-accent-fg)] text-xs font-semibold inline-flex items-center gap-1.5"
-                  >
-                    <span>Open on GitHub</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                </div>
-              </div>
-            ) : (
-              <form
-                className="space-y-3"
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  setGhPublishing(true);
-                  setGhPublishError(null);
-                  setGhNeedsConnect(false);
-                  try {
-                    const res = await api.otex.publishProjectToGithub(activeProject.id, {
-                      repo_name: ghRepoName.trim(),
-                      description: ghRepoDesc.trim(),
-                      private: ghRepoPrivate,
-                    });
-                    setGhPublishResult(res);
-                    showToast(`Published ${res.repo.full_name} to GitHub`);
-                  } catch (err) {
-                    const msg = err instanceof Error ? err.message : "Could not publish to GitHub.";
-                    if (/not connected|expired|reconnect/i.test(msg)) {
-                      setGhNeedsConnect(true);
-                    }
-                    setGhPublishError(msg);
-                  } finally {
-                    setGhPublishing(false);
-                  }
-                }}
-              >
-                <div className="space-y-1">
-                  <label className="text-[11px] font-medium text-[var(--j-text-dim)]">Repository name</label>
-                  <input
-                    type="text"
-                    required
-                    value={ghRepoName}
-                    onChange={(e) => setGhRepoName(e.target.value)}
-                    placeholder="my-oten-app"
-                    className="w-full h-9 px-3 rounded-lg border border-[var(--j-border)] bg-[var(--j-bg-sub)] text-xs text-[var(--j-text)] outline-none focus:border-[var(--j-border-strong)]"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-[11px] font-medium text-[var(--j-text-dim)]">Description (optional)</label>
-                  <input
-                    type="text"
-                    value={ghRepoDesc}
-                    onChange={(e) => setGhRepoDesc(e.target.value)}
-                    placeholder="Short project summary"
-                    className="w-full h-9 px-3 rounded-lg border border-[var(--j-border)] bg-[var(--j-bg-sub)] text-xs text-[var(--j-text)] outline-none focus:border-[var(--j-border-strong)]"
-                  />
-                </div>
-                <label className="flex items-center gap-2 text-xs text-[var(--j-text-dim)] cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={ghRepoPrivate}
-                    onChange={(e) => setGhRepoPrivate(e.target.checked)}
-                    className="rounded border-[var(--j-border-strong)]"
-                  />
-                  <span>Create as private repository</span>
-                </label>
-                <p className="text-[11px] text-[var(--j-text-faint)] leading-relaxed">
-                  Automatically adds the <strong>Built with OTen</strong> badge to README.md and skips sensitive files like .env.
-                </p>
-
-                {ghNeedsConnect ? (
-                  <InlinePluginActionCard
-                    card={{
-                      provider: "github",
-                      kind: "connect",
-                      title: "Connect GitHub to publish",
-                      description: "Connect your GitHub account once, then click Publish to GitHub.",
-                      action_label: "Connect GitHub",
-                    }}
-                    onOpenPlugins={() => {
-                      setShowPublishGithubModal(false);
-                      onOpenPlugins?.();
-                    }}
-                  />
-                ) : ghPublishError ? (
-                  <p className="text-xs text-red-400">{ghPublishError}</p>
-                ) : null}
-
-                <div className="flex items-center justify-end gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setShowPublishGithubModal(false)}
-                    disabled={ghPublishing}
-                    className="h-8 px-3 rounded-lg border border-[var(--j-border)] text-xs text-[var(--j-text-dim)] hover:text-[var(--j-text)] cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={ghPublishing || !ghRepoName.trim()}
-                    className="h-8 px-3.5 rounded-lg bg-[var(--j-accent)] text-[var(--j-accent-fg)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                  >
-                    {ghPublishing ? (
-                      <>
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>Publishing...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Github className="w-3.5 h-3.5" />
-                        <span>Publish to GitHub</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              </form>
-            )}
-          </div>
-        </div>
       )}
     </div>
   );
